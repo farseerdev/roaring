@@ -3786,9 +3786,29 @@ private:
     // the parity baseline — frsr must match CRoaring here before any of the novel
     // optimizations below are enabled to try to beat it.
     // Note: kUseLazySort requires kUseChunkHashMap (unsorted chunks need the map).
-    static constexpr bool kUseLazySort        = false; // novel: defer chunk sort to set-op paths
-    static constexpr bool kUseChunkHashMap    = false; // novel: hash-map chunk lookup vs binary search
-    static constexpr bool kUseLazyTombstoning = false; // novel: mark-erased vs immediate erase
+    // Same split as kUseLazyTombstoning below, for the other half of the flat
+    // chunk map's O(n) per chunk: INSERTING a chunk in the middle of a sorted
+    // array memmoves its tail. Append-then-defer-the-sort with a hash-map lookup
+    // removes that, at the cost of a hash probe per chunk lookup and a sort at
+    // the first ordered walk - which for a 16-bit chunk key (bounded at 65536
+    // chunks, and the ordered walks are the hot path) is the wrong trade, and
+    // for a wider key is decisive: an insert/remove mix over a wide key space
+    // goes 5.55 -> 0.024 us per value, and 100k scattered inserts 0.031 ->
+    // 0.017, i.e. 14x AHEAD of the reference implementation's 64-bit map where
+    // the flat array was 16x behind it.
+    static constexpr bool kUseLazySort        = ( sizeof( chunk_type ) > 2 ); // defer chunk sort to set-op paths
+    static constexpr bool kUseChunkHashMap    = ( sizeof( chunk_type ) > 2 ); // hash-map chunk lookup vs binary search
+    // Erasing an emptied chunk memmoves the tail of the chunk array, so removing
+    // many chunks is quadratic in the chunk count. How much that matters depends
+    // entirely on how wide the chunk key is:
+    //   - a 16-bit chunk key (any key type up to 32 bits) bounds the chunk count
+    //     at 65536, and tombstones make every later walk skip dead slots - which
+    //     costs the batch-remove and sparse set-operation bands 1.35-1.75x. Off.
+    //   - a wider chunk key has no such bound, and the quadratic erase dominates:
+    //     measured on a 10 000-chunk remove-all, 6.18 -> 0.031 us per value, i.e.
+    //     ~197x, which also puts it 1.6x ahead of the reference implementation's
+    //     64-bit map instead of ~120x behind it.
+    static constexpr bool kUseLazyTombstoning = ( sizeof( chunk_type ) > 2 ); // mark-erased vs immediate erase
     // Novel: remember the last resolved chunk slot and probe it (plus its two
     // neighbours) before the binary search. CRoaring has no analog on the plain
     // lookup path — it keeps this amortization opt-in via roaring_bulk_context_t
