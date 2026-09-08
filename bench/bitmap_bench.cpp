@@ -28,6 +28,99 @@ using Clock = std::chrono::steady_clock;
 using TestBitmap32 = frsr::roaring::bitmap<std::uint32_t>;
 using TestBitmap64 = frsr::roaring::bitmap<std::uint64_t>;
 
+// ========================================================================
+// Arms: every policy combination the library offers, benchmarked through ONE
+// templated body. A downstream wrapper does not use the defaults — it ships
+// cow_atomic_refcount + run_selection_lazy — and the CRoaring side of a fair
+// comparison runs with copy_on_write enabled, as that wrapper did. Bands that
+// only ever measured bitmap<uint32_t> against a bare roaring_bitmap_create()
+// compared two configurations nobody ships.
+// ========================================================================
+namespace arms {
+
+template <class CowPolicy> struct cow_tag;
+template <> struct cow_tag<frsr::roaring::detail::cow_value_semantics>        { static constexpr char const * value = "";      };
+template <> struct cow_tag<frsr::roaring::detail::cow_atomic_refcount>        { static constexpr char const * value = "-rc";   };
+template <> struct cow_tag<frsr::roaring::detail::cow_unsynchronized_refcount>{ static constexpr char const * value = "-urc";  };
+template <class RunPolicy> struct run_tag;
+template <> struct run_tag<frsr::roaring::detail::run_selection_eager>{ static constexpr char const * value = "";      };
+template <> struct run_tag<frsr::roaring::detail::run_selection_lazy> { static constexpr char const * value = "-lazy"; };
+
+template <class CowPolicy, class RunPolicy>
+struct Frsr {
+    using bitmap = frsr::roaring::bitmap<
+        std::uint32_t,
+        frsr::roaring::default_container_set<std::uint32_t>,
+        CowPolicy,
+        RunPolicy
+    >;
+    // "frsr" is the library default; the suffixes name the deviation from it, so
+    // the shipped downstream configuration reads "frsr-rc-lazy".
+    static char const * label() {
+        static std::string const l = std::string( "frsr" ) + cow_tag<CowPolicy>::value + run_tag<RunPolicy>::value;
+        return l.c_str();
+    }
+};
+
+template <class CowPolicy, class RunPolicy>
+struct Frsr64 {
+    using bitmap = frsr::roaring::bitmap<std::uint64_t, frsr::roaring::default_container_set<std::uint64_t>, CowPolicy, RunPolicy>;
+    static char const * label() {
+        static std::string const l = std::string( "frsr" ) + cow_tag<CowPolicy>::value + run_tag<RunPolicy>::value;
+        return l.c_str();
+    }
+};
+template <template <class> class Registrar, class... Args>
+void for_each_frsr64( Args &&... args ) {
+    Registrar<Frsr64<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_eager>>::run( args... );
+    Registrar<Frsr64<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
+    Registrar<Frsr64<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_eager>>::run( args... );
+    Registrar<Frsr64<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
+    Registrar<Frsr64<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_eager>>::run( args... );
+    Registrar<Frsr64<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_lazy >>::run( args... );
+}
+
+using FrsrDefault = Frsr<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_eager>;
+using FrsrShipped = Frsr<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_lazy >;
+
+// Register a band body for every frsr policy combination.
+template <template <class> class Registrar, class... Args>
+void for_each_frsr( Args &&... args ) {
+    Registrar<Frsr<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_eager>>::run( args... );
+    Registrar<Frsr<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
+    Registrar<Frsr<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_eager>>::run( args... );
+    Registrar<Frsr<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
+    Registrar<Frsr<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_eager>>::run( args... );
+    Registrar<Frsr<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_lazy >>::run( args... );
+}
+
+#if FRSR_ROARING_HAS_CROARING
+// CRoaring arm: with and without copy-on-write. Every bitmap the arm creates
+// goes through create() so the flag is set once, at birth.
+template <bool Cow>
+struct Croaring {
+    static constexpr bool cow = Cow;
+    static char const * label() { return Cow ? "cpp-cow" : "cpp"; }
+    static roaring_bitmap_t * create() {
+        auto * const bm = roaring_bitmap_create();
+        roaring_bitmap_set_copy_on_write( bm, Cow );
+        return bm;
+    }
+    static roaring_bitmap_t * copy( roaring_bitmap_t const * const src ) {
+        auto * const bm = roaring_bitmap_copy( src );
+        roaring_bitmap_set_copy_on_write( bm, Cow );
+        return bm;
+    }
+};
+template <template <class> class Registrar, class... Args>
+void for_each_croaring( Args &&... args ) {
+    Registrar<Croaring<false>>::run( args... );
+    Registrar<Croaring<true >>::run( args... );
+}
+#endif
+
+} // namespace arms
+
 static inline std::uint64_t rand_u64( std::mt19937_64 & rng ) {
     return std::uniform_int_distribution<std::uint64_t>(
         std::numeric_limits<std::uint64_t>::min(),
@@ -223,11 +316,81 @@ struct setHitState {
     size_t i;
 };
 
+template <class Arm>
 struct frsrHitState {
+    using TestBitmap64 = typename Arm::bitmap;
     TestBitmap64 r;
     size_t count;
     uint64_t step;
     size_t i;
+};
+
+template <class Arm>
+struct synthetic_frsr_ContainsHit_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // ported from deps/croaring/benchmarks/benchmark.cpp:3272-3301
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "ContainsHit/" + ptag;
+            e.description =
+                "frsr variant of r64ContainsHit using "
+                "frsr::roaring::bitmap<uint64_t>::contains().";
+            e.setup = [count, step]() -> void * {
+                auto *s = new frsrHitState<Arm>{ TestBitmap64{}, count, step, 0 };
+                for (size_t i = 0; i < count; ++i) {
+                    s->r.add(i * step);
+                }
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<frsrHitState<Arm> *>(sv);
+                uint64_t v = s->i * s->step;
+                s->i = (s->i + 1) % s->count;
+                return s->r.contains(v) ? 1 : 0;
+            };
+            e.teardown = [](void *sv) { delete static_cast<frsrHitState<Arm> *>(sv); };
+            e.ops_per_run = 1;
+            e.inner_reps = 10000;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
+template <class Arm>
+struct synthetic_frsr_ContainsMiss_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // ported from deps/croaring/benchmarks/benchmark.cpp:3365-3392
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "ContainsMiss/" + ptag;
+            e.description =
+                "frsr variant of r64ContainsMiss using "
+                "frsr::roaring::bitmap<uint64_t>::contains() miss path.";
+            e.setup = [count, step]() -> void * {
+                auto *s = new frsrHitState<Arm>{ TestBitmap64{}, count, step, 0 };
+                for (size_t i = 0; i < count; ++i) {
+                    s->r.add(i * step);
+                }
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<frsrHitState<Arm> *>(sv);
+                uint64_t v = ( ( s->i + 1 ) * s->step ) - 1;
+                s->i = (s->i + 1) % s->count;
+                return s->r.contains(v) ? 1 : 0;
+            };
+            e.teardown = [](void *sv) { delete static_cast<frsrHitState<Arm> *>(sv); };
+            e.ops_per_run = 1;
+            e.inner_reps = 10000;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
 };
 
 static void register_contains_variants() {
@@ -272,32 +435,7 @@ static void register_contains_variants() {
             }
 
             // cppContainsHit
-            // ported from deps/croaring/benchmarks/benchmark.cpp:3272-3301
-            {
-                Entry e;
-                e.name = "synthetic/frsrContainsHit/" + ptag;
-                e.description =
-                    "frsr variant of r64ContainsHit using "
-                    "frsr::roaring::bitmap<uint64_t>::contains().";
-                e.setup = [count, step]() -> void * {
-                    auto *s = new frsrHitState{ TestBitmap64{}, count, step, 0 };
-                    for (size_t i = 0; i < count; ++i) {
-                        s->r.add(i * step);
-                    }
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<frsrHitState *>(sv);
-                    uint64_t v = s->i * s->step;
-                    s->i = (s->i + 1) % s->count;
-                    return s->r.contains(v) ? 1 : 0;
-                };
-                e.teardown = [](void *sv) { delete static_cast<frsrHitState *>(sv); };
-                e.ops_per_run = 1;
-                e.inner_reps = 10000;
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_ContainsHit_registrar>(count, step, ptag);
 
             // cppContainsHit
             // ported from deps/croaring/benchmarks/benchmark.cpp:3272-3301
@@ -398,32 +536,7 @@ static void register_contains_variants() {
             }
 
             // cppContainsMiss
-            // ported from deps/croaring/benchmarks/benchmark.cpp:3365-3392
-            {
-                Entry e;
-                e.name = "synthetic/frsrContainsMiss/" + ptag;
-                e.description =
-                    "frsr variant of r64ContainsMiss using "
-                    "frsr::roaring::bitmap<uint64_t>::contains() miss path.";
-                e.setup = [count, step]() -> void * {
-                    auto *s = new frsrHitState{ TestBitmap64{}, count, step, 0 };
-                    for (size_t i = 0; i < count; ++i) {
-                        s->r.add(i * step);
-                    }
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<frsrHitState *>(sv);
-                    uint64_t v = ( ( s->i + 1 ) * s->step ) - 1;
-                    s->i = (s->i + 1) % s->count;
-                    return s->r.contains(v) ? 1 : 0;
-                };
-                e.teardown = [](void *sv) { delete static_cast<frsrHitState *>(sv); };
-                e.ops_per_run = 1;
-                e.inner_reps = 10000;
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_ContainsMiss_registrar>(count, step, ptag);
 
             // cppContainsMiss
             // ported from deps/croaring/benchmarks/benchmark.cpp:3365-3392
@@ -515,10 +628,84 @@ struct setRandState {
     std::mt19937_64 rng;
 };
 
+template <class Arm>
 struct frsrRandState {
+    using TestBitmap64 = typename Arm::bitmap;
     TestBitmap64 r;
     uint64_t bitmask;
     std::mt19937_64 rng;
+};
+
+template <class Arm>
+struct synthetic_frsr_ContainsRandom_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::uint64_t mask, std::string const &tag) {
+        // ported from deps/croaring/benchmarks/benchmark.cpp:3482-3511
+        {
+            Entry e;
+            e.name = std::string(std::string("synthetic/") + Arm::label() + "ContainsRandom/") + tag;
+            e.description =
+                "frsr variant of r64ContainsRandom using "
+                "frsr::roaring::bitmap<uint64_t>::contains().";
+            e.setup = [mask]() -> void * {
+                auto *s =
+                    new frsrRandState<Arm>{TestBitmap64{}, mask,
+                                     std::mt19937_64(0xdeadbeefULL + mask)};
+                for (size_t i = 0; i < kRandomPreload; ++i) {
+                    s->r.add(rand_u64(s->rng) & mask);
+                }
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<frsrRandState<Arm> *>(sv);
+                uint64_t v = rand_u64(s->rng) & s->bitmask;
+                return s->r.contains(v) ? 1 : 0;
+            };
+            e.teardown = [](void *sv) { delete static_cast<frsrRandState<Arm> *>(sv); };
+            e.ops_per_run = 1;
+            e.inner_reps = 10000;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
+template <class Arm>
+struct synthetic_frsr_InsertRemoveRandom_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::uint64_t mask, std::string const &tag) {
+        // ported from deps/croaring/benchmarks/benchmark.cpp:3578-3609
+        {
+            Entry e;
+            e.name = std::string(std::string("synthetic/") + Arm::label() + "InsertRemoveRandom/") + tag;
+            e.description =
+                "frsr variant of r64InsertRemoveRandom using paired add/remove.";
+            e.setup = [mask]() -> void * {
+                auto *s =
+                    new frsrRandState<Arm>{TestBitmap64{}, mask,
+                                     std::mt19937_64(0xdeadbeefULL + mask)};
+                for (size_t i = 0; i < kRandomPreload; ++i) {
+                    s->r.add(rand_u64(s->rng) & mask);
+                }
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<frsrRandState<Arm> *>(sv);
+                uint64_t a = rand_u64(s->rng) & s->bitmask;
+                uint64_t r = rand_u64(s->rng) & s->bitmask;
+                s->r.add(a);
+                s->r.remove(r);
+                return 0;
+            };
+            e.teardown = [](void *sv) { delete static_cast<frsrRandState<Arm> *>(sv); };
+            e.ops_per_run = 2;
+            e.inner_reps = 5000;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
 };
 
 static void register_random_variants() {
@@ -563,33 +750,7 @@ static void register_random_variants() {
         }
 
         // cppContainsRandom
-        // ported from deps/croaring/benchmarks/benchmark.cpp:3482-3511
-        {
-            Entry e;
-            e.name = std::string("synthetic/frsrContainsRandom/") + tag;
-            e.description =
-                "frsr variant of r64ContainsRandom using "
-                "frsr::roaring::bitmap<uint64_t>::contains().";
-            e.setup = [mask]() -> void * {
-                auto *s =
-                    new frsrRandState{TestBitmap64{}, mask,
-                                     std::mt19937_64(0xdeadbeefULL + mask)};
-                for (size_t i = 0; i < kRandomPreload; ++i) {
-                    s->r.add(rand_u64(s->rng) & mask);
-                }
-                return s;
-            };
-            e.run = [](void *sv) -> int64_t {
-                auto *s = static_cast<frsrRandState *>(sv);
-                uint64_t v = rand_u64(s->rng) & s->bitmask;
-                return s->r.contains(v) ? 1 : 0;
-            };
-            e.teardown = [](void *sv) { delete static_cast<frsrRandState *>(sv); };
-            e.ops_per_run = 1;
-            e.inner_reps = 10000;
-            e.reusable_state = true;
-            g_benchmarks.push_back(std::move(e));
-        }
+        arms::for_each_frsr64<synthetic_frsr_ContainsRandom_registrar>(mask, tag);
 
         // cppContainsRandom
         // ported from deps/croaring/benchmarks/benchmark.cpp:3482-3511
@@ -693,35 +854,7 @@ static void register_random_variants() {
         }
 
         // cppInsertRemoveRandom
-        // ported from deps/croaring/benchmarks/benchmark.cpp:3578-3609
-        {
-            Entry e;
-            e.name = std::string("synthetic/frsrInsertRemoveRandom/") + tag;
-            e.description =
-                "frsr variant of r64InsertRemoveRandom using paired add/remove.";
-            e.setup = [mask]() -> void * {
-                auto *s =
-                    new frsrRandState{TestBitmap64{}, mask,
-                                     std::mt19937_64(0xdeadbeefULL + mask)};
-                for (size_t i = 0; i < kRandomPreload; ++i) {
-                    s->r.add(rand_u64(s->rng) & mask);
-                }
-                return s;
-            };
-            e.run = [](void *sv) -> int64_t {
-                auto *s = static_cast<frsrRandState *>(sv);
-                uint64_t a = rand_u64(s->rng) & s->bitmask;
-                uint64_t r = rand_u64(s->rng) & s->bitmask;
-                s->r.add(a);
-                s->r.remove(r);
-                return 0;
-            };
-            e.teardown = [](void *sv) { delete static_cast<frsrRandState *>(sv); };
-            e.ops_per_run = 2;
-            e.inner_reps = 5000;
-            e.reusable_state = true;
-            g_benchmarks.push_back(std::move(e));
-        }
+        arms::for_each_frsr64<synthetic_frsr_InsertRemoveRandom_registrar>(mask, tag);
 
         // cppInsertRemoveRandom
         // ported from deps/croaring/benchmarks/benchmark.cpp:3578-3609
@@ -807,6 +940,79 @@ struct insertParams {
     uint64_t step;
 };
 
+template <class Arm>
+struct synthetic_frsr_Insert_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // ported from deps/croaring/benchmarks/benchmark.cpp:3687-3708
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "Insert/" + ptag;
+            e.description =
+                "frsr variant of r64Insert: build-from-scratch "
+                "with bitmap<uint64_t> and sequential add().";
+            e.setup = [count, step]() -> void * {
+                return new insertParams{count, step};
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *p = static_cast<insertParams *>(sv);
+                TestBitmap64 r;
+                for (size_t i = 0; i < p->count; ++i) {
+                    r.add(i * p->step);
+                }
+                return static_cast<int64_t>(r.size());
+            };
+            e.teardown = [](void *sv) {
+                delete static_cast<insertParams *>(sv);
+            };
+            e.ops_per_run = static_cast<int64_t>(count);
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
+template <class Arm>
+struct synthetic_frsr_Remove_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // ported from deps/croaring/benchmarks/benchmark.cpp:3773-3803
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "Remove/" + ptag;
+            e.description =
+                "frsr variant of r64Remove: remove-all with setup "
+                "rebuilding populated bitmap before each iteration.";
+            struct S {
+                size_t count;
+                uint64_t step;
+                TestBitmap64 r;
+            };
+            e.setup = [count, step]() -> void * {
+                auto *s = new S{count, step, TestBitmap64{}};
+                for (size_t i = 0; i < count; ++i) {
+                    s->r.add(i * step);
+                }
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<S *>(sv);
+                for (size_t i = 0; i < s->count; ++i) {
+                    s->r.remove(i * s->step);
+                }
+                return static_cast<int64_t>(s->r.size());
+            };
+            e.teardown = [](void *sv) {
+                delete static_cast<S *>(sv);
+            };
+            e.ops_per_run = static_cast<int64_t>(count);
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
 static void register_insert_remove() {
     for (size_t count : kCounts) {
         for (uint64_t step : kSteps) {
@@ -845,31 +1051,7 @@ static void register_insert_remove() {
             }
 
             // cppInsert
-            // ported from deps/croaring/benchmarks/benchmark.cpp:3687-3708
-            {
-                Entry e;
-                e.name = "synthetic/frsrInsert/" + ptag;
-                e.description =
-                    "frsr variant of r64Insert: build-from-scratch "
-                    "with bitmap<uint64_t> and sequential add().";
-                e.setup = [count, step]() -> void * {
-                    return new insertParams{count, step};
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *p = static_cast<insertParams *>(sv);
-                    TestBitmap64 r;
-                    for (size_t i = 0; i < p->count; ++i) {
-                        r.add(i * p->step);
-                    }
-                    return static_cast<int64_t>(r.size());
-                };
-                e.teardown = [](void *sv) {
-                    delete static_cast<insertParams *>(sv);
-                };
-                e.ops_per_run = static_cast<int64_t>(count);
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_Insert_registrar>(count, step, ptag);
 
             // cppInsert
             // ported from deps/croaring/benchmarks/benchmark.cpp:3687-3708
@@ -962,38 +1144,7 @@ static void register_insert_remove() {
             }
 
             // cppRemove
-            // ported from deps/croaring/benchmarks/benchmark.cpp:3773-3803
-            {
-                Entry e;
-                e.name = "synthetic/frsrRemove/" + ptag;
-                e.description =
-                    "frsr variant of r64Remove: remove-all with setup "
-                    "rebuilding populated bitmap before each iteration.";
-                struct S {
-                    size_t count;
-                    uint64_t step;
-                    TestBitmap64 r;
-                };
-                e.setup = [count, step]() -> void * {
-                    auto *s = new S{count, step, TestBitmap64{}};
-                    for (size_t i = 0; i < count; ++i) {
-                        s->r.add(i * step);
-                    }
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<S *>(sv);
-                    for (size_t i = 0; i < s->count; ++i) {
-                        s->r.remove(i * s->step);
-                    }
-                    return static_cast<int64_t>(s->r.size());
-                };
-                e.teardown = [](void *sv) {
-                    delete static_cast<S *>(sv);
-                };
-                e.ops_per_run = static_cast<int64_t>(count);
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_Remove_registrar>(count, step, ptag);
 
             // cppRemove
             // ported from deps/croaring/benchmarks/benchmark.cpp:3773-3803
@@ -1095,13 +1246,162 @@ struct serStateCppFrozen {
     size_t size;
 };
 
+template <class Arm>
 struct serStateFrsr {
+    using TestBitmap64 = typename Arm::bitmap;
     TestBitmap64 r;
 #ifdef FRSR_ROARING_HAS_PSI_VM
     TestBitmap64::serialized_byte_vector serialized;
 #else
     std::vector<std::byte> serialized;
 #endif
+};
+
+template <class Arm>
+struct synthetic_frsr_PortableSerialize_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // frsrPortableSerialize
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "PortableSerialize/" + ptag;
+            e.description =
+                "frsr portable serialize: materialize native vm-backed "
+                "wire format into a vm_vector<byte>.";
+            e.setup = [count, step]() -> void * {
+                auto *s = new serStateFrsr<Arm>;
+                for (size_t i = 0; i < count; ++i) {
+                    auto const v = static_cast<std::uint64_t>(i) * step;
+                    s->r.add(v);
+                }
+                s->r.optimize_for_storage();
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<serStateFrsr<Arm> *>(sv);
+                s->r.serialize_to_vm_vector(s->serialized);
+                return static_cast<int64_t>(s->serialized.size());
+            };
+            e.teardown = [](void *sv) {
+                delete static_cast<serStateFrsr<Arm> *>(sv);
+            };
+            e.ops_per_run = static_cast<int64_t>(count);
+            e.inner_reps = 5;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
+template <class Arm>
+struct synthetic_frsr_FrozenSerialize_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // frsrFrozenSerialize
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "FrozenSerialize/" + ptag;
+            e.description =
+                "frsr frozen serialize into the native indexed frozen "
+                "wire format.";
+            e.setup = [count, step]() -> void * {
+                auto *s = new serStateFrsr<Arm>;
+                for (size_t i = 0; i < count; ++i) {
+                    auto const v = static_cast<std::uint64_t>(i) * step;
+                    s->r.add(v);
+                }
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<serStateFrsr<Arm> *>(sv);
+                s->r.serialize_frozen_to_vm_vector(s->serialized);
+                return static_cast<int64_t>(s->serialized.size());
+            };
+            e.teardown = [](void *sv) {
+                delete static_cast<serStateFrsr<Arm> *>(sv);
+            };
+            e.ops_per_run = static_cast<int64_t>(count);
+            e.inner_reps = 5;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
+template <class Arm>
+struct synthetic_frsr_PortableDeserialize_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // frsrPortableDeserialize
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "PortableDeserialize/" + ptag;
+            e.description =
+                "frsr portable deserialize from native vm-backed wire "
+                "format prepared once in setup.";
+            e.setup = [count, step]() -> void * {
+                auto *s = new serStateFrsr<Arm>;
+                for (size_t i = 0; i < count; ++i) {
+                    s->r.add(static_cast<std::uint64_t>(i) * step);
+                }
+                s->r.serialize_to_vm_vector(s->serialized);
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<serStateFrsr<Arm> *>(sv);
+                TestBitmap64 roundtrip =
+                    TestBitmap64::deserialize_from_vm_vector(s->serialized);
+                return static_cast<int64_t>(roundtrip.size());
+            };
+            e.teardown = [](void *sv) {
+                delete static_cast<serStateFrsr<Arm> *>(sv);
+            };
+            e.ops_per_run = static_cast<int64_t>(count);
+            e.inner_reps = 3;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
+};
+
+template <class Arm>
+struct synthetic_frsr_FrozenDeserialize_registrar {
+    using TestBitmap64 = typename Arm::bitmap;
+    static void run(std::size_t count, std::uint64_t step, std::string const &ptag) {
+        // frsrFrozenDeserialize
+        {
+            Entry e;
+            e.name = std::string("synthetic/") + Arm::label() + "FrozenDeserialize/" + ptag;
+            e.description =
+                "frsr frozen view construction over the native indexed "
+                "frozen wire format.";
+            e.setup = [count, step]() -> void * {
+                auto *s = new serStateFrsr<Arm>;
+                for (size_t i = 0; i < count; ++i) {
+                    s->r.add(static_cast<std::uint64_t>(i) * step);
+                }
+                s->r.optimize_for_storage();
+                s->r.serialize_frozen_to_vm_vector(s->serialized);
+                return s;
+            };
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<serStateFrsr<Arm> *>(sv);
+                auto view = TestBitmap64::frozen_view_from_vm_vector(s->serialized);
+                return static_cast<int64_t>(view.size());
+            };
+            e.teardown = [](void *sv) {
+                delete static_cast<serStateFrsr<Arm> *>(sv);
+            };
+            e.ops_per_run = static_cast<int64_t>(count);
+            e.inner_reps = 3;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+
+    }
 };
 
 static void register_ser_deser() {
@@ -1180,64 +1480,9 @@ static void register_ser_deser() {
                 g_benchmarks.push_back(std::move(e));
             }
 
-            // frsrPortableSerialize
-            {
-                Entry e;
-                e.name = "synthetic/frsrPortableSerialize/" + ptag;
-                e.description =
-                    "frsr portable serialize: materialize native vm-backed "
-                    "wire format into a vm_vector<byte>.";
-                e.setup = [count, step]() -> void * {
-                    auto *s = new serStateFrsr;
-                    for (size_t i = 0; i < count; ++i) {
-                        auto const v = static_cast<std::uint64_t>(i) * step;
-                        s->r.add(v);
-                    }
-                    s->r.optimize_for_storage();
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<serStateFrsr *>(sv);
-                    s->r.serialize_to_vm_vector(s->serialized);
-                    return static_cast<int64_t>(s->serialized.size());
-                };
-                e.teardown = [](void *sv) {
-                    delete static_cast<serStateFrsr *>(sv);
-                };
-                e.ops_per_run = static_cast<int64_t>(count);
-                e.inner_reps = 5;
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_PortableSerialize_registrar>(count, step, ptag);
 
-            // frsrFrozenSerialize
-            {
-                Entry e;
-                e.name = "synthetic/frsrFrozenSerialize/" + ptag;
-                e.description =
-                    "frsr frozen serialize into the native indexed frozen "
-                    "wire format.";
-                e.setup = [count, step]() -> void * {
-                    auto *s = new serStateFrsr;
-                    for (size_t i = 0; i < count; ++i) {
-                        auto const v = static_cast<std::uint64_t>(i) * step;
-                        s->r.add(v);
-                    }
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<serStateFrsr *>(sv);
-                    s->r.serialize_frozen_to_vm_vector(s->serialized);
-                    return static_cast<int64_t>(s->serialized.size());
-                };
-                e.teardown = [](void *sv) {
-                    delete static_cast<serStateFrsr *>(sv);
-                };
-                e.ops_per_run = static_cast<int64_t>(count);
-                e.inner_reps = 5;
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_FrozenSerialize_registrar>(count, step, ptag);
 
             // cppPortableSerialize
             // ported from deps/croaring/benchmarks/benchmark.cpp:3933-3963
@@ -1389,65 +1634,9 @@ static void register_ser_deser() {
                 g_benchmarks.push_back(std::move(e));
             }
 
-            // frsrPortableDeserialize
-            {
-                Entry e;
-                e.name = "synthetic/frsrPortableDeserialize/" + ptag;
-                e.description =
-                    "frsr portable deserialize from native vm-backed wire "
-                    "format prepared once in setup.";
-                e.setup = [count, step]() -> void * {
-                    auto *s = new serStateFrsr;
-                    for (size_t i = 0; i < count; ++i) {
-                        s->r.add(static_cast<std::uint64_t>(i) * step);
-                    }
-                    s->r.serialize_to_vm_vector(s->serialized);
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<serStateFrsr *>(sv);
-                    TestBitmap64 roundtrip =
-                        TestBitmap64::deserialize_from_vm_vector(s->serialized);
-                    return static_cast<int64_t>(roundtrip.size());
-                };
-                e.teardown = [](void *sv) {
-                    delete static_cast<serStateFrsr *>(sv);
-                };
-                e.ops_per_run = static_cast<int64_t>(count);
-                e.inner_reps = 3;
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_PortableDeserialize_registrar>(count, step, ptag);
 
-            // frsrFrozenDeserialize
-            {
-                Entry e;
-                e.name = "synthetic/frsrFrozenDeserialize/" + ptag;
-                e.description =
-                    "frsr frozen view construction over the native indexed "
-                    "frozen wire format.";
-                e.setup = [count, step]() -> void * {
-                    auto *s = new serStateFrsr;
-                    for (size_t i = 0; i < count; ++i) {
-                        s->r.add(static_cast<std::uint64_t>(i) * step);
-                    }
-                    s->r.optimize_for_storage();
-                    s->r.serialize_frozen_to_vm_vector(s->serialized);
-                    return s;
-                };
-                e.run = [](void *sv) -> int64_t {
-                    auto *s = static_cast<serStateFrsr *>(sv);
-                    auto view = TestBitmap64::frozen_view_from_vm_vector(s->serialized);
-                    return static_cast<int64_t>(view.size());
-                };
-                e.teardown = [](void *sv) {
-                    delete static_cast<serStateFrsr *>(sv);
-                };
-                e.ops_per_run = static_cast<int64_t>(count);
-                e.inner_reps = 3;
-                e.reusable_state = true;
-                g_benchmarks.push_back(std::move(e));
-            }
+            arms::for_each_frsr64<synthetic_frsr_FrozenDeserialize_registrar>(count, step, ptag);
 
             // cppPortableDeserialize
             // ported from deps/croaring/benchmarks/benchmark.cpp:4075-4107
@@ -1543,9 +1732,6 @@ struct Data {
     std::vector<roaring_bitmap_t *> low;
     std::vector<roaring_bitmap_t *> mod;
     std::vector<roaring_bitmap_t *> high;
-    std::vector<TestBitmap32> low_frsr;
-    std::vector<TestBitmap32> mod_frsr;
-    std::vector<TestBitmap32> high_frsr;
     std::vector<uint32_t> cold_queries;
     std::vector<uint32_t> warm_queries;
 
@@ -1582,8 +1768,9 @@ static std::vector<roaring_bitmap_t *> build_bitmaps(double density,
     return out;
 }
 
-static std::vector<TestBitmap32> clone_to_frsr(std::vector<roaring_bitmap_t *> const & src) {
-    std::vector<TestBitmap32> out;
+template <class Arm>
+static std::vector<typename Arm::bitmap> clone_to_frsr(std::vector<roaring_bitmap_t *> const & src) {
+    std::vector<typename Arm::bitmap> out;
     out.reserve(src.size());
     for (auto const * bm : src) {
         auto const card = static_cast<std::size_t>(roaring_bitmap_get_cardinality(bm));
@@ -1605,9 +1792,6 @@ static Data *get_data() {
     g_data->low = build_bitmaps(0.001, 0xC0FFEE0001ULL);
     g_data->mod = build_bitmaps(0.01, 0xC0FFEE0002ULL);
     g_data->high = build_bitmaps(0.1, 0xC0FFEE0003ULL);
-    g_data->low_frsr = clone_to_frsr(g_data->low);
-    g_data->mod_frsr = clone_to_frsr(g_data->mod);
-    g_data->high_frsr = clone_to_frsr(g_data->high);
     std::mt19937_64 rng(0xDEADBEEFULL);
     std::uniform_int_distribution<uint32_t> dist(0, kSyntheticUniverse - 1);
     g_data->cold_queries.resize(kSyntheticCount);
@@ -1617,13 +1801,15 @@ static Data *get_data() {
     return g_data;
 }
 
+static std::vector<void (*)()> g_frsr_releasers;
 static void release_data() {
+    for (auto const release : g_frsr_releasers) { release(); }
+    g_frsr_releasers.clear();
     delete g_data;
     g_data = nullptr;
 }
 
 using Pick = const std::vector<roaring_bitmap_t *> &(*)(Data *);
-using PickFrsr = const std::vector<TestBitmap32> &(*)(Data *);
 
 // ported from deps/croaring/benchmarks/benchmark.cpp:4217-4225
 static const std::vector<roaring_bitmap_t *> &pick_low(Data *d) {
@@ -1635,15 +1821,88 @@ static const std::vector<roaring_bitmap_t *> &pick_mod(Data *d) {
 static const std::vector<roaring_bitmap_t *> &pick_high(Data *d) {
     return d->high;
 }
-static const std::vector<TestBitmap32> &pick_low_frsr(Data *d) {
-    return d->low_frsr;
+enum class Density { Low, Mod, High };
+
+// The frsr side of the shared dataset, one instance per arm, built lazily from
+// the same CRoaring source sets so every arm probes identical bitmaps and the
+// identical query stream.
+template <class Arm>
+struct FrsrData {
+    Data *base{};
+    std::vector<typename Arm::bitmap> low, mod, high;
+    std::vector<typename Arm::bitmap> const &pick(Density const d) const {
+        return d == Density::Low ? low : d == Density::Mod ? mod : high;
+    }
+};
+
+template <class Arm>
+static FrsrData<Arm> *get_frsr_data() {
+    static FrsrData<Arm> *data = nullptr;
+    if (data == nullptr) {
+        data = new FrsrData<Arm>;
+        data->base = get_data();
+        data->low  = clone_to_frsr<Arm>(data->base->low);
+        data->mod  = clone_to_frsr<Arm>(data->base->mod);
+        data->high = clone_to_frsr<Arm>(data->base->high);
+        g_frsr_releasers.push_back([] { delete data; data = nullptr; });
+    }
+    return data;
 }
-static const std::vector<TestBitmap32> &pick_mod_frsr(Data *d) {
-    return d->mod_frsr;
-}
-static const std::vector<TestBitmap32> &pick_high_frsr(Data *d) {
-    return d->high_frsr;
-}
+
+template <class Arm>
+struct add_cold_frsr_registrar {
+    static void run(const char *op, const char *density_label, Density const d) {
+        Entry e;
+        e.name = std::string("synthetic/") + Arm::label() + op;
+        e.description =
+            std::string(Arm::label()) + " variant of ContainsCold at " + density_label +
+            " density over identical pre-generated bitmaps and query stream.";
+        e.setup = []() -> void * { return get_frsr_data<Arm>(); };
+        e.run = [d](void *sv) -> int64_t {
+            auto *fd = static_cast<FrsrData<Arm> *>(sv);
+            auto const &bms = fd->pick(d);
+            int64_t marker = 0;
+            for (size_t i = 0; i < kSyntheticCount; ++i) {
+                marker += bms[i].contains(fd->base->cold_queries[i]) ? 1 : 0;
+            }
+            return marker;
+        };
+        e.teardown = nullptr;
+        e.ops_per_run = static_cast<int64_t>(kSyntheticCount);
+        e.inner_reps = 1;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+};
+
+template <class Arm>
+struct add_warm_frsr_registrar {
+    static void run(const char *op, const char *density_label, Density const d) {
+        Entry e;
+        e.name = std::string("synthetic/") + Arm::label() + op;
+        e.description =
+            std::string(Arm::label()) + " variant of ContainsWarm at " + density_label +
+            " density over identical pre-generated bitmaps and query stream.";
+        e.setup = []() -> void * { return get_frsr_data<Arm>(); };
+        e.run = [d](void *sv) -> int64_t {
+            auto *fd = static_cast<FrsrData<Arm> *>(sv);
+            auto const &bms = fd->pick(d);
+            int64_t marker = 0;
+            for (size_t i = 0; i < kWarmBitmaps; ++i) {
+                auto const &b = bms[i];
+                for (size_t r = 0; r < kWarmRepeats; ++r) {
+                    marker += b.contains(fd->base->warm_queries[r]) ? 1 : 0;
+                }
+            }
+            return marker;
+        };
+        e.teardown = nullptr;
+        e.ops_per_run = static_cast<int64_t>(kWarmBitmaps * kWarmRepeats);
+        e.inner_reps = 1;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+};
 
 // ported from deps/croaring/benchmarks/benchmark.cpp:4227-4254
 static void add_cold(const char *name, const char *density_label, Pick pick) {
@@ -1706,55 +1965,6 @@ static void add_warm(const char *name, const char *density_label, Pick pick) {
     g_benchmarks.push_back(std::move(e));
 }
 
-static void add_cold_frsr(const char *name, const char *density_label, PickFrsr pick) {
-    Entry e;
-    e.name = name;
-    e.description =
-        std::string("frsr variant of ContainsCold at ") + density_label +
-        " density over identical pre-generated bitmaps and query stream.";
-    e.setup = []() -> void * { return get_data(); };
-    e.run = [pick](void *sv) -> int64_t {
-        auto *d = static_cast<Data *>(sv);
-        auto const &bms = pick(d);
-        int64_t marker = 0;
-        for (size_t i = 0; i < kSyntheticCount; ++i) {
-            marker += bms[i].contains(d->cold_queries[i]) ? 1 : 0;
-        }
-        return marker;
-    };
-    e.teardown = nullptr;
-    e.ops_per_run = static_cast<int64_t>(kSyntheticCount);
-    e.inner_reps = 1;
-    e.reusable_state = true;
-    g_benchmarks.push_back(std::move(e));
-}
-
-static void add_warm_frsr(const char *name, const char *density_label, PickFrsr pick) {
-    Entry e;
-    e.name = name;
-    e.description =
-        std::string("frsr variant of ContainsWarm at ") + density_label +
-        " density over identical pre-generated bitmaps and query stream.";
-    e.setup = []() -> void * { return get_data(); };
-    e.run = [pick](void *sv) -> int64_t {
-        auto *d = static_cast<Data *>(sv);
-        auto const &bms = pick(d);
-        int64_t marker = 0;
-        for (size_t i = 0; i < kWarmBitmaps; ++i) {
-            auto const &b = bms[i];
-            for (size_t r = 0; r < kWarmRepeats; ++r) {
-                marker += b.contains(d->warm_queries[r]) ? 1 : 0;
-            }
-        }
-        return marker;
-    };
-    e.teardown = nullptr;
-    e.ops_per_run = static_cast<int64_t>(kWarmBitmaps * kWarmRepeats);
-    e.inner_reps = 1;
-    e.reusable_state = true;
-    g_benchmarks.push_back(std::move(e));
-}
-
 // ported from deps/croaring/benchmarks/benchmark.cpp:4288-4297
 static void register_benchmarks() {
     add_cold("synthetic/ContainsColdLow", "low (0.001)", pick_low);
@@ -1763,12 +1973,12 @@ static void register_benchmarks() {
     add_warm("synthetic/ContainsWarmLow", "low (0.001)", pick_low);
     add_warm("synthetic/ContainsWarmMod", "moderate (0.01)", pick_mod);
     add_warm("synthetic/ContainsWarmHigh", "high (0.1)", pick_high);
-    add_cold_frsr("synthetic/frsrContainsColdLow", "low (0.001)", pick_low_frsr);
-    add_cold_frsr("synthetic/frsrContainsColdMod", "moderate (0.01)", pick_mod_frsr);
-    add_cold_frsr("synthetic/frsrContainsColdHigh", "high (0.1)", pick_high_frsr);
-    add_warm_frsr("synthetic/frsrContainsWarmLow", "low (0.001)", pick_low_frsr);
-    add_warm_frsr("synthetic/frsrContainsWarmMod", "moderate (0.01)", pick_mod_frsr);
-    add_warm_frsr("synthetic/frsrContainsWarmHigh", "high (0.1)", pick_high_frsr);
+    arms::for_each_frsr<add_cold_frsr_registrar>("ContainsColdLow", "low (0.001)", Density::Low);
+    arms::for_each_frsr<add_cold_frsr_registrar>("ContainsColdMod", "moderate (0.01)", Density::Mod);
+    arms::for_each_frsr<add_cold_frsr_registrar>("ContainsColdHigh", "high (0.1)", Density::High);
+    arms::for_each_frsr<add_warm_frsr_registrar>("ContainsWarmLow", "low (0.001)", Density::Low);
+    arms::for_each_frsr<add_warm_frsr_registrar>("ContainsWarmMod", "moderate (0.01)", Density::Mod);
+    arms::for_each_frsr<add_warm_frsr_registrar>("ContainsWarmHigh", "high (0.1)", Density::High);
     // Patch the last entry with a teardown that frees the shared dataset so its
     // ~96 MB of CRoaring bitmaps are returned to the allocator before the
     // set_ops scenarios (which allocate large working sets) begin.
@@ -1833,32 +2043,37 @@ static std::string fmt_so(const char *lib, const char *op,
 
 // ========== frsr (32-bit) binary ops ==========
 
+template <class Arm>
 struct FrsrBinaryState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 a;
     TestBitmap32 b;
     TestBitmap32 scratch;
 };
 
-static void register_frsr_binary(std::size_t count, std::size_t offset,
+template <class Arm>
+struct register_frsr_binary_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t count, std::size_t offset,
                                   const char *overlap) {
     // setup shared across the six frsr binary variants for this (count,overlap)
     auto make_state = [count, offset]() -> void * {
-        auto *s = new FrsrBinaryState;
+        auto *s = new FrsrBinaryState<Arm>;
         for (std::size_t i = 0; i < count; ++i) { std::ignore = s->a.add(static_cast<std::uint32_t>(i)); }
         for (std::size_t i = 0; i < count; ++i) { std::ignore = s->b.add(static_cast<std::uint32_t>(i + offset)); }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrBinaryState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrBinaryState<Arm> *>(sv); };
 
     // frsr Union  (operator|)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "Union", count, overlap);
+        e.name        = fmt_so(Arm::label(), "Union", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> operator| (materialised union). "
                         "Checksum = result cardinality.";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 r = s->a | s->b;
             return static_cast<int64_t>(r.size());
         };
@@ -1872,11 +2087,11 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
     // frsr Intersection  (operator&)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "Intersection", count, overlap);
+        e.name        = fmt_so(Arm::label(), "Intersection", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> operator& (materialised intersection).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 r = s->a & s->b;
             return static_cast<int64_t>(r.size());
         };
@@ -1890,11 +2105,11 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
     // frsr Difference  (operator-)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "Difference", count, overlap);
+        e.name        = fmt_so(Arm::label(), "Difference", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> operator- (materialised difference a\\b).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 r = s->a - s->b;
             return static_cast<int64_t>(r.size());
         };
@@ -1908,11 +2123,11 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
     // frsr UnionInplace  (operator|=)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "UnionInplace", count, overlap);
+        e.name        = fmt_so(Arm::label(), "UnionInplace", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> operator|= (in-place union, copies a first).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 tmp = s->a;
             tmp |= s->b;
             return static_cast<int64_t>(tmp.size());
@@ -1927,11 +2142,11 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
     // frsr IntersectionInplace  (operator&=)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "IntersectionInplace", count, overlap);
+        e.name        = fmt_so(Arm::label(), "IntersectionInplace", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> operator&= (in-place intersection, copies a first).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 tmp = s->a;
             tmp &= s->b;
             return static_cast<int64_t>(tmp.size());
@@ -1946,11 +2161,11 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
     // frsr DifferenceInplace  (operator-=)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "DifferenceInplace", count, overlap);
+        e.name        = fmt_so(Arm::label(), "DifferenceInplace", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> operator-= (in-place difference, copies a first).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 tmp = s->a;
             tmp -= s->b;
             return static_cast<int64_t>(tmp.size());
@@ -1965,14 +2180,14 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
     // frsr UnionScratch  (union_into — allocation-free path)
     {
         Entry e;
-        e.name        = fmt_so("frsr", "UnionScratch", count, overlap);
+        e.name        = fmt_so(Arm::label(), "UnionScratch", count, overlap);
         e.description = "frsr::roaring::bitmap<uint32_t> union_into(b, scratch) — "
                         "reuses scratch storage to avoid allocations per call. "
                         "frsr-only: no backend twin. "
                         "Checksum = result cardinality.";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             s->a.union_into(s->b, s->scratch);
             return static_cast<int64_t>(s->scratch.size());
         };
@@ -1982,10 +2197,14 @@ static void register_frsr_binary(std::size_t count, std::size_t offset,
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
-}
+}};
+template <class Arm> static void register_frsr_binary(std::size_t count, std::size_t offset,
+                                  const char *overlap) { register_frsr_binary_registrar<Arm>::run(count, offset, overlap); }
+
 
 // ========== cpp (CRoaring 32-bit C API) binary ops ==========
 
+template <class Arm>
 struct CppBinaryState {
     roaring_bitmap_t *a{};
     roaring_bitmap_t *b{};
@@ -1996,26 +2215,28 @@ struct CppBinaryState {
     }
 };
 
-static void register_cpp_binary(std::size_t count, std::size_t offset,
+template <class Arm>
+struct register_cpp_binary_registrar {
+    static void run(std::size_t count, std::size_t offset,
                                   const char *overlap) {
     auto make_state = [count, offset]() -> void * {
-        auto *s = new CppBinaryState;
-        s->a = roaring_bitmap_create();
-        s->b = roaring_bitmap_create();
+        auto *s = new CppBinaryState<Arm>;
+        s->a = Arm::create();
+        s->b = Arm::create();
         for (std::size_t i = 0; i < count; ++i) { roaring_bitmap_add(s->a, static_cast<uint32_t>(i)); }
         for (std::size_t i = 0; i < count; ++i) { roaring_bitmap_add(s->b, static_cast<uint32_t>(i + offset)); }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppBinaryState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppBinaryState<Arm> *>(sv); };
 
     // cpp Union
     {
         Entry e;
-        e.name        = fmt_so("cpp", "Union", count, overlap);
+        e.name        = fmt_so(Arm::label(), "Union", count, overlap);
         e.description = "CRoaring roaring_bitmap_or() (materialised union). Checksum = cardinality.";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppBinaryState *>(sv);
+            auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_or(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -2031,11 +2252,11 @@ static void register_cpp_binary(std::size_t count, std::size_t offset,
     // cpp Intersection
     {
         Entry e;
-        e.name        = fmt_so("cpp", "Intersection", count, overlap);
+        e.name        = fmt_so(Arm::label(), "Intersection", count, overlap);
         e.description = "CRoaring roaring_bitmap_and() (materialised intersection).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppBinaryState *>(sv);
+            auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_and(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -2051,11 +2272,11 @@ static void register_cpp_binary(std::size_t count, std::size_t offset,
     // cpp Difference
     {
         Entry e;
-        e.name        = fmt_so("cpp", "Difference", count, overlap);
+        e.name        = fmt_so(Arm::label(), "Difference", count, overlap);
         e.description = "CRoaring roaring_bitmap_andnot() (materialised difference a\\b).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppBinaryState *>(sv);
+            auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_andnot(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -2071,12 +2292,12 @@ static void register_cpp_binary(std::size_t count, std::size_t offset,
     // cpp UnionInplace
     {
         Entry e;
-        e.name        = fmt_so("cpp", "UnionInplace", count, overlap);
+        e.name        = fmt_so(Arm::label(), "UnionInplace", count, overlap);
         e.description = "CRoaring roaring_bitmap_or_inplace() (copies a first, then |= b).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<CppBinaryState *>(sv);
-            auto *tmp = roaring_bitmap_copy(s->a);
+            auto *s = static_cast<CppBinaryState<Arm> *>(sv);
+            auto *tmp = Arm::copy(s->a);
             roaring_bitmap_or_inplace(tmp, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(tmp));
             roaring_bitmap_free(tmp);
@@ -2092,12 +2313,12 @@ static void register_cpp_binary(std::size_t count, std::size_t offset,
     // cpp IntersectionInplace
     {
         Entry e;
-        e.name        = fmt_so("cpp", "IntersectionInplace", count, overlap);
+        e.name        = fmt_so(Arm::label(), "IntersectionInplace", count, overlap);
         e.description = "CRoaring roaring_bitmap_and_inplace() (copies a first, then &= b).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<CppBinaryState *>(sv);
-            auto *tmp = roaring_bitmap_copy(s->a);
+            auto *s = static_cast<CppBinaryState<Arm> *>(sv);
+            auto *tmp = Arm::copy(s->a);
             roaring_bitmap_and_inplace(tmp, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(tmp));
             roaring_bitmap_free(tmp);
@@ -2113,12 +2334,12 @@ static void register_cpp_binary(std::size_t count, std::size_t offset,
     // cpp DifferenceInplace
     {
         Entry e;
-        e.name        = fmt_so("cpp", "DifferenceInplace", count, overlap);
+        e.name        = fmt_so(Arm::label(), "DifferenceInplace", count, overlap);
         e.description = "CRoaring roaring_bitmap_andnot_inplace() (copies a first, then -= b).";
         e.setup    = make_state;
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<CppBinaryState *>(sv);
-            auto *tmp = roaring_bitmap_copy(s->a);
+            auto *s = static_cast<CppBinaryState<Arm> *>(sv);
+            auto *tmp = Arm::copy(s->a);
             roaring_bitmap_andnot_inplace(tmp, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(tmp));
             roaring_bitmap_free(tmp);
@@ -2130,7 +2351,10 @@ static void register_cpp_binary(std::size_t count, std::size_t offset,
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
-}
+}};
+template <class Arm> static void register_cpp_binary(std::size_t count, std::size_t offset,
+                                  const char *overlap) { register_cpp_binary_registrar<Arm>::run(count, offset, overlap); }
+
 
 // ========== r64 (CRoaring 64-bit C API) binary ops ==========
 // Values widened to uint64_t (same numeric range, just stored 64-bit).
@@ -2430,12 +2654,15 @@ static void register_set_binary(std::size_t count, std::size_t offset,
 
 // ========== N-way UnionMany ==========
 
+template <class Arm>
 struct FrsrNWayState {
+    using TestBitmap32 = typename Arm::bitmap;
     std::vector<TestBitmap32>       bitmaps;
     std::vector<TestBitmap32 const *> ptrs;
     TestBitmap32                    accumulator;
 };
 
+template <class Arm>
 struct CppNWayState {
     std::vector<roaring_bitmap_t *> bitmaps;
     std::vector<roaring_bitmap_t const *> ptrs;
@@ -2457,7 +2684,10 @@ struct SetNWayState {
     std::vector<std::set<uint64_t>> bitmaps;
 };
 
-static void register_nway_union(std::size_t count) {
+template <class Arm>
+struct register_nway_union_frsr_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t count) {
     char name_buf[64];
     snprintf(name_buf, sizeof(name_buf), "count=%zu", count);
     std::string ptag(name_buf);
@@ -2469,11 +2699,11 @@ static void register_nway_union(std::size_t count) {
     // frsr UnionMany  (or_many_in_place)
     {
         Entry e;
-        e.name        = "set_ops/frsr" "UnionMany/" + ptag;
+        e.name        = std::string("set_ops/") + Arm::label() + "UnionMany/" + ptag;
         e.description = "frsr::roaring::bitmap<uint32_t> or_many_in_place() over K=64 operands. "
                         "[croaring-ref] deps/croaring/benchmarks/benchmark.cpp:TotalUnion";
         e.setup    = [count, shift]() -> void * {
-            auto *s = new FrsrNWayState;
+            auto *s = new FrsrNWayState<Arm>;
             s->bitmaps.resize(kNWayFanout);
             s->ptrs.resize(kNWayFanout);
             for (std::size_t k = 0; k < kNWayFanout; ++k) {
@@ -2485,30 +2715,45 @@ static void register_nway_union(std::size_t count) {
             return s;
         };
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrNWayState *>(sv);
+            auto *s = static_cast<FrsrNWayState<Arm> *>(sv);
             s->accumulator = TestBitmap32{};
             s->accumulator.or_many_in_place({ s->ptrs.data(), s->ptrs.size() });
             return static_cast<int64_t>(s->accumulator.size());
         };
-        e.teardown      = [](void *sv) { delete static_cast<FrsrNWayState *>(sv); };
+        e.teardown      = [](void *sv) { delete static_cast<FrsrNWayState<Arm> *>(sv); };
         e.ops_per_run   = static_cast<int64_t>(kNWayFanout);
         e.inner_reps    = kNWayInnerReps;
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
 
+    }
+};
+
+template <class Arm>
+struct register_nway_union_cpp_registrar {
+    static void run(std::size_t count) {
+    char name_buf[64];
+    snprintf(name_buf, sizeof(name_buf), "count=%zu", count);
+    std::string ptag(name_buf);
+
+    // Each bitmap k covers [k*shift, k*shift + count) where shift = count/K.
+    // That gives moderate pairwise overlap (~(K-1)/K unique total = ~(1-1/K)*count*K).
+    std::size_t const shift = std::max(std::size_t{1}, count / kNWayFanout);
+
+
     // cpp UnionMany  (roaring_bitmap_or_many)
     {
         Entry e;
-        e.name        = "set_ops/cpp" "UnionMany/" + ptag;
+        e.name        = std::string("set_ops/") + Arm::label() + "UnionMany/" + ptag;
         e.description = "CRoaring roaring_bitmap_or_many() over K=64 operands. "
                         "[croaring-ref] deps/croaring/benchmarks/benchmark.cpp:TotalUnion";
         e.setup    = [count, shift]() -> void * {
-            auto *s = new CppNWayState;
+            auto *s = new CppNWayState<Arm>;
             s->bitmaps.resize(kNWayFanout);
             s->ptrs.resize(kNWayFanout);
             for (std::size_t k = 0; k < kNWayFanout; ++k) {
-                s->bitmaps[k] = roaring_bitmap_create();
+                s->bitmaps[k] = Arm::create();
                 for (std::size_t i = 0; i < count; ++i) {
                     roaring_bitmap_add(s->bitmaps[k], static_cast<uint32_t>(k * shift + i));
                 }
@@ -2517,18 +2762,36 @@ static void register_nway_union(std::size_t count) {
             return s;
         };
         e.run      = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppNWayState *>(sv);
+            auto *s   = static_cast<CppNWayState<Arm> *>(sv);
             auto *r   = roaring_bitmap_or_many(kNWayFanout, s->ptrs.data());
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
             return c;
         };
-        e.teardown      = [](void *sv) { delete static_cast<CppNWayState *>(sv); };
+        e.teardown      = [](void *sv) { delete static_cast<CppNWayState<Arm> *>(sv); };
         e.ops_per_run   = static_cast<int64_t>(kNWayFanout);
         e.inner_reps    = kNWayInnerReps;
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
+
+    }
+};
+
+static void register_nway_union(std::size_t count) {
+    char name_buf[64];
+    snprintf(name_buf, sizeof(name_buf), "count=%zu", count);
+    std::string ptag(name_buf);
+
+    // Each bitmap k covers [k*shift, k*shift + count) where shift = count/K.
+    // That gives moderate pairwise overlap (~(K-1)/K unique total = ~(1-1/K)*count*K).
+    std::size_t const shift = std::max(std::size_t{1}, count / kNWayFanout);
+
+    arms::for_each_frsr<register_nway_union_frsr_registrar>(count);
+
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_nway_union_cpp_registrar>(count);
+#endif
 
     // r64 UnionMany  (successive roaring64_bitmap_or_inplace — no or_many in r64 API)
     {
@@ -2615,22 +2878,25 @@ static inline std::uint32_t sparse_value(std::size_t chunk_base, std::size_t i) 
     return static_cast<std::uint32_t>(chunk * std::size_t{ 65536 } + low);
 }
 
-static void register_frsr_binary_sparse(std::size_t count, std::size_t b_chunk_offset) {
+template <class Arm>
+struct register_frsr_binary_sparse_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t count, std::size_t b_chunk_offset) {
     auto make_state = [count, b_chunk_offset]() -> void * {
-        auto *s = new FrsrBinaryState;
+        auto *s = new FrsrBinaryState<Arm>;
         for (std::size_t i = 0; i < count; ++i) { std::ignore = s->a.add(sparse_value(0,             i)); }
         for (std::size_t i = 0; i < count; ++i) { std::ignore = s->b.add(sparse_value(b_chunk_offset, i)); }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrBinaryState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrBinaryState<Arm> *>(sv); };
 
     {
         Entry e;
-        e.name        = fmt_so("frsr", "Union", count, "sparse");
+        e.name        = fmt_so(Arm::label(), "Union", count, "sparse");
         e.description  = "frsr::roaring::bitmap<uint32_t> operator| over many small array chunks.";
         e.setup        = make_state;
         e.run          = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 r = s->a | s->b;
             return static_cast<int64_t>(r.size());
         };
@@ -2642,11 +2908,11 @@ static void register_frsr_binary_sparse(std::size_t count, std::size_t b_chunk_o
     }
     {
         Entry e;
-        e.name        = fmt_so("frsr", "Intersection", count, "sparse");
+        e.name        = fmt_so(Arm::label(), "Intersection", count, "sparse");
         e.description  = "frsr::roaring::bitmap<uint32_t> operator& over many small array chunks.";
         e.setup        = make_state;
         e.run          = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 r = s->a & s->b;
             return static_cast<int64_t>(r.size());
         };
@@ -2658,11 +2924,11 @@ static void register_frsr_binary_sparse(std::size_t count, std::size_t b_chunk_o
     }
     {
         Entry e;
-        e.name        = fmt_so("frsr", "Difference", count, "sparse");
+        e.name        = fmt_so(Arm::label(), "Difference", count, "sparse");
         e.description  = "frsr::roaring::bitmap<uint32_t> operator- over many small array chunks.";
         e.setup        = make_state;
         e.run          = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrBinaryState *>(sv);
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
             TestBitmap32 r = s->a - s->b;
             return static_cast<int64_t>(r.size());
         };
@@ -2672,26 +2938,30 @@ static void register_frsr_binary_sparse(std::size_t count, std::size_t b_chunk_o
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
-}
+}};
+template <class Arm> static void register_frsr_binary_sparse(std::size_t count, std::size_t b_chunk_offset) { register_frsr_binary_sparse_registrar<Arm>::run(count, b_chunk_offset); }
 
-static void register_cpp_binary_sparse(std::size_t count, std::size_t b_chunk_offset) {
+
+template <class Arm>
+struct register_cpp_binary_sparse_registrar {
+    static void run(std::size_t count, std::size_t b_chunk_offset) {
     auto make_state = [count, b_chunk_offset]() -> void * {
-        auto *s = new CppBinaryState;
-        s->a = roaring_bitmap_create();
-        s->b = roaring_bitmap_create();
+        auto *s = new CppBinaryState<Arm>;
+        s->a = Arm::create();
+        s->b = Arm::create();
         for (std::size_t i = 0; i < count; ++i) { roaring_bitmap_add(s->a, sparse_value(0,             i)); }
         for (std::size_t i = 0; i < count; ++i) { roaring_bitmap_add(s->b, sparse_value(b_chunk_offset, i)); }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppBinaryState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppBinaryState<Arm> *>(sv); };
 
     {
         Entry e;
-        e.name        = fmt_so("cpp", "Union", count, "sparse");
+        e.name        = fmt_so(Arm::label(), "Union", count, "sparse");
         e.description  = "CRoaring roaring_bitmap_or() over many small array containers.";
         e.setup        = make_state;
         e.run          = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppBinaryState *>(sv);
+            auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_or(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -2705,11 +2975,11 @@ static void register_cpp_binary_sparse(std::size_t count, std::size_t b_chunk_of
     }
     {
         Entry e;
-        e.name        = fmt_so("cpp", "Intersection", count, "sparse");
+        e.name        = fmt_so(Arm::label(), "Intersection", count, "sparse");
         e.description  = "CRoaring roaring_bitmap_and() over many small array containers.";
         e.setup        = make_state;
         e.run          = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppBinaryState *>(sv);
+            auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_and(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -2723,11 +2993,11 @@ static void register_cpp_binary_sparse(std::size_t count, std::size_t b_chunk_of
     }
     {
         Entry e;
-        e.name        = fmt_so("cpp", "Difference", count, "sparse");
+        e.name        = fmt_so(Arm::label(), "Difference", count, "sparse");
         e.description  = "CRoaring roaring_bitmap_andnot() over many small array containers.";
         e.setup        = make_state;
         e.run          = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppBinaryState *>(sv);
+            auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_andnot(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -2739,9 +3009,14 @@ static void register_cpp_binary_sparse(std::size_t count, std::size_t b_chunk_of
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
-}
+}};
+template <class Arm> static void register_cpp_binary_sparse(std::size_t count, std::size_t b_chunk_offset) { register_cpp_binary_sparse_registrar<Arm>::run(count, b_chunk_offset); }
 
-static void register_nway_union_sparse(std::size_t count) {
+
+template <class Arm>
+struct register_nway_union_sparse_frsr_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t count) {
     char name_buf[64];
     snprintf(name_buf, sizeof(name_buf), "count=%zu", count);
     std::string ptag(name_buf);
@@ -2753,11 +3028,11 @@ static void register_nway_union_sparse(std::size_t count) {
 
     {
         Entry e;
-        e.name        = "set_ops/frsr" "UnionManySparse/" + ptag;
+        e.name        = std::string("set_ops/") + Arm::label() + "UnionManySparse/" + ptag;
         e.description = "frsr::roaring::bitmap<uint32_t> or_many_in_place() over K=64 sparse "
                         "(many small array chunk) operands.";
         e.setup    = [count, chunk_shift]() -> void * {
-            auto *s = new FrsrNWayState;
+            auto *s = new FrsrNWayState<Arm>;
             s->bitmaps.resize(kNWayFanout);
             s->ptrs.resize(kNWayFanout);
             for (std::size_t k = 0; k < kNWayFanout; ++k) {
@@ -2769,27 +3044,43 @@ static void register_nway_union_sparse(std::size_t count) {
             return s;
         };
         e.run      = [](void *sv) -> int64_t {
-            auto *s = static_cast<FrsrNWayState *>(sv);
+            auto *s = static_cast<FrsrNWayState<Arm> *>(sv);
             s->accumulator = TestBitmap32{};
             s->accumulator.or_many_in_place({ s->ptrs.data(), s->ptrs.size() });
             return static_cast<int64_t>(s->accumulator.size());
         };
-        e.teardown      = [](void *sv) { delete static_cast<FrsrNWayState *>(sv); };
+        e.teardown      = [](void *sv) { delete static_cast<FrsrNWayState<Arm> *>(sv); };
         e.ops_per_run   = static_cast<int64_t>(kNWayFanout);
         e.inner_reps    = kNWayInnerReps;
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
+    }
+};
+
+template <class Arm>
+struct register_nway_union_sparse_cpp_registrar {
+    static void run(std::size_t count) {
+    char name_buf[64];
+    snprintf(name_buf, sizeof(name_buf), "count=%zu", count);
+    std::string ptag(name_buf);
+
+    // Each operand k covers nchunks chunks starting at chunk k*chunk_shift, kSparsePerChunk
+    // values per chunk — so the K=64 folds interleave across thousands of small array chunks.
+    std::size_t const nchunks     = std::max(std::size_t{ 1 }, count / kSparsePerChunk);
+    std::size_t const chunk_shift = std::max(std::size_t{ 1 }, nchunks / kNWayFanout);
+
+
     {
         Entry e;
-        e.name        = "set_ops/cpp" "UnionManySparse/" + ptag;
+        e.name        = std::string("set_ops/") + Arm::label() + "UnionManySparse/" + ptag;
         e.description = "CRoaring roaring_bitmap_or_many() over K=64 sparse operands.";
         e.setup    = [count, chunk_shift]() -> void * {
-            auto *s = new CppNWayState;
+            auto *s = new CppNWayState<Arm>;
             s->bitmaps.resize(kNWayFanout);
             s->ptrs.resize(kNWayFanout);
             for (std::size_t k = 0; k < kNWayFanout; ++k) {
-                s->bitmaps[k] = roaring_bitmap_create();
+                s->bitmaps[k] = Arm::create();
                 for (std::size_t i = 0; i < count; ++i) {
                     roaring_bitmap_add(s->bitmaps[k], sparse_value(k * chunk_shift, i));
                 }
@@ -2798,18 +3089,37 @@ static void register_nway_union_sparse(std::size_t count) {
             return s;
         };
         e.run      = [](void *sv) -> int64_t {
-            auto *s   = static_cast<CppNWayState *>(sv);
+            auto *s   = static_cast<CppNWayState<Arm> *>(sv);
             auto *r   = roaring_bitmap_or_many(kNWayFanout, s->ptrs.data());
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
             return c;
         };
-        e.teardown      = [](void *sv) { delete static_cast<CppNWayState *>(sv); };
+        e.teardown      = [](void *sv) { delete static_cast<CppNWayState<Arm> *>(sv); };
         e.ops_per_run   = static_cast<int64_t>(kNWayFanout);
         e.inner_reps    = kNWayInnerReps;
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
+    }
+};
+
+static void register_nway_union_sparse(std::size_t count) {
+    char name_buf[64];
+    snprintf(name_buf, sizeof(name_buf), "count=%zu", count);
+    std::string ptag(name_buf);
+
+    // Each operand k covers nchunks chunks starting at chunk k*chunk_shift, kSparsePerChunk
+    // values per chunk — so the K=64 folds interleave across thousands of small array chunks.
+    std::size_t const nchunks     = std::max(std::size_t{ 1 }, count / kSparsePerChunk);
+    std::size_t const chunk_shift = std::max(std::size_t{ 1 }, nchunks / kNWayFanout);
+
+    arms::for_each_frsr<register_nway_union_sparse_frsr_registrar>(count);
+
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_nway_union_sparse_cpp_registrar>(count);
+#endif
+
 }
 
 // ========================================================================
@@ -2841,7 +3151,8 @@ static constexpr std::size_t kRunHeavyRunLength = 30;
 static constexpr std::size_t kRunHeavyStride    = 60;
 static constexpr int         kRunHeavyInnerReps = 5;
 
-static void add_run_heavy_ranges_frsr(TestBitmap32 &bitmap, std::size_t start_offset) {
+template <class BM>
+static void add_run_heavy_ranges_frsr(BM &bitmap, std::size_t start_offset) {
     for (std::size_t run = 0; run < kRunHeavyNumRuns; ++run) {
         auto const begin = static_cast<std::uint32_t>(start_offset + run * kRunHeavyStride);
         auto const end   = static_cast<std::uint32_t>(begin + kRunHeavyRunLength - 1);
@@ -2857,14 +3168,19 @@ static void add_run_heavy_ranges_cpp(roaring_bitmap_t *bitmap, std::size_t start
     }
 }
 
+template <class Arm>
 struct FrsrRunHeavyState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 a;
     TestBitmap32 b;
 };
 
-static void register_frsr_run_heavy(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_run_heavy_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrRunHeavyState;
+        auto *s = new FrsrRunHeavyState<Arm>;
         add_run_heavy_ranges_frsr(s->a, 0);
         // Offset by half the RUN LENGTH (not half the stride — the gap between
         // consecutive runs is stride - run_length, so a half-stride shift lands
@@ -2875,17 +3191,17 @@ static void register_frsr_run_heavy(std::size_t repeat) {
         s->b.optimize();
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrRunHeavyState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrRunHeavyState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "RunHeavyIntersect", repeat, "runs");
+    e.name        = fmt_so(Arm::label(), "RunHeavyIntersect", repeat, "runs");
     e.description = "frsr::roaring::bitmap<uint32_t> operator& over run-encoded, disjoint-range "
                      "operands (" + std::to_string(kRunHeavyNumRuns) + " runs/operand), called " +
                      std::to_string(repeat) + " times per timed run — reproduces the "
                      "intersect_run_run repeated-payload-pointer-derivation regression (2026-07-12).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrRunHeavyState *>(sv);
+        auto *s = static_cast<FrsrRunHeavyState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->a & s->b;
@@ -2898,8 +3214,11 @@ static void register_frsr_run_heavy(std::size_t repeat) {
     e.inner_reps     = kRunHeavyInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_run_heavy(std::size_t repeat) { register_frsr_run_heavy_registrar<Arm>::run(repeat); }
 
+
+template <class Arm>
 struct CppRunHeavyState {
     roaring_bitmap_t *a{};
     roaring_bitmap_t *b{};
@@ -2910,26 +3229,28 @@ struct CppRunHeavyState {
     }
 };
 
-static void register_cpp_run_heavy(std::size_t repeat) {
+template <class Arm>
+struct register_cpp_run_heavy_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppRunHeavyState;
-        s->a = roaring_bitmap_create();
-        s->b = roaring_bitmap_create();
+        auto *s = new CppRunHeavyState<Arm>;
+        s->a = Arm::create();
+        s->b = Arm::create();
         add_run_heavy_ranges_cpp(s->a, 0);
         add_run_heavy_ranges_cpp(s->b, kRunHeavyRunLength / 2);
         roaring_bitmap_run_optimize(s->a);
         roaring_bitmap_run_optimize(s->b);
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppRunHeavyState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppRunHeavyState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "RunHeavyIntersect", repeat, "runs");
+    e.name        = fmt_so(Arm::label(), "RunHeavyIntersect", repeat, "runs");
     e.description = "CRoaring roaring_bitmap_and() over run-encoded, disjoint-range operands — "
                      "apples-to-apples counterpart of the frsr RunHeavyIntersect scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppRunHeavyState *>(sv);
+        auto *s = static_cast<CppRunHeavyState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->a, s->b);
@@ -2943,7 +3264,9 @@ static void register_cpp_run_heavy(std::size_t repeat) {
     e.inner_reps     = kRunHeavyInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_run_heavy(std::size_t repeat) { register_cpp_run_heavy_registrar<Arm>::run(repeat); }
+
 
 // ========================================================================
 // Run-heavy N-way AND fold (array accumulator ∩ run operands)
@@ -2981,11 +3304,14 @@ static constexpr std::size_t kArrayRunFoldOperands  = 4;
 static constexpr std::size_t kArrayRunFoldOpShift   = 7;    // per-operand run offset
 static constexpr int         kArrayRunFoldInnerReps = 5;
 
+template <class Arm>
 struct FrsrArrayRunFoldState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 seed;
     TestBitmap32 ops[kArrayRunFoldOperands];
 };
 
+template <class Arm>
 struct CppArrayRunFoldState {
     roaring_bitmap_t *seed{};
     roaring_bitmap_t *ops[kArrayRunFoldOperands]{};
@@ -2998,8 +3324,9 @@ struct CppArrayRunFoldState {
     }
 };
 
+template <class Arm>
 static void *make_frsr_array_run_fold_state() {
-    auto *s = new FrsrArrayRunFoldState;
+    auto *s = new FrsrArrayRunFoldState<Arm>;
     auto const domain = kArrayRunFoldNumRuns * kArrayRunFoldStride;
     for (std::size_t v = 0; v < domain; v += kArrayRunFoldSeedStep) {
         (void)s->seed.add(static_cast<std::uint32_t>(v));   // individual adds keep array encoding
@@ -3014,8 +3341,9 @@ static void *make_frsr_array_run_fold_state() {
     return s;
 }
 
+template <class Arm>
 static void *make_cpp_array_run_fold_state() {
-    auto *s = new CppArrayRunFoldState;
+    auto *s = new CppArrayRunFoldState<Arm>;
     s->seed = roaring_bitmap_create();
     auto const domain = kArrayRunFoldNumRuns * kArrayRunFoldStride;
     for (std::size_t v = 0; v < domain; v += kArrayRunFoldSeedStep) {
@@ -3079,7 +3407,9 @@ static std::uint32_t band_value(std::size_t chunk, std::size_t band, std::size_t
     return static_cast<std::uint32_t>(chunk) * 65536U + static_cast<std::uint32_t>(index) * stride;
 }
 
+template <class Arm>
 struct FrsrState {
+    using TestBitmap32 = typename Arm::bitmap;
     std::vector<TestBitmap32> sources;
     std::vector<TestBitmap32> probes;
     TestBitmap32              target;   // AndSmallVsBand only: the pre-built band container
@@ -3087,7 +3417,8 @@ struct FrsrState {
 
 // Source k owns every kOperands-th element of the band, so the K-way union
 // covers the band exactly and each individual operand stays sparse.
-static void fill_frsr_sources(FrsrState &s, std::size_t band) {
+template <class Arm>
+static void fill_frsr_sources(FrsrState<Arm> &s, std::size_t band) {
     s.sources.resize(kOperands);
     for (std::size_t k = 0; k < kOperands; ++k) {
         for (std::size_t c = 0; c < kChunks; ++c) {
@@ -3100,7 +3431,8 @@ static void fill_frsr_sources(FrsrState &s, std::size_t band) {
 
 // Probes hit elements that are present in the union, so the intersection is
 // non-degenerate; each probe picks a different offset into the band.
-static void fill_frsr_probes(FrsrState &s, std::size_t band) {
+template <class Arm>
+static void fill_frsr_probes(FrsrState<Arm> &s, std::size_t band) {
     s.probes.resize(kProbes);
     auto const step = std::max<std::size_t>(1, band / kProbeCard);
     for (std::size_t p = 0; p < kProbes; ++p) {
@@ -3119,11 +3451,14 @@ static void fill_frsr_probes(FrsrState &s, std::size_t band) {
 // right-hand operand is held as an array or as a bitset. `as_bitset` forces the
 // promotion explicitly via promote_large_arrays(), isolating the form's cost from
 // any question of which build path would choose it.
-static void register_frsr_and_small_vs_band(std::size_t band, bool as_bitset) {
+template <class Arm>
+struct register_frsr_and_small_vs_band_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t band, bool as_bitset) {
     using namespace band_fold;
     Entry e;
     char buf[128];
-    snprintf(buf, sizeof(buf), "set_ops/frsrAndSmallVsBand/band=%zu/form=%s",
+    snprintf(buf, sizeof(buf), "set_ops/%sAndSmallVsBand/band=%zu/form=%s", Arm::label(),
              band, as_bitset ? "bitset" : "array");
     e.name        = buf;
     e.description = std::string("frsr small-array ∩ cardinality-") + std::to_string(band) +
@@ -3132,7 +3467,7 @@ static void register_frsr_and_small_vs_band(std::size_t band, bool as_bitset) {
                     "([croaring-ref] deps/croaring/src/containers/mixed_union.c:"
                     "array_array_container_lazy_union, ARRAY_LAZY_LOWERBOUND).";
     e.setup       = [band, as_bitset]() -> void * {
-        auto *s = new FrsrState;
+        auto *s = new FrsrState<Arm>;
         for (std::size_t c = 0; c < kChunks; ++c) {
             for (std::size_t i = 0; i < band; ++i) {
                 std::ignore = s->target.add(band_value(c, band, i));
@@ -3145,7 +3480,7 @@ static void register_frsr_and_small_vs_band(std::size_t band, bool as_bitset) {
         return s;
     };
     e.run         = [](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrState *>(sv);
+        auto *s = static_cast<FrsrState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t p = 0; p < kProbes; ++p) {
             TestBitmap32 probe = s->probes[p];
@@ -3154,35 +3489,40 @@ static void register_frsr_and_small_vs_band(std::size_t band, bool as_bitset) {
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(kProbes * kChunks);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_and_small_vs_band(std::size_t band, bool as_bitset) { register_frsr_and_small_vs_band_registrar<Arm>::run(band, as_bitset); }
+
 
 // --- B: the end-to-end shape --------------------------------------------
 // Lazily accumulate a K-way union, then fold small operands against it — the
 // shape whose form decision the promotion threshold governs. Measured
 // end-to-end on purpose: the union phase pays for the promotion and the fold
 // phase collects on it, and only their sum says whether it was worth it.
-static void register_frsr_lazy_union_fold(std::size_t band) {
+template <class Arm>
+struct register_frsr_lazy_union_fold_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t band) {
     using namespace band_fold;
     Entry e;
     char buf[128];
-    snprintf(buf, sizeof(buf), "set_ops/frsrLazyUnionFold/band=%zu", band);
+    snprintf(buf, sizeof(buf), "set_ops/%sLazyUnionFold/band=%zu", Arm::label(), band);
     e.name        = buf;
     e.description = "frsr lazy K-way union accumulate (bulk_or_intermediate + "
                     "bulk_or_finish_keep_bitsets) then AND-fold of " + std::to_string(kProbes) +
                     " small operands, per-chunk union cardinality ~" + std::to_string(band) + ".";
     e.setup       = [band]() -> void * {
-        auto *s = new FrsrState;
+        auto *s = new FrsrState<Arm>;
         fill_frsr_sources(*s, band);
         fill_frsr_probes (*s, band);
         return s;
     };
     e.run         = [](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrState *>(sv);
+        auto *s = static_cast<FrsrState<Arm> *>(sv);
         TestBitmap32 acc;
         for (auto const &src : s->sources) {
             acc.bulk_or_intermediate(src);
@@ -3196,12 +3536,14 @@ static void register_frsr_lazy_union_fold(std::size_t band) {
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>((kOperands + kProbes) * kChunks);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_lazy_union_fold(std::size_t band) { register_frsr_lazy_union_fold_registrar<Arm>::run(band); }
+
 
 // Same shape, but finishing through optimize() — the finish an index-building
 // caller actually performs. optimize() re-decides array-vs-bitset at
@@ -3210,11 +3552,14 @@ static void register_frsr_lazy_union_fold(std::size_t band) {
 // This variant, not the one above, is the regression guard: it should track
 // the keep-bitsets variant, and any divergence at band=2048 while the 512 and
 // 8192 controls stay level is that down-conversion coming back.
-static void register_frsr_lazy_union_fold_optimized(std::size_t band, bool keep_bitsets) {
+template <class Arm>
+struct register_frsr_lazy_union_fold_optimized_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t band, bool keep_bitsets) {
     using namespace band_fold;
     Entry e;
     char buf[128];
-    snprintf(buf, sizeof(buf), "set_ops/frsrLazyUnionFoldOptimize/band=%zu/finish=%s",
+    snprintf(buf, sizeof(buf), "set_ops/%sLazyUnionFoldOptimize/band=%zu/finish=%s", Arm::label(),
              band, keep_bitsets ? "keep_bitsets" : "optimize");
     e.name        = buf;
     e.description = std::string("frsr lazy K-way union accumulate then ") +
@@ -3223,13 +3568,13 @@ static void register_frsr_lazy_union_fold_optimized(std::size_t band, bool keep_
                     " small operands, per-chunk union cardinality ~" + std::to_string(band) +
                     " — the index-build finish path.";
     e.setup       = [band]() -> void * {
-        auto *s = new FrsrState;
+        auto *s = new FrsrState<Arm>;
         fill_frsr_sources(*s, band);
         fill_frsr_probes (*s, band);
         return s;
     };
     e.run         = [keep_bitsets](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrState *>(sv);
+        auto *s = static_cast<FrsrState<Arm> *>(sv);
         TestBitmap32 acc;
         for (auto const &src : s->sources) {
             acc.bulk_or_intermediate(src);
@@ -3244,14 +3589,17 @@ static void register_frsr_lazy_union_fold_optimized(std::size_t band, bool keep_
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>((kOperands + kProbes) * kChunks);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_lazy_union_fold_optimized(std::size_t band, bool keep_bitsets) { register_frsr_lazy_union_fold_optimized_registrar<Arm>::run(band, keep_bitsets); }
+
 
 #if FRSR_ROARING_HAS_CROARING
+template <class Arm>
 struct CppBandState {
     std::vector<roaring_bitmap_t *> sources;
     std::vector<roaring_bitmap_t *> probes;
@@ -3267,20 +3615,22 @@ struct CppBandState {
 // lazy promotion at finish time; frsr's bulk_or_finish_keep_bitsets() does
 // not. The comparison is therefore between each library's natural bulk-union
 // idiom, which is what a caller actually gets.
-static void register_cpp_lazy_union_fold(std::size_t band) {
+template <class Arm>
+struct register_cpp_lazy_union_fold_registrar {
+    static void run(std::size_t band) {
     using namespace band_fold;
     Entry e;
     char buf[128];
-    snprintf(buf, sizeof(buf), "set_ops/cppLazyUnionFold/band=%zu", band);
+    snprintf(buf, sizeof(buf), "set_ops/%sLazyUnionFold/band=%zu", Arm::label(), band);
     e.name        = buf;
     e.description = "CRoaring lazy K-way union accumulate (roaring_bitmap_lazy_or_inplace + "
                     "roaring_bitmap_repair_after_lazy) then AND-fold of " + std::to_string(kProbes) +
                     " small operands, per-chunk union cardinality ~" + std::to_string(band) + ".";
     e.setup       = [band]() -> void * {
-        auto *s = new CppBandState;
+        auto *s = new CppBandState<Arm>;
         s->sources.resize(kOperands);
         for (std::size_t k = 0; k < kOperands; ++k) {
-            s->sources[k] = roaring_bitmap_create();
+            s->sources[k] = Arm::create();
             for (std::size_t c = 0; c < kChunks; ++c) {
                 for (std::size_t i = k; i < band; i += kOperands) {
                     roaring_bitmap_add(s->sources[k], band_value(c, band, i));
@@ -3290,7 +3640,7 @@ static void register_cpp_lazy_union_fold(std::size_t band) {
         s->probes.resize(kProbes);
         auto const step = std::max<std::size_t>(1, band / kProbeCard);
         for (std::size_t p = 0; p < kProbes; ++p) {
-            s->probes[p] = roaring_bitmap_create();
+            s->probes[p] = Arm::create();
             for (std::size_t c = 0; c < kChunks; ++c) {
                 for (std::size_t j = 0; j < kProbeCard; ++j) {
                     roaring_bitmap_add(s->probes[p], band_value(c, band, (j * step + p) % band));
@@ -3300,15 +3650,15 @@ static void register_cpp_lazy_union_fold(std::size_t band) {
         return s;
     };
     e.run         = [](void *sv) -> int64_t {
-        auto *s   = static_cast<CppBandState *>(sv);
-        auto *acc = roaring_bitmap_create();
+        auto *s   = static_cast<CppBandState<Arm> *>(sv);
+        auto *acc = Arm::create();
         for (auto *src : s->sources) {
             roaring_bitmap_lazy_or_inplace(acc, src, true /* bitset conversion */);
         }
         roaring_bitmap_repair_after_lazy(acc);
         int64_t checksum = static_cast<int64_t>(roaring_bitmap_get_cardinality(acc));
         for (std::size_t p = 0; p < kProbes; ++p) {
-            auto *probe = roaring_bitmap_copy(s->probes[p]);
+            auto *probe = Arm::copy(s->probes[p]);
             roaring_bitmap_and_inplace(probe, acc);
             checksum += static_cast<int64_t>(roaring_bitmap_get_cardinality(probe));
             roaring_bitmap_free(probe);
@@ -3316,23 +3666,28 @@ static void register_cpp_lazy_union_fold(std::size_t band) {
         roaring_bitmap_free(acc);
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<CppBandState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<CppBandState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>((kOperands + kProbes) * kChunks);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_lazy_union_fold(std::size_t band) { register_cpp_lazy_union_fold_registrar<Arm>::run(band); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
-static void register_frsr_array_run_and_fold(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_array_run_and_fold_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     Entry e;
-    e.name        = fmt_so("frsr", "ArrayRunAndFold", repeat, "arrayXruns");
+    e.name        = fmt_so(Arm::label(), "ArrayRunAndFold", repeat, "arrayXruns");
     e.description = "frsr N-way AND fold: array-encoded accumulator &= " +
                      std::to_string(kArrayRunFoldOperands) + " run-encoded operands "
                      "(clustered ranges), sole-owned accumulator — a downstream N-way AND fold shape.";
-    e.setup       = make_frsr_array_run_fold_state;
+    e.setup       = make_frsr_array_run_fold_state<Arm>;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrArrayRunFoldState *>(sv);
+        auto *s = static_cast<FrsrArrayRunFoldState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 acc = s->seed & s->ops[0];
@@ -3343,22 +3698,27 @@ static void register_frsr_array_run_and_fold(std::size_t repeat) {
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrArrayRunFoldState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrArrayRunFoldState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(repeat * kArrayRunFoldOperands);
     e.inner_reps     = kArrayRunFoldInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_array_run_and_fold(std::size_t repeat) { register_frsr_array_run_and_fold_registrar<Arm>::run(repeat); }
 
-static void register_frsr_array_run_and_fold_shared(std::size_t repeat) {
+
+template <class Arm>
+struct register_frsr_array_run_and_fold_shared_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     Entry e;
-    e.name        = fmt_so("frsr", "ArrayRunAndFoldShared", repeat, "arrayXruns");
+    e.name        = fmt_so(Arm::label(), "ArrayRunAndFoldShared", repeat, "arrayXruns");
     e.description = "frsr N-way AND fold over a SHARED accumulator: shallow copy-on-write "
                      "copy of a persistent bitmap (rc > 1), first &= pays the write "
                      "barrier/clone — a downstream engine's fold-from-copied-first-operand shape.";
-    e.setup       = make_frsr_array_run_fold_state;
+    e.setup       = make_frsr_array_run_fold_state<Arm>;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrArrayRunFoldState *>(sv);
+        auto *s = static_cast<FrsrArrayRunFoldState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 acc{ s->seed };   // shallow COW copy, containers shared
@@ -3369,21 +3729,25 @@ static void register_frsr_array_run_and_fold_shared(std::size_t repeat) {
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrArrayRunFoldState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrArrayRunFoldState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(repeat * kArrayRunFoldOperands);
     e.inner_reps     = kArrayRunFoldInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_array_run_and_fold_shared(std::size_t repeat) { register_frsr_array_run_and_fold_shared_registrar<Arm>::run(repeat); }
 
-static void register_cpp_array_run_and_fold(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_array_run_and_fold_registrar {
+    static void run(std::size_t repeat) {
     Entry e;
-    e.name        = fmt_so("cpp", "ArrayRunAndFold", repeat, "arrayXruns");
+    e.name        = fmt_so(Arm::label(), "ArrayRunAndFold", repeat, "arrayXruns");
     e.description = "CRoaring apples-to-apples counterpart of the frsr ArrayRunAndFold "
                      "scenario (roaring_bitmap_and + and_inplace fold).";
-    e.setup       = make_cpp_array_run_fold_state;
+    e.setup       = make_cpp_array_run_fold_state<Arm>;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppArrayRunFoldState *>(sv);
+        auto *s = static_cast<CppArrayRunFoldState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *acc = roaring_bitmap_and(s->seed, s->ops[0]);
@@ -3395,28 +3759,32 @@ static void register_cpp_array_run_and_fold(std::size_t repeat) {
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<CppArrayRunFoldState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<CppArrayRunFoldState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(repeat * kArrayRunFoldOperands);
     e.inner_reps     = kArrayRunFoldInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_array_run_and_fold(std::size_t repeat) { register_cpp_array_run_and_fold_registrar<Arm>::run(repeat); }
 
-static void register_cpp_array_run_and_fold_shared(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_array_run_and_fold_shared_registrar {
+    static void run(std::size_t repeat) {
     Entry e;
-    e.name        = fmt_so("cpp", "ArrayRunAndFoldShared", repeat, "arrayXruns");
+    e.name        = fmt_so(Arm::label(), "ArrayRunAndFoldShared", repeat, "arrayXruns");
     e.description = "CRoaring counterpart of ArrayRunAndFoldShared: copy_on_write enabled, "
                      "accumulator = roaring_bitmap_copy (shallow), and_inplace fold.";
     e.setup       = []() -> void * {
-        auto *s = static_cast<CppArrayRunFoldState *>(make_cpp_array_run_fold_state());
+        auto *s = static_cast<CppArrayRunFoldState<Arm> *>(make_cpp_array_run_fold_state<Arm>());
         roaring_bitmap_set_copy_on_write(s->seed, true);
         return s;
     };
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppArrayRunFoldState *>(sv);
+        auto *s = static_cast<CppArrayRunFoldState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
-            auto *acc = roaring_bitmap_copy(s->seed);   // COW-shallow
+            auto *acc = Arm::copy(s->seed);   // COW-shallow
             for (std::size_t k = 0; k < kArrayRunFoldOperands; ++k) {
                 roaring_bitmap_and_inplace(acc, s->ops[k]);
             }
@@ -3425,12 +3793,14 @@ static void register_cpp_array_run_and_fold_shared(std::size_t repeat) {
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<CppArrayRunFoldState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<CppArrayRunFoldState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(repeat * kArrayRunFoldOperands);
     e.inner_reps     = kArrayRunFoldInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_array_run_and_fold_shared(std::size_t repeat) { register_cpp_array_run_and_fold_shared_registrar<Arm>::run(repeat); }
+
 
 // ========================================================================
 // Shared run-encoded accumulator, single AND (run∩array / run∩bitset)
@@ -3444,12 +3814,15 @@ static void register_cpp_array_run_and_fold_shared(std::size_t repeat) {
 // iteration (a fold would convert the accumulator to array after step one).
 // ========================================================================
 
+template <class Arm>
 struct FrsrRunAccumState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 seed;      // run-encoded after optimize()
     TestBitmap32 array_op;  // sparse -> array-encoded
     TestBitmap32 bitset_op; // dense  -> bitset-encoded
 };
 
+template <class Arm>
 struct CppRunAccumState {
     roaring_bitmap_t *seed{};
     roaring_bitmap_t *array_op{};
@@ -3462,8 +3835,9 @@ struct CppRunAccumState {
     }
 };
 
+template <class Arm>
 static void *make_frsr_run_accum_state() {
-    auto *s = new FrsrRunAccumState;
+    auto *s = new FrsrRunAccumState<Arm>;
     auto const domain = kArrayRunFoldNumRuns * kArrayRunFoldStride;
     for (std::size_t run = 0; run < kArrayRunFoldNumRuns; ++run) {
         auto const begin = static_cast<std::uint32_t>(run * kArrayRunFoldStride + 7);
@@ -3479,8 +3853,9 @@ static void *make_frsr_run_accum_state() {
     return s;
 }
 
+template <class Arm>
 static void *make_cpp_run_accum_state() {
-    auto *s = new CppRunAccumState;
+    auto *s = new CppRunAccumState<Arm>;
     s->seed      = roaring_bitmap_create();
     s->array_op  = roaring_bitmap_create();
     s->bitset_op = roaring_bitmap_create();
@@ -3500,24 +3875,24 @@ static void *make_cpp_run_accum_state() {
     return s;
 }
 
-template <TestBitmap32 FrsrRunAccumState::*Operand>
+template <class Arm, typename Arm::bitmap FrsrRunAccumState<Arm>::*Operand>
 static int64_t run_frsr_run_accum(void *sv, std::size_t const repeat) {
-    auto *s = static_cast<FrsrRunAccumState *>(sv);
+    auto *s = static_cast<FrsrRunAccumState<Arm> *>(sv);
     int64_t checksum = 0;
     for (std::size_t i = 0; i < repeat; ++i) {
-        TestBitmap32 acc{ s->seed };   // shallow COW copy: run-left, rc > 1
+        typename Arm::bitmap acc{ s->seed };   // shallow COW copy: run-left, rc > 1
         acc &= s->*Operand;
         checksum += static_cast<int64_t>(acc.size());
     }
     return checksum;
 }
 
-template <roaring_bitmap_t *CppRunAccumState::*Operand>
+template <class Arm, roaring_bitmap_t *CppRunAccumState<Arm>::*Operand>
 static int64_t run_cpp_run_accum(void *sv, std::size_t const repeat) {
-    auto *s = static_cast<CppRunAccumState *>(sv);
+    auto *s = static_cast<CppRunAccumState<Arm> *>(sv);
     int64_t checksum = 0;
     for (std::size_t i = 0; i < repeat; ++i) {
-        auto *acc = roaring_bitmap_copy(s->seed);   // COW-shallow
+        auto *acc = Arm::copy(s->seed);   // COW-shallow
         roaring_bitmap_and_inplace(acc, s->*Operand);
         checksum += static_cast<int64_t>(roaring_bitmap_get_cardinality(acc));
         roaring_bitmap_free(acc);
@@ -3525,37 +3900,63 @@ static int64_t run_cpp_run_accum(void *sv, std::size_t const repeat) {
     return checksum;
 }
 
-static void register_run_accum_and(std::size_t repeat) {
-    struct Variant {
-        const char *lib;
-        const char *op;
-        const char *overlap;
-        void *(*setup)();
-        int64_t (*run)(void *, std::size_t);
-        void (*teardown)(void *);
-    };
-    static constexpr auto free_frsr = [](void *sv) { delete static_cast<FrsrRunAccumState *>(sv); };
-    static constexpr auto free_cpp  = [](void *sv) { delete static_cast<CppRunAccumState *>(sv); };
-    Variant const variants[]{
-        { "frsr", "RunArrayAndShared",  "runXarray",  make_frsr_run_accum_state, run_frsr_run_accum<&FrsrRunAccumState::array_op>,  free_frsr },
-        { "frsr", "RunBitsetAndShared", "runXbitset", make_frsr_run_accum_state, run_frsr_run_accum<&FrsrRunAccumState::bitset_op>, free_frsr },
-        { "cpp",  "RunArrayAndShared",  "runXarray",  make_cpp_run_accum_state,  run_cpp_run_accum<&CppRunAccumState::array_op>,   free_cpp  },
-        { "cpp",  "RunBitsetAndShared", "runXbitset", make_cpp_run_accum_state,  run_cpp_run_accum<&CppRunAccumState::bitset_op>,  free_cpp  },
-    };
-    for (auto const &v : variants) {
-        Entry e;
-        e.name        = fmt_so(v.lib, v.op, repeat, v.overlap);
-        e.description = std::string(v.lib) + " single in-place AND per iteration from a shared "
-                         "(COW, rc > 1) run-encoded accumulator — a downstream N-way AND fold seed shape.";
-        e.setup       = v.setup;
-        e.run         = [run = v.run, repeat](void *sv) -> int64_t { return run(sv, repeat); };
-        e.teardown       = v.teardown;
-        e.ops_per_run    = static_cast<int64_t>(repeat);
-        e.inner_reps     = kArrayRunFoldInnerReps;
-        e.reusable_state = true;
-        g_benchmarks.push_back(std::move(e));
+template <class Arm>
+struct register_run_accum_and_frsr_registrar {
+    static void run(std::size_t repeat) {
+        struct Variant { const char *op; const char *overlap; int64_t (*run)(void *, std::size_t); };
+        static constexpr Variant variants[]{
+            { "RunArrayAndShared",  "runXarray",  run_frsr_run_accum<Arm, &FrsrRunAccumState<Arm>::array_op>  },
+            { "RunBitsetAndShared", "runXbitset", run_frsr_run_accum<Arm, &FrsrRunAccumState<Arm>::bitset_op> },
+        };
+        for (auto const &v : variants) {
+            Entry e;
+            e.name        = fmt_so(Arm::label(), v.op, repeat, v.overlap);
+            e.description = std::string(Arm::label()) + " single in-place AND per iteration from a shared "
+                             "(COW, rc > 1) run-encoded accumulator — a downstream N-way AND fold seed shape.";
+            e.setup       = make_frsr_run_accum_state<Arm>;
+            e.run         = [run = v.run, repeat](void *sv) -> int64_t { return run(sv, repeat); };
+            e.teardown    = [](void *sv) { delete static_cast<FrsrRunAccumState<Arm> *>(sv); };
+            e.ops_per_run    = static_cast<int64_t>(repeat);
+            e.inner_reps     = kArrayRunFoldInnerReps;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
     }
+};
+
+#if FRSR_ROARING_HAS_CROARING
+template <class Arm>
+struct register_run_accum_and_cpp_registrar {
+    static void run(std::size_t repeat) {
+        struct Variant { const char *op; const char *overlap; int64_t (*run)(void *, std::size_t); };
+        static constexpr Variant variants[]{
+            { "RunArrayAndShared",  "runXarray",  run_cpp_run_accum<Arm, &CppRunAccumState<Arm>::array_op>  },
+            { "RunBitsetAndShared", "runXbitset", run_cpp_run_accum<Arm, &CppRunAccumState<Arm>::bitset_op> },
+        };
+        for (auto const &v : variants) {
+            Entry e;
+            e.name        = fmt_so(Arm::label(), v.op, repeat, v.overlap);
+            e.description = std::string(Arm::label()) + " single in-place AND per iteration from a shared "
+                             "(COW, rc > 1) run-encoded accumulator — a downstream N-way AND fold seed shape.";
+            e.setup       = make_cpp_run_accum_state<Arm>;
+            e.run         = [run = v.run, repeat](void *sv) -> int64_t { return run(sv, repeat); };
+            e.teardown    = [](void *sv) { delete static_cast<CppRunAccumState<Arm> *>(sv); };
+            e.ops_per_run    = static_cast<int64_t>(repeat);
+            e.inner_reps     = kArrayRunFoldInnerReps;
+            e.reusable_state = true;
+            g_benchmarks.push_back(std::move(e));
+        }
+    }
+};
+#endif
+
+static void register_run_accum_and(std::size_t repeat) {
+    arms::for_each_frsr<register_run_accum_and_frsr_registrar>(repeat);
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_run_accum_and_cpp_registrar>(repeat);
+#endif
 }
+
 
 // ========================================================================
 // Skewed-size repeated intersection
@@ -3589,14 +3990,19 @@ static constexpr std::size_t kSkewedLargeSize  = 4'000;   // just under the 4096
 static constexpr std::size_t kSkewedSmallSize  = 40;      // ratio = 100, well above the 64 skew gate
 static constexpr int         kSkewedInnerReps  = 5;
 
+template <class Arm>
 struct FrsrSkewedState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 large;
     TestBitmap32 small;
 };
 
-static void register_frsr_skewed_intersect(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_skewed_intersect_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrSkewedState;
+        auto *s = new FrsrSkewedState<Arm>;
         for (std::size_t i = 0; i < kSkewedLargeSize; ++i) {
             std::ignore = s->large.add(static_cast<std::uint32_t>(i));
         }
@@ -3606,10 +4012,10 @@ static void register_frsr_skewed_intersect(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrSkewedState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrSkewedState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "SkewedIntersect", repeat, "skew100x");
+    e.name        = fmt_so(Arm::label(), "SkewedIntersect", repeat, "skew100x");
     e.description = "frsr::roaring::bitmap<uint32_t> operator& between a " +
                      std::to_string(kSkewedLargeSize) + "-element array and a " +
                      std::to_string(kSkewedSmallSize) + "-element array (ratio " +
@@ -3619,7 +4025,7 @@ static void register_frsr_skewed_intersect(std::size_t repeat) {
                      "(differential-profiling finding).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrSkewedState *>(sv);
+        auto *s = static_cast<FrsrSkewedState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->small & s->large;
@@ -3632,9 +4038,12 @@ static void register_frsr_skewed_intersect(std::size_t repeat) {
     e.inner_reps     = kSkewedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_skewed_intersect(std::size_t repeat) { register_frsr_skewed_intersect_registrar<Arm>::run(repeat); }
+
 
 #if FRSR_ROARING_HAS_CROARING
+template <class Arm>
 struct CppSkewedState {
     roaring_bitmap_t *large{};
     roaring_bitmap_t *small{};
@@ -3645,11 +4054,13 @@ struct CppSkewedState {
     }
 };
 
-static void register_cpp_skewed_intersect(std::size_t repeat) {
+template <class Arm>
+struct register_cpp_skewed_intersect_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppSkewedState;
-        s->large = roaring_bitmap_create();
-        s->small = roaring_bitmap_create();
+        auto *s = new CppSkewedState<Arm>;
+        s->large = Arm::create();
+        s->small = Arm::create();
         // Individual adds, NOT add_range_closed: add_range materializes a RUN
         // container, which routes roaring_bitmap_and through the trivial
         // run∩array path instead of the skewed array∩array kernel this bench
@@ -3665,16 +4076,16 @@ static void register_cpp_skewed_intersect(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppSkewedState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppSkewedState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "SkewedIntersect", repeat, "skew100x");
+    e.name        = fmt_so(Arm::label(), "SkewedIntersect", repeat, "skew100x");
     e.description = "CRoaring roaring_bitmap_and() — apples-to-apples counterpart of the "
                      "frsr SkewedIntersect scenario (exercises CRoaring's own "
                      "array_container_intersection skewed/binary-search gate).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppSkewedState *>(sv);
+        auto *s = static_cast<CppSkewedState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->small, s->large);
@@ -3688,7 +4099,9 @@ static void register_cpp_skewed_intersect(std::size_t repeat) {
     e.inner_reps     = kSkewedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_skewed_intersect(std::size_t repeat) { register_cpp_skewed_intersect_registrar<Arm>::run(repeat); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
 // ========================================================================
@@ -3709,9 +4122,12 @@ static constexpr std::size_t kMidSkewLargeSize = 1'600;
 static constexpr std::size_t kMidSkewSmallSize = 600;    // ratio ~2.7, well below the 64 skew gate
 static constexpr int         kMidSkewInnerReps = 5;
 
-static void register_frsr_midskew_intersect(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_midskew_intersect_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrSkewedState;
+        auto *s = new FrsrSkewedState<Arm>;
         for (std::size_t i = 0; i < kMidSkewLargeSize; ++i) {
             std::ignore = s->large.add(static_cast<std::uint32_t>(i * 2));  // strided: array-encoded, not run-friendly
         }
@@ -3721,10 +4137,10 @@ static void register_frsr_midskew_intersect(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrSkewedState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrSkewedState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MidSkewIntersect", repeat, "skew3x");
+    e.name        = fmt_so(Arm::label(), "MidSkewIntersect", repeat, "skew3x");
     e.description = "frsr::roaring::bitmap<uint32_t> operator& between a " +
                      std::to_string(kMidSkewLargeSize) + "-element array and a " +
                      std::to_string(kMidSkewSmallSize) + "-element array (ratio ~3x, below the "
@@ -3733,7 +4149,7 @@ static void register_frsr_midskew_intersect(std::size_t repeat) {
                      "downstream array-intersect shape.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrSkewedState *>(sv);
+        auto *s = static_cast<FrsrSkewedState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->small & s->large;
@@ -3746,14 +4162,18 @@ static void register_frsr_midskew_intersect(std::size_t repeat) {
     e.inner_reps     = kMidSkewInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_midskew_intersect(std::size_t repeat) { register_frsr_midskew_intersect_registrar<Arm>::run(repeat); }
+
 
 #if FRSR_ROARING_HAS_CROARING
-static void register_cpp_midskew_intersect(std::size_t repeat) {
+template <class Arm>
+struct register_cpp_midskew_intersect_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppSkewedState;
-        s->large = roaring_bitmap_create();
-        s->small = roaring_bitmap_create();
+        auto *s = new CppSkewedState<Arm>;
+        s->large = Arm::create();
+        s->small = Arm::create();
         for (std::size_t i = 0; i < kMidSkewLargeSize; ++i) {
             roaring_bitmap_add(s->large, static_cast<std::uint32_t>(i * 2));
         }
@@ -3763,16 +4183,16 @@ static void register_cpp_midskew_intersect(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppSkewedState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppSkewedState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MidSkewIntersect", repeat, "skew3x");
+    e.name        = fmt_so(Arm::label(), "MidSkewIntersect", repeat, "skew3x");
     e.description = "CRoaring roaring_bitmap_and() — apples-to-apples counterpart of the "
                      "frsr MidSkewIntersect scenario (CRoaring routes it through its "
                      "intersect_vector16 SIMD kernel).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppSkewedState *>(sv);
+        auto *s = static_cast<CppSkewedState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->small, s->large);
@@ -3786,7 +4206,9 @@ static void register_cpp_midskew_intersect(std::size_t repeat) {
     e.inner_reps     = kMidSkewInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_midskew_intersect(std::size_t repeat) { register_cpp_midskew_intersect_registrar<Arm>::run(repeat); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
 // ========================================================================
@@ -3810,14 +4232,19 @@ static constexpr std::size_t kMixedBitsetDenseSize = 32'768;  // half of a 65536
 static constexpr std::size_t kMixedArraySmallSize  = 64;      // stays array-encoded; strided across the dense range for an unpredictable hit/miss pattern
 static constexpr int         kMixedInnerReps       = 5;
 
+template <class Arm>
 struct FrsrMixedArrayBitsetState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 dense;
     TestBitmap32 sparse;
 };
 
-static void register_frsr_mixed_array_bitset_intersect(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_mixed_array_bitset_intersect_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(2 * i));  // every other value -> bitset container, ~50% hit rate for the array side
         }
@@ -3827,10 +4254,10 @@ static void register_frsr_mixed_array_bitset_intersect(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MixedArrayBitsetIntersect", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetIntersect", repeat, "arrayXbitset");
     e.description = "frsr::roaring::bitmap<uint32_t> operator& between a " +
                      std::to_string(kMixedArraySmallSize) + "-element array and a " +
                      std::to_string(kMixedBitsetDenseSize) + "-element bitset-encoded operand, "
@@ -3839,7 +4266,7 @@ static void register_frsr_mixed_array_bitset_intersect(std::size_t repeat) {
                      "(differential-profiling finding, filter_array_bitset kernel).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->sparse & s->dense;
@@ -3852,7 +4279,9 @@ static void register_frsr_mixed_array_bitset_intersect(std::size_t repeat) {
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_mixed_array_bitset_intersect(std::size_t repeat) { register_frsr_mixed_array_bitset_intersect_registrar<Arm>::run(repeat); }
+
 
 // Clustered counterpart of the intersect scenario above: the strided 64-key shape
 // has exactly one key per 64-bit bitset word (zero word reuse — worst case for the
@@ -3863,9 +4292,12 @@ static void register_frsr_mixed_array_bitset_intersect(std::size_t repeat) {
 // empty (zero words -> bulk-skip shortcut).
 static constexpr std::size_t kMixedClusteredArraySize = 4'096;
 
-static void register_frsr_mixed_array_bitset_intersect_clustered(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_mixed_array_bitset_intersect_clustered_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(i));  // solid [0, 32768) -> all-ones words below, zero words above
         }
@@ -3874,17 +4306,17 @@ static void register_frsr_mixed_array_bitset_intersect_clustered(std::size_t rep
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MixedArrayBitsetIntersectClustered", repeat, "wordreuse");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetIntersectClustered", repeat, "wordreuse");
     e.description = "frsr::roaring::bitmap<uint32_t> operator& between a " +
                      std::to_string(kMixedClusteredArraySize) + "-element stride-16 array and a "
                      "solid-range bitset-encoded operand — word-reuse + all-ones/zero-word "
                      "shortcut shape of the word-cached array-vs-bitset filter kernel.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->sparse & s->dense;
@@ -3897,7 +4329,9 @@ static void register_frsr_mixed_array_bitset_intersect_clustered(std::size_t rep
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_mixed_array_bitset_intersect_clustered(std::size_t repeat) { register_frsr_mixed_array_bitset_intersect_clustered_registrar<Arm>::run(repeat); }
+
 
 // Small-run ∩ bitset: a run-encoded operand of modest cardinality against a
 // bitset-encoded operand — pins the extract_small_run_bitset ctz-walk arm of
@@ -3907,9 +4341,12 @@ static constexpr std::size_t kRunBitsetNumRuns   = 64;
 static constexpr std::size_t kRunBitsetRunLength = 32;   // 64 runs x 32 = 2048 values, well under the 4096 array threshold
 static constexpr std::size_t kRunBitsetStride    = 1'024; // spans [0, 65536) — one chunk
 
-static void register_frsr_run_bitset_intersect(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_run_bitset_intersect_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(i));  // solid [0, 32768) -> bitset container
         }
@@ -3920,10 +4357,10 @@ static void register_frsr_run_bitset_intersect(std::size_t repeat) {
         s->sparse.optimize();  // force run encoding
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "RunBitsetIntersect", repeat, "runXbitset");
+    e.name        = fmt_so(Arm::label(), "RunBitsetIntersect", repeat, "runXbitset");
     e.description = "frsr::roaring::bitmap<uint32_t> operator& between a run-encoded operand "
                      "(" + std::to_string(kRunBitsetNumRuns) + " runs x " +
                      std::to_string(kRunBitsetRunLength) + " values) and a " +
@@ -3931,7 +4368,7 @@ static void register_frsr_run_bitset_intersect(std::size_t repeat) {
                      "small-run-vs-bitset combine arm (array-result ctz extraction).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->sparse & s->dense;
@@ -3944,15 +4381,20 @@ static void register_frsr_run_bitset_intersect(std::size_t repeat) {
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_run_bitset_intersect(std::size_t repeat) { register_frsr_run_bitset_intersect_registrar<Arm>::run(repeat); }
+
 
 // array\bitset (andnot) counterpart of the intersect scenario above: same operands,
 // same combine_containers array∩bitset arm, but keep_matches == false — pins the
 // difference route of the D2a direct-fill path (filter_array_bitset_into into the
 // result payload, no scratch + no scratch→payload copy).
-static void register_frsr_mixed_array_bitset_andnot(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_mixed_array_bitset_andnot_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(2 * i));
         }
@@ -3962,10 +4404,10 @@ static void register_frsr_mixed_array_bitset_andnot(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MixedArrayBitsetAndnot", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetAndnot", repeat, "arrayXbitset");
     e.description = "frsr::roaring::bitmap<uint32_t> operator- (array \\ bitset) between a " +
                      std::to_string(kMixedArraySmallSize) + "-element array and a " +
                      std::to_string(kMixedBitsetDenseSize) + "-element bitset-encoded operand, "
@@ -3973,7 +4415,7 @@ static void register_frsr_mixed_array_bitset_andnot(std::size_t repeat) {
                      "of the D2a array∩bitset direct-fill combine arm.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->sparse - s->dense;
@@ -3986,14 +4428,19 @@ static void register_frsr_mixed_array_bitset_andnot(std::size_t repeat) {
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_mixed_array_bitset_andnot(std::size_t repeat) { register_frsr_mixed_array_bitset_andnot_registrar<Arm>::run(repeat); }
+
 
 // In-place operator&= counterpart: exercises the same array∩bitset combine arm via
 // the bitmap's in-place intersect fallthrough (combine_containers_for_policy), the
 // other live caller of the D2a path in real downstream filtering.
-static void register_frsr_mixed_array_bitset_intersect_inplace(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_mixed_array_bitset_intersect_inplace_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(2 * i));
         }
@@ -4003,17 +4450,17 @@ static void register_frsr_mixed_array_bitset_intersect_inplace(std::size_t repea
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MixedArrayBitsetIntersectInplace", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetIntersectInplace", repeat, "arrayXbitset");
     e.description = "frsr::roaring::bitmap<uint32_t> operator&= (in-place array∩bitset) — copies "
                      "the sparse array operand then intersects the dense bitset in place, " +
                      std::to_string(repeat) + " times per timed run; pins the operator&= "
                      "fallthrough route of the D2a array∩bitset combine arm.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->sparse;
@@ -4027,16 +4474,21 @@ static void register_frsr_mixed_array_bitset_intersect_inplace(std::size_t repea
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_mixed_array_bitset_intersect_inplace(std::size_t repeat) { register_frsr_mixed_array_bitset_intersect_inplace_registrar<Arm>::run(repeat); }
+
 
 // Sole-referent (rc==1) in-place array\bitset — the operator-= twin of the D1a
 // fast path below. The sparse array sits on ODD values while the dense bitset
 // holds EVEN ones, so `sparse -= dense` removes nothing: idempotent, repeatable,
 // and alloc-free on the rc==1 branch while still walking the full filter kernel
 // with keep_matches == false.
-static void register_frsr_mixed_array_bitset_subtract_unique_inplace(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_mixed_array_bitset_subtract_unique_inplace_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(2 * i));
         }
@@ -4046,10 +4498,10 @@ static void register_frsr_mixed_array_bitset_subtract_unique_inplace(std::size_t
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MixedArrayBitsetSubtractUniqueInplace", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetSubtractUniqueInplace", repeat, "arrayXbitset");
     e.description = "frsr::roaring::bitmap<uint32_t> operator-= on a UNIQUELY-OWNED (rc==1) " +
                      std::to_string(kMixedArraySmallSize) + "-element array minus a " +
                      std::to_string(kMixedBitsetDenseSize) + "-element bitset (disjoint, idempotent), " +
@@ -4057,7 +4509,7 @@ static void register_frsr_mixed_array_bitset_subtract_unique_inplace(std::size_t
                      "in-place array\\bitset filter (zero allocation, no fresh container_handle).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             s->sparse -= s->dense;  // sole-owned, disjoint → rc==1 in-place, alloc-free
@@ -4070,16 +4522,21 @@ static void register_frsr_mixed_array_bitset_subtract_unique_inplace(std::size_t
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_mixed_array_bitset_subtract_unique_inplace(std::size_t repeat) { register_frsr_mixed_array_bitset_subtract_unique_inplace_registrar<Arm>::run(repeat); }
+
 
 // Sole-referent (rc==1) in-place array∩bitset — the D1a fast path. The array is
 // uniquely owned (never copied ⇒ no CoW clone) and sparse ⊂ dense, so `sparse &=
 // dense` is idempotent and compacts in place with ZERO allocation, repeatable
 // across reps. Contrast MixedArrayBitsetIntersectInplace above, whose `r = sparse`
 // shares the payload (rc==2) and forces the one-time clone-on-write path.
-static void register_frsr_mixed_array_bitset_filter_unique_inplace(std::size_t repeat) {
+template <class Arm>
+struct register_frsr_mixed_array_bitset_filter_unique_inplace_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrMixedArrayBitsetState;
+        auto *s = new FrsrMixedArrayBitsetState<Arm>;
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             std::ignore = s->dense.add(static_cast<std::uint32_t>(2 * i));
         }
@@ -4089,10 +4546,10 @@ static void register_frsr_mixed_array_bitset_filter_unique_inplace(std::size_t r
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("frsr", "MixedArrayBitsetFilterUniqueInplace", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetFilterUniqueInplace", repeat, "arrayXbitset");
     e.description = "frsr::roaring::bitmap<uint32_t> operator&= on a UNIQUELY-OWNED (rc==1) " +
                      std::to_string(kMixedArraySmallSize) + "-element array intersected with a " +
                      std::to_string(kMixedBitsetDenseSize) + "-element bitset (sparse ⊂ dense, "
@@ -4100,7 +4557,7 @@ static void register_frsr_mixed_array_bitset_filter_unique_inplace(std::size_t r
                      "D1a sole-referent in-place filter (zero allocation, no fresh container_handle).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<FrsrMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             s->sparse &= s->dense;  // sole-owned, idempotent → rc==1 in-place, alloc-free
@@ -4113,9 +4570,12 @@ static void register_frsr_mixed_array_bitset_filter_unique_inplace(std::size_t r
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_mixed_array_bitset_filter_unique_inplace(std::size_t repeat) { register_frsr_mixed_array_bitset_filter_unique_inplace_registrar<Arm>::run(repeat); }
+
 
 #if FRSR_ROARING_HAS_CROARING
+template <class Arm>
 struct CppMixedArrayBitsetState {
     roaring_bitmap_t *dense{};
     roaring_bitmap_t *sparse{};
@@ -4126,11 +4586,13 @@ struct CppMixedArrayBitsetState {
     }
 };
 
-static void register_cpp_mixed_array_bitset_intersect_clustered(std::size_t repeat) {
+template <class Arm>
+struct register_cpp_mixed_array_bitset_intersect_clustered_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(i));
         }
@@ -4139,15 +4601,15 @@ static void register_cpp_mixed_array_bitset_intersect_clustered(std::size_t repe
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MixedArrayBitsetIntersectClustered", repeat, "wordreuse");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetIntersectClustered", repeat, "wordreuse");
     e.description = "CRoaring roaring_bitmap_and() — apples-to-apples counterpart of the "
                      "frsr MixedArrayBitsetIntersectClustered scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->sparse, s->dense);
@@ -4161,13 +4623,17 @@ static void register_cpp_mixed_array_bitset_intersect_clustered(std::size_t repe
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_mixed_array_bitset_intersect_clustered(std::size_t repeat) { register_cpp_mixed_array_bitset_intersect_clustered_registrar<Arm>::run(repeat); }
 
-static void register_cpp_run_bitset_intersect(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_run_bitset_intersect_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(i));
         }
@@ -4178,15 +4644,15 @@ static void register_cpp_run_bitset_intersect(std::size_t repeat) {
         roaring_bitmap_run_optimize(s->sparse);
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "RunBitsetIntersect", repeat, "runXbitset");
+    e.name        = fmt_so(Arm::label(), "RunBitsetIntersect", repeat, "runXbitset");
     e.description = "CRoaring roaring_bitmap_and() — apples-to-apples counterpart of the "
                      "frsr RunBitsetIntersect scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->sparse, s->dense);
@@ -4200,13 +4666,17 @@ static void register_cpp_run_bitset_intersect(std::size_t repeat) {
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_run_bitset_intersect(std::size_t repeat) { register_cpp_run_bitset_intersect_registrar<Arm>::run(repeat); }
 
-static void register_cpp_mixed_array_bitset_intersect(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_mixed_array_bitset_intersect_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(2 * i));
         }
@@ -4217,16 +4687,16 @@ static void register_cpp_mixed_array_bitset_intersect(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MixedArrayBitsetIntersect", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetIntersect", repeat, "arrayXbitset");
     e.description = "CRoaring roaring_bitmap_and() — apples-to-apples counterpart of the "
                      "frsr MixedArrayBitsetIntersect scenario (exercises CRoaring's own "
                      "array_bitset_container_intersection kernel).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->sparse, s->dense);
@@ -4240,13 +4710,17 @@ static void register_cpp_mixed_array_bitset_intersect(std::size_t repeat) {
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_mixed_array_bitset_intersect(std::size_t repeat) { register_cpp_mixed_array_bitset_intersect_registrar<Arm>::run(repeat); }
 
-static void register_cpp_mixed_array_bitset_andnot(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_mixed_array_bitset_andnot_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(2 * i));
         }
@@ -4257,15 +4731,15 @@ static void register_cpp_mixed_array_bitset_andnot(std::size_t repeat) {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MixedArrayBitsetAndnot", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetAndnot", repeat, "arrayXbitset");
     e.description = "CRoaring roaring_bitmap_andnot() — apples-to-apples counterpart of the "
                      "frsr MixedArrayBitsetAndnot scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_andnot(s->sparse, s->dense);
@@ -4279,13 +4753,17 @@ static void register_cpp_mixed_array_bitset_andnot(std::size_t repeat) {
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_mixed_array_bitset_andnot(std::size_t repeat) { register_cpp_mixed_array_bitset_andnot_registrar<Arm>::run(repeat); }
 
-static void register_cpp_mixed_array_bitset_intersect_inplace(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_mixed_array_bitset_intersect_inplace_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(2 * i));
         }
@@ -4296,18 +4774,18 @@ static void register_cpp_mixed_array_bitset_intersect_inplace(std::size_t repeat
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MixedArrayBitsetIntersectInplace", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetIntersectInplace", repeat, "arrayXbitset");
     e.description = "CRoaring roaring_bitmap_and_inplace() on a copy of the sparse array — "
                      "apples-to-apples counterpart of the frsr MixedArrayBitsetIntersectInplace scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
-            auto *r = roaring_bitmap_copy(s->sparse);
+            auto *r = Arm::copy(s->sparse);
             roaring_bitmap_and_inplace(r, s->dense);
             checksum += static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
@@ -4319,13 +4797,17 @@ static void register_cpp_mixed_array_bitset_intersect_inplace(std::size_t repeat
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_mixed_array_bitset_intersect_inplace(std::size_t repeat) { register_cpp_mixed_array_bitset_intersect_inplace_registrar<Arm>::run(repeat); }
 
-static void register_cpp_mixed_array_bitset_subtract_unique_inplace(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_mixed_array_bitset_subtract_unique_inplace_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(2 * i));
         }
@@ -4336,16 +4818,16 @@ static void register_cpp_mixed_array_bitset_subtract_unique_inplace(std::size_t 
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MixedArrayBitsetSubtractUniqueInplace", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetSubtractUniqueInplace", repeat, "arrayXbitset");
     e.description = "CRoaring roaring_bitmap_andnot_inplace() on a sole-owned sparse array (idempotent, "
                      "sparse disjoint from dense) — apples-to-apples counterpart of the frsr "
                      "MixedArrayBitsetSubtractUniqueInplace scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             roaring_bitmap_andnot_inplace(s->sparse, s->dense);
@@ -4358,13 +4840,17 @@ static void register_cpp_mixed_array_bitset_subtract_unique_inplace(std::size_t 
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_mixed_array_bitset_subtract_unique_inplace(std::size_t repeat) { register_cpp_mixed_array_bitset_subtract_unique_inplace_registrar<Arm>::run(repeat); }
 
-static void register_cpp_mixed_array_bitset_filter_unique_inplace(std::size_t repeat) {
+
+template <class Arm>
+struct register_cpp_mixed_array_bitset_filter_unique_inplace_registrar {
+    static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppMixedArrayBitsetState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppMixedArrayBitsetState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         for (std::size_t i = 0; i < kMixedBitsetDenseSize; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(2 * i));
         }
@@ -4375,16 +4861,16 @@ static void register_cpp_mixed_array_bitset_filter_unique_inplace(std::size_t re
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMixedArrayBitsetState<Arm> *>(sv); };
 
     Entry e;
-    e.name        = fmt_so("cpp", "MixedArrayBitsetFilterUniqueInplace", repeat, "arrayXbitset");
+    e.name        = fmt_so(Arm::label(), "MixedArrayBitsetFilterUniqueInplace", repeat, "arrayXbitset");
     e.description = "CRoaring roaring_bitmap_and_inplace() on a sole-owned sparse array (idempotent, "
                      "sparse ⊂ dense) — apples-to-apples counterpart of the frsr "
                      "MixedArrayBitsetFilterUniqueInplace scenario.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppMixedArrayBitsetState *>(sv);
+        auto *s = static_cast<CppMixedArrayBitsetState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             roaring_bitmap_and_inplace(s->sparse, s->dense);
@@ -4397,7 +4883,9 @@ static void register_cpp_mixed_array_bitset_filter_unique_inplace(std::size_t re
     e.inner_reps     = kMixedInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_mixed_array_bitset_filter_unique_inplace(std::size_t repeat) { register_cpp_mixed_array_bitset_filter_unique_inplace_registrar<Arm>::run(repeat); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
 // ========================================================================
@@ -4487,23 +4975,28 @@ static std::vector<std::uint32_t> make_shuffled_order(std::size_t n, std::uint64
     return order;
 }
 
+template <class Arm>
 struct FrsrArrayBitsetPair {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 arr;   // small, skewed-cardinality operand (stays array-encoded)
     TestBitmap32 bmp;   // dense operand (bitset-encoded)
 };
 
+template <class Arm>
 struct FrsrColdHeapState {
-    std::vector<FrsrArrayBitsetPair *> pairs;   // individually-allocated: NOT one contiguous vector<Pair>
+    using TestBitmap32 = typename Arm::bitmap;
+    std::vector<FrsrArrayBitsetPair<Arm> *> pairs;   // individually-allocated: NOT one contiguous vector<Pair>
     std::vector<std::uint32_t>         order;
 };
 
-static FrsrColdHeapState *make_frsr_cold_heap(std::size_t working_set_bytes, std::uint64_t seed) {
-    auto *s = new FrsrColdHeapState;
+template <class Arm>
+static FrsrColdHeapState<Arm> *make_frsr_cold_heap(std::size_t working_set_bytes, std::uint64_t seed) {
+    auto *s = new FrsrColdHeapState<Arm>;
     std::size_t const n = std::max<std::size_t>(2, working_set_bytes / kNominalPairBytes);
     s->pairs.reserve(n);
     std::mt19937_64 rng(seed);
     for (std::size_t i = 0; i < n; ++i) {
-        auto *pair = new FrsrArrayBitsetPair;   // scattered heap allocation, not a slab
+        auto *pair = new FrsrArrayBitsetPair<Arm>;   // scattered heap allocation, not a slab
         std::size_t const bcount = sample_bucket(rng, kBitsetBuckets);
         for (std::size_t v = 0; v < bcount; ++v) {
             std::ignore = pair->bmp.add(static_cast<std::uint32_t>(v));
@@ -4523,7 +5016,8 @@ static FrsrColdHeapState *make_frsr_cold_heap(std::size_t working_set_bytes, std
     return s;
 }
 
-static void free_frsr_cold_heap(FrsrColdHeapState *s) {
+template <class Arm>
+static void free_frsr_cold_heap(FrsrColdHeapState<Arm> *s) {
     for (auto *p : s->pairs) delete p;
     delete s;
 }
@@ -4539,13 +5033,15 @@ struct CppArrayBitsetPair {
     }
 };
 
+template <class Arm>
 struct CppColdHeapState {
     std::vector<CppArrayBitsetPair *> pairs;
     std::vector<std::uint32_t>        order;
 };
 
-static CppColdHeapState *make_cpp_cold_heap(std::size_t working_set_bytes, std::uint64_t seed) {
-    auto *s = new CppColdHeapState;
+template <class Arm>
+static CppColdHeapState<Arm> *make_cpp_cold_heap(std::size_t working_set_bytes, std::uint64_t seed) {
+    auto *s = new CppColdHeapState<Arm>;
     std::size_t const n = std::max<std::size_t>(2, working_set_bytes / kNominalPairBytes);
     s->pairs.reserve(n);
     std::mt19937_64 rng(seed);
@@ -4569,7 +5065,8 @@ static CppColdHeapState *make_cpp_cold_heap(std::size_t working_set_bytes, std::
     return s;
 }
 
-static void free_cpp_cold_heap(CppColdHeapState *s) {
+template <class Arm>
+static void free_cpp_cold_heap(CppColdHeapState<Arm> *s) {
     for (auto *p : s->pairs) delete p;
     delete s;
 }
@@ -4587,14 +5084,17 @@ static std::string fmt_cold(const char *lib, const char *op, std::size_t ws_byte
     return buf;
 }
 
-static void register_frsr_cold_array_bitset(std::size_t ws_bytes, bool andnot) {
+template <class Arm>
+struct register_frsr_cold_array_bitset_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t ws_bytes, bool andnot) {
     auto make_state = [ws_bytes]() -> void * {
-        return make_frsr_cold_heap(ws_bytes, 0x9e3779b97f4a7c15ULL ^ ws_bytes);
+        return make_frsr_cold_heap<Arm>(ws_bytes, 0x9e3779b97f4a7c15ULL ^ ws_bytes);
     };
-    auto free_state = [](void *sv) { free_frsr_cold_heap(static_cast<FrsrColdHeapState *>(sv)); };
+    auto free_state = [](void *sv) { free_frsr_cold_heap(static_cast<FrsrColdHeapState<Arm> *>(sv)); };
 
     Entry e;
-    e.name        = fmt_cold("frsr", andnot ? "ColdArrayBitsetAndnot" : "ColdArrayBitsetIntersect", ws_bytes);
+    e.name        = fmt_cold(Arm::label(), andnot ? "ColdArrayBitsetAndnot" : "ColdArrayBitsetIntersect", ws_bytes);
     e.description = std::string("frsr::roaring::bitmap<uint32_t> array ") + (andnot ? "\\" : "&") +
                      " bitset over a working set of individually heap-allocated operand pairs "
                      "spread across ~" + std::to_string(ws_bytes >> 20) + " MiB total, visited in a "
@@ -4604,7 +5104,7 @@ static void register_frsr_cold_array_bitset(std::size_t ws_bytes, bool andnot) {
                      "hot-loop bands above.";
     e.setup       = make_state;
     e.run         = [andnot](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrColdHeapState *>(sv);
+        auto *s = static_cast<FrsrColdHeapState<Arm> *>(sv);
         std::size_t const n = s->pairs.size();
         int64_t checksum = 0;
         for (std::size_t k = 0; k < kOpsPerRun; ++k) {
@@ -4619,22 +5119,26 @@ static void register_frsr_cold_array_bitset(std::size_t ws_bytes, bool andnot) {
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_cold_array_bitset(std::size_t ws_bytes, bool andnot) { register_frsr_cold_array_bitset_registrar<Arm>::run(ws_bytes, andnot); }
+
 
 #if FRSR_ROARING_HAS_CROARING
-static void register_cpp_cold_array_bitset(std::size_t ws_bytes, bool andnot) {
+template <class Arm>
+struct register_cpp_cold_array_bitset_registrar {
+    static void run(std::size_t ws_bytes, bool andnot) {
     auto make_state = [ws_bytes]() -> void * {
-        return make_cpp_cold_heap(ws_bytes, 0x9e3779b97f4a7c15ULL ^ ws_bytes);
+        return make_cpp_cold_heap<Arm>(ws_bytes, 0x9e3779b97f4a7c15ULL ^ ws_bytes);
     };
-    auto free_state = [](void *sv) { free_cpp_cold_heap(static_cast<CppColdHeapState *>(sv)); };
+    auto free_state = [](void *sv) { free_cpp_cold_heap(static_cast<CppColdHeapState<Arm> *>(sv)); };
 
     Entry e;
-    e.name        = fmt_cold("cpp", andnot ? "ColdArrayBitsetAndnot" : "ColdArrayBitsetIntersect", ws_bytes);
+    e.name        = fmt_cold(Arm::label(), andnot ? "ColdArrayBitsetAndnot" : "ColdArrayBitsetIntersect", ws_bytes);
     e.description = "CRoaring roaring_bitmap_and()/andnot() — apples-to-apples counterpart of the "
                      "frsr ColdArrayBitset scenario over the same scattered, heap-scale working set.";
     e.setup       = make_state;
     e.run         = [andnot](void *sv) -> int64_t {
-        auto *s = static_cast<CppColdHeapState *>(sv);
+        auto *s = static_cast<CppColdHeapState<Arm> *>(sv);
         std::size_t const n = s->pairs.size();
         int64_t checksum = 0;
         for (std::size_t k = 0; k < kOpsPerRun; ++k) {
@@ -4650,7 +5154,117 @@ static void register_cpp_cold_array_bitset(std::size_t ws_bytes, bool andnot) {
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
+}};
+template <class Arm> static void register_cpp_cold_array_bitset(std::size_t ws_bytes, bool andnot) { register_cpp_cold_array_bitset_registrar<Arm>::run(ws_bytes, andnot); }
+
+#endif // FRSR_ROARING_HAS_CROARING
+
+// ---- fixed-cardinality diagnostic variant: same scattered-pair machinery,
+// but every pair uses one fixed array cardinality against a fixed 8192-value
+// bitset operand — isolates WHICH cardinality regime a mixed-band delta
+// comes from.
+static constexpr std::size_t kFixedBitsetCount = 8'192;
+static constexpr std::size_t kFixedWs          = std::size_t{1} << 20;
+
+template <typename State, typename Pair, typename AddArr, typename AddBmp>
+static State *make_fixed_cold_heap(std::size_t acard, std::uint64_t seed, AddArr add_arr, AddBmp add_bmp) {
+    auto *s = new State;
+    std::size_t const n = std::max<std::size_t>(2, kFixedWs / kNominalPairBytes);
+    s->pairs.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        auto *pair = new Pair;
+        for (std::size_t v = 0; v < kFixedBitsetCount; ++v) {
+            add_bmp(*pair, static_cast<std::uint32_t>(v));
+        }
+        std::size_t const span   = 2 * kFixedBitsetCount;
+        std::size_t const stride = std::max<std::size_t>(1, span / std::max<std::size_t>(acard, 1));
+        for (std::size_t v = 0; v < acard; ++v) {
+            add_arr(*pair, static_cast<std::uint32_t>(v * stride));
+        }
+        s->pairs.push_back(pair);
+    }
+    s->order = make_shuffled_order(n, seed ^ 0x5eed5eedULL);
+    return s;
 }
+
+template <class Arm>
+struct register_frsr_cold_card_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t acard, bool andnot) {
+    Entry e;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "cold_card/%sColdCard%s/acard=%zu", Arm::label(),
+             andnot ? "Andnot" : "Intersect", acard);
+    e.name        = buf;
+    e.description = "fixed-cardinality diagnostic of the cold_heap Andnot/Intersect delta";
+    e.setup       = [acard]() -> void * {
+        return make_fixed_cold_heap<FrsrColdHeapState<Arm>, FrsrArrayBitsetPair<Arm>>(
+            acard, 0x9e3779b97f4a7c15ULL ^ acard,
+            [](FrsrArrayBitsetPair<Arm> &p, std::uint32_t v) { std::ignore = p.arr.add(v); },
+            [](FrsrArrayBitsetPair<Arm> &p, std::uint32_t v) { std::ignore = p.bmp.add(v); });
+    };
+    e.run         = [andnot](void *sv) -> int64_t {
+        auto *s = static_cast<FrsrColdHeapState<Arm> *>(sv);
+        std::size_t const n = s->pairs.size();
+        int64_t checksum = 0;
+        for (std::size_t k = 0; k < kOpsPerRun; ++k) {
+            auto *p = s->pairs[s->order[k % n]];
+            TestBitmap32 r = andnot ? (p->arr - p->bmp) : (p->arr & p->bmp);
+            checksum += static_cast<int64_t>(r.size());
+        }
+        return checksum;
+    };
+    e.teardown       = [](void *sv) { free_frsr_cold_heap(static_cast<FrsrColdHeapState<Arm> *>(sv)); };
+    e.ops_per_run    = static_cast<int64_t>(kOpsPerRun);
+    e.inner_reps     = 200;
+    e.reusable_state = true;
+    g_benchmarks.push_back(std::move(e));
+}};
+template <class Arm> static void register_frsr_cold_card(std::size_t acard, bool andnot) { register_frsr_cold_card_registrar<Arm>::run(acard, andnot); }
+
+
+#if FRSR_ROARING_HAS_CROARING
+template <class Arm>
+struct register_cpp_cold_card_registrar {
+    static void run(std::size_t acard, bool andnot) {
+    Entry e;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "cold_card/%sColdCard%s/acard=%zu", Arm::label(),
+             andnot ? "Andnot" : "Intersect", acard);
+    e.name        = buf;
+    e.description = "CRoaring counterpart of the fixed-cardinality cold_heap diagnostic";
+    e.setup       = [acard]() -> void * {
+        return make_fixed_cold_heap<CppColdHeapState<Arm>, CppArrayBitsetPair>(
+            acard, 0x9e3779b97f4a7c15ULL ^ acard,
+            [](CppArrayBitsetPair &p, std::uint32_t v) {
+                if (p.arr == nullptr) p.arr = Arm::create();
+                roaring_bitmap_add(p.arr, v);
+            },
+            [](CppArrayBitsetPair &p, std::uint32_t v) {
+                if (p.bmp == nullptr) p.bmp = Arm::create();
+                roaring_bitmap_add(p.bmp, v);
+            });
+    };
+    e.run         = [andnot](void *sv) -> int64_t {
+        auto *s = static_cast<CppColdHeapState<Arm> *>(sv);
+        std::size_t const n = s->pairs.size();
+        int64_t checksum = 0;
+        for (std::size_t k = 0; k < kOpsPerRun; ++k) {
+            auto *p = s->pairs[s->order[k % n]];
+            auto *r = andnot ? roaring_bitmap_andnot(p->arr, p->bmp) : roaring_bitmap_and(p->arr, p->bmp);
+            checksum += static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
+            roaring_bitmap_free(r);
+        }
+        return checksum;
+    };
+    e.teardown       = [](void *sv) { free_cpp_cold_heap(static_cast<CppColdHeapState<Arm> *>(sv)); };
+    e.ops_per_run    = static_cast<int64_t>(kOpsPerRun);
+    e.inner_reps     = 200;
+    e.reusable_state = true;
+    g_benchmarks.push_back(std::move(e));
+}};
+template <class Arm> static void register_cpp_cold_card(std::size_t acard, bool andnot) { register_cpp_cold_card_registrar<Arm>::run(acard, andnot); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
 } // namespace cold_heap
@@ -4672,20 +5286,24 @@ static constexpr std::size_t kArraySize     = 64;      // stays array-encoded
 static constexpr std::size_t kRepeat        = 100'000;
 static constexpr int         kInnerReps     = 5;
 
+template <class Arm>
 struct FrsrState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 dense;    // saturated / near-saturated bitset operand
     TestBitmap32 sparse;   // small array probe
 };
 
 // fill_fraction in (0, 1]: 1.0 == fully saturated (all 65536 bits).
-static void fill_dense_frsr(TestBitmap32 &dense, double fill_fraction) {
+template <class BM>
+static void fill_dense_frsr(BM &dense, double fill_fraction) {
     auto const count = static_cast<std::size_t>(static_cast<double>(kChunkDomain) * fill_fraction);
     for (std::size_t i = 0; i < count; ++i) {
         std::ignore = dense.add(static_cast<std::uint32_t>(i));
     }
 }
 
-static void fill_sparse_frsr(TestBitmap32 &sparse) {
+template <class BM>
+static void fill_sparse_frsr(BM &sparse) {
     // Strided across TWICE the domain so roughly half the probe hits.
     std::size_t const stride = std::max<std::size_t>(1, (2 * kChunkDomain) / kArraySize);
     for (std::size_t i = 0; i < kArraySize; ++i) {
@@ -4693,10 +5311,13 @@ static void fill_sparse_frsr(TestBitmap32 &sparse) {
     }
 }
 
-static void register_frsr_saturated(double fill_fraction, const char *tag, bool andnot) {
+template <class Arm>
+struct register_frsr_saturated_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(double fill_fraction, const char *tag, bool andnot) {
     Entry e;
     char buf[160];
-    snprintf(buf, sizeof(buf), "set_ops/frsrSaturatedBitset%s/fill=%s",
+    snprintf(buf, sizeof(buf), "set_ops/%sSaturatedBitset%s/fill=%s", Arm::label(),
              andnot ? "Andnot" : "Intersect", tag);
     e.name        = buf;
     e.description = std::string("frsr::roaring::bitmap<uint32_t> ") + (andnot ? "operator-" : "operator&") +
@@ -4707,13 +5328,13 @@ static void register_frsr_saturated(double fill_fraction, const char *tag, bool 
                      "operands are occasionally saturated or near-saturated, a density this suite's "
                      "other bands (which top out at 50% full) never reach.";
     e.setup       = [fill_fraction]() -> void * {
-        auto *s = new FrsrState;
+        auto *s = new FrsrState<Arm>;
         fill_dense_frsr(s->dense, fill_fraction);
         fill_sparse_frsr(s->sparse);
         return s;
     };
     e.run         = [andnot](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrState *>(sv);
+        auto *s = static_cast<FrsrState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < kRepeat; ++i) {
             TestBitmap32 r = andnot ? (s->sparse - s->dense) : (s->sparse & s->dense);
@@ -4721,14 +5342,17 @@ static void register_frsr_saturated(double fill_fraction, const char *tag, bool 
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(kRepeat);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_saturated(double fill_fraction, const char *tag, bool andnot) { register_frsr_saturated_registrar<Arm>::run(fill_fraction, tag, andnot); }
+
 
 #if FRSR_ROARING_HAS_CROARING
+template <class Arm>
 struct CppState {
     roaring_bitmap_t *dense{};
     roaring_bitmap_t *sparse{};
@@ -4739,18 +5363,20 @@ struct CppState {
     }
 };
 
-static void register_cpp_saturated(double fill_fraction, const char *tag, bool andnot) {
+template <class Arm>
+struct register_cpp_saturated_registrar {
+    static void run(double fill_fraction, const char *tag, bool andnot) {
     Entry e;
     char buf[160];
-    snprintf(buf, sizeof(buf), "set_ops/cppSaturatedBitset%s/fill=%s",
+    snprintf(buf, sizeof(buf), "set_ops/%sSaturatedBitset%s/fill=%s", Arm::label(),
              andnot ? "Andnot" : "Intersect", tag);
     e.name        = buf;
     e.description = "CRoaring roaring_bitmap_and()/andnot() — apples-to-apples counterpart of the "
                      "frsr SaturatedBitset scenario (plain bitset operand, no run_optimize).";
     e.setup       = [fill_fraction]() -> void * {
-        auto *s = new CppState;
-        s->dense  = roaring_bitmap_create();
-        s->sparse = roaring_bitmap_create();
+        auto *s = new CppState<Arm>;
+        s->dense  = Arm::create();
+        s->sparse = Arm::create();
         auto const count = static_cast<std::size_t>(static_cast<double>(kChunkDomain) * fill_fraction);
         for (std::size_t i = 0; i < count; ++i) {
             roaring_bitmap_add(s->dense, static_cast<std::uint32_t>(i));
@@ -4762,7 +5388,7 @@ static void register_cpp_saturated(double fill_fraction, const char *tag, bool a
         return s;
     };
     e.run         = [andnot](void *sv) -> int64_t {
-        auto *s = static_cast<CppState *>(sv);
+        auto *s = static_cast<CppState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < kRepeat; ++i) {
             auto *r = andnot ? roaring_bitmap_andnot(s->sparse, s->dense) : roaring_bitmap_and(s->sparse, s->dense);
@@ -4771,12 +5397,14 @@ static void register_cpp_saturated(double fill_fraction, const char *tag, bool a
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<CppState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<CppState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(kRepeat);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_saturated(double fill_fraction, const char *tag, bool andnot) { register_cpp_saturated_registrar<Arm>::run(fill_fraction, tag, andnot); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
 static void register_benchmarks() {
@@ -4788,9 +5416,11 @@ static void register_benchmarks() {
     };
     for (auto const &[fraction, tag] : kFills) {
         for (bool const andnot : { false, true }) {
-            register_frsr_saturated(fraction, tag, andnot);
+            arms::for_each_frsr<register_frsr_saturated_registrar>(fraction, tag, andnot);
 #if FRSR_ROARING_HAS_CROARING
-            register_cpp_saturated(fraction, tag, andnot);
+#if FRSR_ROARING_HAS_CROARING
+            arms::for_each_croaring<register_cpp_saturated_registrar>(fraction, tag, andnot);
+#endif
 #endif
         }
     }
@@ -4824,7 +5454,8 @@ static constexpr std::size_t kBitsetSize = 32'768;
 static constexpr std::size_t kRepeat     = 100'000;
 static constexpr int         kInnerReps  = 5;
 
-static void add_runs_frsr(TestBitmap32 &b, std::size_t run_length) {
+template <class BM>
+static void add_runs_frsr(BM &b, std::size_t run_length) {
     for (std::size_t run = 0; run < kNumRuns; ++run) {
         auto const begin = static_cast<std::uint32_t>(run * kStride);
         auto const end   = static_cast<std::uint32_t>(begin + run_length - 1);
@@ -4842,16 +5473,21 @@ static void add_runs_cpp(roaring_bitmap_t *b, std::size_t run_length) {
     roaring_bitmap_run_optimize(b);
 }
 
+template <class Arm>
 struct FrsrState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 run_op;
     TestBitmap32 other;   // array or bitset operand
 };
 
-static void register_frsr_run_vs(std::size_t card, bool run_length_full, bool vs_bitset) {
+template <class Arm>
+struct register_frsr_run_vs_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run(std::size_t card, bool run_length_full, bool vs_bitset) {
     std::size_t const run_length = run_length_full ? kStride : (card / kNumRuns);
     Entry e;
     char buf[160];
-    snprintf(buf, sizeof(buf), "set_ops/frsrRunVs%s/card=%zu%s",
+    snprintf(buf, sizeof(buf), "set_ops/%sRunVs%s/card=%zu%s", Arm::label(),
              vs_bitset ? "Bitset" : "Array", card, run_length_full ? "/full=true" : "");
     e.name        = buf;
     e.description = "frsr::roaring::bitmap<uint32_t> operator& between a run-encoded operand "
@@ -4860,7 +5496,7 @@ static void register_frsr_run_vs(std::size_t card, bool run_length_full, bool vs
                      std::to_string(kRepeat) + " times per timed run — sweeps run-operand "
                      "cardinality well past the existing fixed-2048 RunBitsetIntersect band.";
     e.setup       = [run_length, vs_bitset]() -> void * {
-        auto *s = new FrsrState;
+        auto *s = new FrsrState<Arm>;
         add_runs_frsr(s->run_op, run_length);
         if (vs_bitset) {
             for (std::size_t i = 0; i < kBitsetSize; ++i) {
@@ -4875,7 +5511,7 @@ static void register_frsr_run_vs(std::size_t card, bool run_length_full, bool vs
         return s;
     };
     e.run         = [](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrState *>(sv);
+        auto *s = static_cast<FrsrState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < kRepeat; ++i) {
             TestBitmap32 r = s->run_op & s->other;
@@ -4883,14 +5519,17 @@ static void register_frsr_run_vs(std::size_t card, bool run_length_full, bool vs
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<FrsrState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<FrsrState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(kRepeat);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_frsr_run_vs(std::size_t card, bool run_length_full, bool vs_bitset) { register_frsr_run_vs_registrar<Arm>::run(card, run_length_full, vs_bitset); }
+
 
 #if FRSR_ROARING_HAS_CROARING
+template <class Arm>
 struct CppState {
     roaring_bitmap_t *run_op{};
     roaring_bitmap_t *other{};
@@ -4901,19 +5540,21 @@ struct CppState {
     }
 };
 
-static void register_cpp_run_vs(std::size_t card, bool run_length_full, bool vs_bitset) {
+template <class Arm>
+struct register_cpp_run_vs_registrar {
+    static void run(std::size_t card, bool run_length_full, bool vs_bitset) {
     std::size_t const run_length = run_length_full ? kStride : (card / kNumRuns);
     Entry e;
     char buf[160];
-    snprintf(buf, sizeof(buf), "set_ops/cppRunVs%s/card=%zu%s",
+    snprintf(buf, sizeof(buf), "set_ops/%sRunVs%s/card=%zu%s", Arm::label(),
              vs_bitset ? "Bitset" : "Array", card, run_length_full ? "/full=true" : "");
     e.name        = buf;
     e.description = "CRoaring roaring_bitmap_and() — apples-to-apples counterpart of the frsr "
                      "RunVs" + std::string(vs_bitset ? "Bitset" : "Array") + " scenario.";
     e.setup       = [run_length, vs_bitset]() -> void * {
-        auto *s = new CppState;
-        s->run_op = roaring_bitmap_create();
-        s->other  = roaring_bitmap_create();
+        auto *s = new CppState<Arm>;
+        s->run_op = Arm::create();
+        s->other  = Arm::create();
         add_runs_cpp(s->run_op, run_length);
         if (vs_bitset) {
             for (std::size_t i = 0; i < kBitsetSize; ++i) {
@@ -4928,7 +5569,7 @@ static void register_cpp_run_vs(std::size_t card, bool run_length_full, bool vs_
         return s;
     };
     e.run         = [](void *sv) -> int64_t {
-        auto *s = static_cast<CppState *>(sv);
+        auto *s = static_cast<CppState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < kRepeat; ++i) {
             auto *r = roaring_bitmap_and(s->run_op, s->other);
@@ -4937,30 +5578,36 @@ static void register_cpp_run_vs(std::size_t card, bool run_length_full, bool vs_
         }
         return checksum;
     };
-    e.teardown       = [](void *sv) { delete static_cast<CppState *>(sv); };
+    e.teardown       = [](void *sv) { delete static_cast<CppState<Arm> *>(sv); };
     e.ops_per_run    = static_cast<int64_t>(kRepeat);
     e.inner_reps     = kInnerReps;
     e.reusable_state = true;
     g_benchmarks.push_back(std::move(e));
-}
+}};
+template <class Arm> static void register_cpp_run_vs(std::size_t card, bool run_length_full, bool vs_bitset) { register_cpp_run_vs_registrar<Arm>::run(card, run_length_full, vs_bitset); }
+
 #endif // FRSR_ROARING_HAS_CROARING
 
 static void register_benchmarks() {
     static constexpr std::size_t kCards[] = { 4'096, 8'192, 16'384, 32'768, 65'024 };
     for (std::size_t const card : kCards) {
         for (bool const vs_bitset : { false, true }) {
-            register_frsr_run_vs(card, /*run_length_full=*/false, vs_bitset);
+            arms::for_each_frsr<register_frsr_run_vs_registrar>(card, /*run_length_full=*/false, vs_bitset);
 #if FRSR_ROARING_HAS_CROARING
-            register_cpp_run_vs(card, /*run_length_full=*/false, vs_bitset);
+#if FRSR_ROARING_HAS_CROARING
+            arms::for_each_croaring<register_cpp_run_vs_registrar>(card, /*run_length_full=*/false, vs_bitset);
+#endif
 #endif
         }
     }
     // Separately-named, genuinely-full-domain point (single [0,65535] run) —
     // NOT part of the sweep above; see the namespace comment.
     for (bool const vs_bitset : { false, true }) {
-        register_frsr_run_vs(65'536, /*run_length_full=*/true, vs_bitset);
+        arms::for_each_frsr<register_frsr_run_vs_registrar>(65'536, /*run_length_full=*/true, vs_bitset);
 #if FRSR_ROARING_HAS_CROARING
-        register_cpp_run_vs(65'536, /*run_length_full=*/true, vs_bitset);
+#if FRSR_ROARING_HAS_CROARING
+        arms::for_each_croaring<register_cpp_run_vs_registrar>(65'536, /*run_length_full=*/true, vs_bitset);
+#endif
 #endif
     }
 }
@@ -4973,80 +5620,126 @@ void register_benchmarks() {
     for (std::size_t count : kCounts) {
         for (auto const &ov : kOverlaps) {
             std::size_t const offset = count * ov.num / ov.den;
-            register_frsr_binary(count, offset, ov.label);
-            register_cpp_binary(count, offset, ov.label);
+            arms::for_each_frsr<register_frsr_binary_registrar>(count, offset, ov.label);
+#if FRSR_ROARING_HAS_CROARING
+            arms::for_each_croaring<register_cpp_binary_registrar>(count, offset, ov.label);
+#endif
             register_r64_binary(count, offset, ov.label);
             register_set_binary(count, offset, ov.label);
         }
         // sparse many-chunk variant: b shifted by ~half the chunk span for ~50% chunk overlap.
         std::size_t const b_chunk_offset = std::max(std::size_t{ 1 }, count / kSparsePerChunk / 2 );
-        register_frsr_binary_sparse(count, b_chunk_offset);
-        register_cpp_binary_sparse (count, b_chunk_offset);
+        arms::for_each_frsr<register_frsr_binary_sparse_registrar>(count, b_chunk_offset);
+#if FRSR_ROARING_HAS_CROARING
+        arms::for_each_croaring<register_cpp_binary_sparse_registrar>(count, b_chunk_offset);
+#endif
     }
     for (std::size_t count : kCounts) {
         register_nway_union(count);
         register_nway_union_sparse(count);
-        register_frsr_run_heavy(count);
-        register_cpp_run_heavy(count);
+        arms::for_each_frsr<register_frsr_run_heavy_registrar>(count);
+#if FRSR_ROARING_HAS_CROARING
+        arms::for_each_croaring<register_cpp_run_heavy_registrar>(count);
+#endif
     }
     // Promotion-band sweep: 512 and 8192 are controls (both libraries agree on
     // the form there); 2048 is the window where the policies diverge.
     for (std::size_t band : { std::size_t{512}, std::size_t{2048}, std::size_t{8192} }) {
-        register_frsr_and_small_vs_band(band, /*as_bitset=*/false);
-        register_frsr_and_small_vs_band(band, /*as_bitset=*/true );
-        register_frsr_lazy_union_fold(band);
-        register_frsr_lazy_union_fold_optimized(band, /*keep_bitsets=*/false);
-        register_frsr_lazy_union_fold_optimized(band, /*keep_bitsets=*/true );
+        arms::for_each_frsr<register_frsr_and_small_vs_band_registrar>(band, /*as_bitset=*/false);
+        arms::for_each_frsr<register_frsr_and_small_vs_band_registrar>(band, /*as_bitset=*/true );
+        arms::for_each_frsr<register_frsr_lazy_union_fold_registrar>(band);
+        arms::for_each_frsr<register_frsr_lazy_union_fold_optimized_registrar>(band, /*keep_bitsets=*/false);
+        arms::for_each_frsr<register_frsr_lazy_union_fold_optimized_registrar>(band, /*keep_bitsets=*/true );
 #if FRSR_ROARING_HAS_CROARING
-        register_cpp_lazy_union_fold(band);
+#if FRSR_ROARING_HAS_CROARING
+        arms::for_each_croaring<register_cpp_lazy_union_fold_registrar>(band);
+#endif
 #endif
     }
     // High-cardinality extension of the same fold shape: a downstream
     // workload's dominant OR shape is bitset x array with the bitset side
     // mostly in 16385-65536, well past the 512/2048/8192 sweep above.
     for (std::size_t band : { std::size_t{16384}, std::size_t{32768}, std::size_t{65536} }) {
-        register_frsr_lazy_union_fold(band);
+        arms::for_each_frsr<register_frsr_lazy_union_fold_registrar>(band);
 #if FRSR_ROARING_HAS_CROARING
-        register_cpp_lazy_union_fold(band);
+#if FRSR_ROARING_HAS_CROARING
+        arms::for_each_croaring<register_cpp_lazy_union_fold_registrar>(band);
+#endif
 #endif
     }
 
     register_run_accum_and(20'000);
-    register_frsr_array_run_and_fold(20'000);
-    register_frsr_array_run_and_fold_shared(20'000);
-    register_cpp_array_run_and_fold(20'000);
-    register_cpp_array_run_and_fold_shared(20'000);
+    arms::for_each_frsr<register_frsr_array_run_and_fold_registrar>(20'000);
+    arms::for_each_frsr<register_frsr_array_run_and_fold_shared_registrar>(20'000);
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_array_run_and_fold_registrar>(20'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_array_run_and_fold_shared_registrar>(20'000);
+#endif
 
-    register_frsr_skewed_intersect(100'000);
+    arms::for_each_frsr<register_frsr_skewed_intersect_registrar>(100'000);
 #if FRSR_ROARING_HAS_CROARING
-    register_cpp_skewed_intersect(100'000);
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_skewed_intersect_registrar>(100'000);
 #endif
-    register_frsr_midskew_intersect(100'000);
-#if FRSR_ROARING_HAS_CROARING
-    register_cpp_midskew_intersect(100'000);
 #endif
-    register_frsr_mixed_array_bitset_intersect(100'000);
-    register_frsr_mixed_array_bitset_intersect_clustered(100'000);
-    register_frsr_run_bitset_intersect(100'000);
-    register_frsr_mixed_array_bitset_andnot(100'000);
-    register_frsr_mixed_array_bitset_intersect_inplace(100'000);
-    register_frsr_mixed_array_bitset_filter_unique_inplace(100'000);
-    register_frsr_mixed_array_bitset_subtract_unique_inplace(100'000);
+    arms::for_each_frsr<register_frsr_midskew_intersect_registrar>(100'000);
 #if FRSR_ROARING_HAS_CROARING
-    register_cpp_mixed_array_bitset_intersect(100'000);
-    register_cpp_mixed_array_bitset_intersect_clustered(100'000);
-    register_cpp_run_bitset_intersect(100'000);
-    register_cpp_mixed_array_bitset_andnot(100'000);
-    register_cpp_mixed_array_bitset_intersect_inplace(100'000);
-    register_cpp_mixed_array_bitset_filter_unique_inplace(100'000);
-    register_cpp_mixed_array_bitset_subtract_unique_inplace(100'000);
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_midskew_intersect_registrar>(100'000);
+#endif
+#endif
+    arms::for_each_frsr<register_frsr_mixed_array_bitset_intersect_registrar>(100'000);
+    arms::for_each_frsr<register_frsr_mixed_array_bitset_intersect_clustered_registrar>(100'000);
+    arms::for_each_frsr<register_frsr_run_bitset_intersect_registrar>(100'000);
+    arms::for_each_frsr<register_frsr_mixed_array_bitset_andnot_registrar>(100'000);
+    arms::for_each_frsr<register_frsr_mixed_array_bitset_intersect_inplace_registrar>(100'000);
+    arms::for_each_frsr<register_frsr_mixed_array_bitset_filter_unique_inplace_registrar>(100'000);
+    arms::for_each_frsr<register_frsr_mixed_array_bitset_subtract_unique_inplace_registrar>(100'000);
+#if FRSR_ROARING_HAS_CROARING
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_mixed_array_bitset_intersect_registrar>(100'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_mixed_array_bitset_intersect_clustered_registrar>(100'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_run_bitset_intersect_registrar>(100'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_mixed_array_bitset_andnot_registrar>(100'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_mixed_array_bitset_intersect_inplace_registrar>(100'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_mixed_array_bitset_filter_unique_inplace_registrar>(100'000);
+#endif
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_mixed_array_bitset_subtract_unique_inplace_registrar>(100'000);
+#endif
 #endif
 
     for (std::size_t const ws : cold_heap::kWorkingSetSizes) {
         for (bool const andnot : { false, true }) {
-            cold_heap::register_frsr_cold_array_bitset(ws, andnot);
+            arms::for_each_frsr<cold_heap::register_frsr_cold_array_bitset_registrar>(ws, andnot);
 #if FRSR_ROARING_HAS_CROARING
-            cold_heap::register_cpp_cold_array_bitset(ws, andnot);
+#if FRSR_ROARING_HAS_CROARING
+            arms::for_each_croaring<cold_heap::register_cpp_cold_array_bitset_registrar>(ws, andnot);
+#endif
+#endif
+        }
+    }
+
+    for (std::size_t const acard : { std::size_t{4}, std::size_t{16}, std::size_t{64},
+                                     std::size_t{256}, std::size_t{1024}, std::size_t{4096} }) {
+        for (bool const andnot : { false, true }) {
+            arms::for_each_frsr<cold_heap::register_frsr_cold_card_registrar>(acard, andnot);
+#if FRSR_ROARING_HAS_CROARING
+#if FRSR_ROARING_HAS_CROARING
+            arms::for_each_croaring<cold_heap::register_cpp_cold_card_registrar>(acard, andnot);
+#endif
 #endif
         }
     }
@@ -5078,7 +5771,28 @@ static void run_benchmark(const Entry &e) {
         state = e.setup();
     }
 
-    for (int64_t rep = 0; rep < e.inner_reps; ++rep) {
+    // FRSR_BENCH_REPS_MULT scales every band's repetition count. Meant for
+    // profiling: with the default reps a single band's process is dominated by
+    // fixture construction and startup, not by the operation being timed.
+    static const int64_t reps_mult{ []{
+        if (char const *s = std::getenv("FRSR_BENCH_REPS_MULT")) { return std::max<int64_t>(1, std::strtoll(s, nullptr, 10)); }
+        return int64_t{ 1 };
+    }() };
+    int64_t const inner_reps{ e.inner_reps * reps_mult };
+
+    // One untimed pass first: the first execution of a band pays the process's
+    // one-time costs (page faults on freshly allocated payloads, cold code), which
+    // at 20 timed repetitions showed up as 50-100x outliers on whichever band a
+    // filter happened to run first.
+    if (e.reusable_state) {
+        (void)e.run(state);
+    } else {
+        void *warm = e.setup();
+        (void)e.run(warm);
+        if (e.teardown) { e.teardown(warm); }
+    }
+
+    for (int64_t rep = 0; rep < inner_reps; ++rep) {
         if (!e.reusable_state) {
             state = e.setup();
         }
@@ -5101,7 +5815,7 @@ static void run_benchmark(const Entry &e) {
     }
 
     // Report results
-    double time_per_op_us = static_cast<double>(total_time_ns) / (e.inner_reps * e.ops_per_run * 1000.0);
+    double time_per_op_us = static_cast<double>(total_time_ns) / (inner_reps * e.ops_per_run * 1000.0);
     // 4 decimals: point-lookup cases land around 0.005-0.03 us/op, where %.2f
     // quantises every result to 0.01 and hides the effect being measured.
     printf("%s\t%.4f us/op\tchecksum=%ld\n", e.name.c_str(), time_per_op_us, (long)total_checksum);
@@ -5172,7 +5886,9 @@ static std::vector<std::uint32_t> make_ascending_probes( std::size_t const chunk
     return probes;
 }
 
+template <class Arm>
 struct FrsrState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 r;
     std::vector<std::uint32_t> probes;
     std::size_t pos{ 0 };
@@ -5185,15 +5901,18 @@ struct R64State {
     ~R64State() { roaring_bitmap_free( r ); }
 };
 
+template <class Arm>
 struct SharedState {
+    using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 r;                       // probed by every thread at once
     std::vector<TestBitmap32> copies;     // one per thread (the control arm)
     std::vector<std::uint32_t> probes;
     std::size_t threads{ 1 };
 };
 
-static FrsrState * make_frsr_state( std::size_t chunks, bool ascending ) {
-    auto * s{ new FrsrState{} };
+template <class Arm>
+static FrsrState<Arm> * make_frsr_state( std::size_t chunks, bool ascending ) {
+    auto * s{ new FrsrState<Arm>{} };
     for ( auto const v : make_values( chunks ) ) { (void)s->r.add( v ); }
     s->probes = ascending ? make_ascending_probes( chunks, 1U << 16 )
                           : make_scatter_probes  ( chunks, 1U << 16 );
@@ -5208,206 +5927,219 @@ static R64State * make_r64_state( std::size_t chunks, bool ascending ) {
     return s;
 }
 
+template <class Arm>
+struct registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    static void run() {        // 64 and 256 chunks sit under the 512-chunk adaptive-index threshold (a
+        // downstream workload's bitmaps typically stay well under it too). 1024
+        // crosses it, which is what arms the lazily-built chunk hash map on the
+        // read path.
+        for ( std::size_t const chunks : { std::size_t{ 64 }, std::size_t{ 256 }, std::size_t{ 1024 } } ) {
+            char tag[ 32 ];
+            snprintf( tag, sizeof( tag ), "chunks=%zu", chunks );
+
+            struct Variant {
+                char const * name;
+                bool ascending;
+                char const * what;
+            };
+            for ( auto const & variant : {
+                Variant{ "Scatter",   false, "chunk key jumps every probe (a downstream engine's dominant access pattern)" },
+                Variant{ "Ascending", true,  "monotonically increasing probes (favours an implicit hot-chunk cache)" },
+            } ) {
+                {
+                    Entry e;
+                    e.name = std::string( "chunk_probe/" ) + Arm::label() + variant.name + "/" + tag;
+                    e.description = std::string( "frsr bitmap<uint32_t>::contains() over a precomputed key stream: " ) + variant.what;
+                    e.setup = [chunks, asc = variant.ascending]() -> void * { return make_frsr_state<Arm>( chunks, asc ); };
+                    e.run = []( void * sv ) -> int64_t {
+                        auto * s{ static_cast<FrsrState<Arm> *>( sv ) };
+                        int64_t hits{ 0 };
+                        for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
+                            auto const v{ s->probes[ s->pos ] };
+                            s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
+                            hits += s->r.contains( v ) ? 1 : 0;
+                        }
+                        return hits;
+                    };
+                    e.teardown = []( void * sv ) { delete static_cast<FrsrState<Arm> *>( sv ); };
+                    e.ops_per_run = kProbesPerRun;
+                    e.inner_reps = 200;
+                    e.reusable_state = true;
+                    g_benchmarks.push_back( std::move( e ) );
+                }
+                if constexpr ( std::is_same_v<Arm, arms::FrsrDefault> ) {  // the reference arm registers once
+                    {
+                        Entry e;
+                        e.name = std::string( "chunk_probe/r64" ) + variant.name + "/" + tag;
+                        e.description = std::string( "CRoaring roaring_bitmap_contains() reference for the same stream: " ) + variant.what;
+                        e.setup = [chunks, asc = variant.ascending]() -> void * { return make_r64_state( chunks, asc ); };
+                        e.run = []( void * sv ) -> int64_t {
+                            auto * s{ static_cast<R64State *>( sv ) };
+                            int64_t hits{ 0 };
+                            for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
+                                auto const v{ s->probes[ s->pos ] };
+                                s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
+                                hits += roaring_bitmap_contains( s->r, v ) ? 1 : 0;
+                            }
+                            return hits;
+                        };
+                        e.teardown = []( void * sv ) { delete static_cast<R64State *>( sv ); };
+                        e.ops_per_run = kProbesPerRun;
+                        e.inner_reps = 200;
+                        e.reusable_state = true;
+                        g_benchmarks.push_back( std::move( e ) );
+                    }
+                }
+            }
+
+            // Opt-in amortization: the caller owns the cursor. This is the arm that
+            // must recover the ascending-stream win once contains() goes pure.
+            {
+                Entry e;
+                e.name = std::string( "chunk_probe/" ) + Arm::label() + "BulkAscending/" + tag;
+                e.description = "frsr contains_bulk() with a caller-owned bulk_context over an ascending stream.";
+                e.setup = [chunks]() -> void * { return make_frsr_state<Arm>( chunks, true ); };
+                e.run = []( void * sv ) -> int64_t {
+                    auto * s{ static_cast<FrsrState<Arm> *>( sv ) };
+                    typename TestBitmap32::bulk_context ctx{};
+                    int64_t hits{ 0 };
+                    for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
+                        auto const v{ s->probes[ s->pos ] };
+                        s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
+                        hits += s->r.contains_bulk( ctx, v ) ? 1 : 0;
+                    }
+                    return hits;
+                };
+                e.teardown = []( void * sv ) { delete static_cast<FrsrState<Arm> *>( sv ); };
+                e.ops_per_run = kProbesPerRun;
+                e.inner_reps = 200;
+                e.reusable_state = true;
+                g_benchmarks.push_back( std::move( e ) );
+            }
+            if constexpr ( std::is_same_v<Arm, arms::FrsrDefault> ) {  // the reference arm registers once
+                {
+                    Entry e;
+                    e.name = std::string( "chunk_probe/r64BulkAscending/" ) + tag;
+                    e.description = "CRoaring roaring_bitmap_contains_bulk() reference over an ascending stream.";
+                    e.setup = [chunks]() -> void * { return make_r64_state( chunks, true ); };
+                    e.run = []( void * sv ) -> int64_t {
+                        auto * s{ static_cast<R64State *>( sv ) };
+                        roaring_bulk_context_t ctx{};
+                        int64_t hits{ 0 };
+                        for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
+                            auto const v{ s->probes[ s->pos ] };
+                            s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
+                            hits += roaring_bitmap_contains_bulk( s->r, &ctx, v ) ? 1 : 0;
+                        }
+                        return hits;
+                    };
+                    e.teardown = []( void * sv ) { delete static_cast<R64State *>( sv ); };
+                    e.ops_per_run = kProbesPerRun;
+                    e.inner_reps = 200;
+                    e.reusable_state = true;
+                    g_benchmarks.push_back( std::move( e ) );
+                }
+            }
+        }
+
+        // Concurrent readers of ONE bitmap. CRoaring's README guarantees this is
+        // safe on an unmodified bitmap; an implicit cache written by contains()
+        // breaks that guarantee and turns shared reads into cacheline write-sharing.
+        // SharedConst vs PerThreadCopy isolates exactly that: identical work, the
+        // only difference is whether the readers share one object.
+        for ( std::size_t const threads : { std::size_t{ 2 }, std::size_t{ 4 }, std::size_t{ 8 } } ) {
+            char tag[ 32 ];
+            snprintf( tag, sizeof( tag ), "threads=%zu", threads );
+            constexpr std::size_t kChunks{ 256 };
+            constexpr std::size_t kProbesPerThread{ 1U << 14 };
+
+            auto make_shared_state = [threads]() -> void * {
+                auto * s{ new SharedState<Arm>{} };
+                s->threads = threads;
+                for ( auto const v : make_values( kChunks ) ) { (void)s->r.add( v ); }
+                s->probes = make_scatter_probes( kChunks, 1U << 16 );
+                s->copies.assign( threads, s->r ); // copies start with cold caches
+                return s;
+            };
+
+            {
+                Entry e;
+                e.name = std::string( "chunk_probe/" ) + Arm::label() + "SharedConst/" + tag;
+                e.description =
+                    "N threads calling contains() concurrently on ONE shared const bitmap. "
+                    "Pure read in the parity shape; write-sharing on the bitmap header if "
+                    "contains() maintains an implicit hot-chunk cache.";
+                e.setup = make_shared_state;
+                e.run = []( void * sv ) -> int64_t {
+                    auto * s{ static_cast<SharedState<Arm> *>( sv ) };
+                    TestBitmap32 const & shared{ s->r };
+                    std::vector<std::thread> pool;
+                    std::vector<int64_t> hits( s->threads, 0 );
+                    pool.reserve( s->threads );
+                    for ( std::size_t t = 0; t < s->threads; ++t ) {
+                        pool.emplace_back( [&shared, s, t, &hits]() {
+                            std::size_t pos{ ( t * 7919 ) & ( s->probes.size() - 1 ) };
+                            int64_t local{ 0 };
+                            for ( std::size_t i = 0; i < kProbesPerThread; ++i ) {
+                                local += shared.contains( s->probes[ pos ] ) ? 1 : 0;
+                                pos = ( pos + 1 ) & ( s->probes.size() - 1 );
+                            }
+                            hits[ t ] = local;
+                        } );
+                    }
+                    for ( auto & th : pool ) { th.join(); }
+                    return std::accumulate( hits.begin(), hits.end(), int64_t{ 0 } );
+                };
+                e.teardown = []( void * sv ) { delete static_cast<SharedState<Arm> *>( sv ); };
+                e.ops_per_run = static_cast<int64_t>( threads * kProbesPerThread );
+                e.inner_reps = 20;
+                e.reusable_state = true;
+                g_benchmarks.push_back( std::move( e ) );
+            }
+            {
+                Entry e;
+                e.name = std::string( "chunk_probe/" ) + Arm::label() + "PerThreadCopy/" + tag;
+                e.description =
+                    "Control for frsrSharedConst: identical work, but each thread probes its "
+                    "own copy, so no header is shared. The SharedConst/PerThreadCopy ratio is "
+                    "the write-sharing penalty.";
+                e.setup = make_shared_state;
+                e.run = []( void * sv ) -> int64_t {
+                    auto * s{ static_cast<SharedState<Arm> *>( sv ) };
+                    std::vector<std::thread> pool;
+                    std::vector<int64_t> hits( s->threads, 0 );
+                    pool.reserve( s->threads );
+                    for ( std::size_t t = 0; t < s->threads; ++t ) {
+                        pool.emplace_back( [s, t, &hits]() {
+                            auto const & own{ s->copies[ t ] };
+                            std::size_t pos{ ( t * 7919 ) & ( s->probes.size() - 1 ) };
+                            int64_t local{ 0 };
+                            for ( std::size_t i = 0; i < kProbesPerThread; ++i ) {
+                                local += own.contains( s->probes[ pos ] ) ? 1 : 0;
+                                pos = ( pos + 1 ) & ( s->probes.size() - 1 );
+                            }
+                            hits[ t ] = local;
+                        } );
+                    }
+                    for ( auto & th : pool ) { th.join(); }
+                    return std::accumulate( hits.begin(), hits.end(), int64_t{ 0 } );
+                };
+                e.teardown = []( void * sv ) { delete static_cast<SharedState<Arm> *>( sv ); };
+                e.ops_per_run = static_cast<int64_t>( threads * kProbesPerThread );
+                e.inner_reps = 20;
+                e.reusable_state = true;
+                g_benchmarks.push_back( std::move( e ) );
+            }
+        }
+
+    }
+};
+
 static void register_benchmarks() {
-    // 64 and 256 chunks sit under the 512-chunk adaptive-index threshold (a
-    // downstream workload's bitmaps typically stay well under it too). 1024
-    // crosses it, which is what arms the lazily-built chunk hash map on the
-    // read path.
-    for ( std::size_t const chunks : { std::size_t{ 64 }, std::size_t{ 256 }, std::size_t{ 1024 } } ) {
-        char tag[ 32 ];
-        snprintf( tag, sizeof( tag ), "chunks=%zu", chunks );
-
-        struct Variant {
-            char const * name;
-            bool ascending;
-            char const * what;
-        };
-        for ( auto const & variant : {
-            Variant{ "Scatter",   false, "chunk key jumps every probe (a downstream engine's dominant access pattern)" },
-            Variant{ "Ascending", true,  "monotonically increasing probes (favours an implicit hot-chunk cache)" },
-        } ) {
-            {
-                Entry e;
-                e.name = std::string( "chunk_probe/frsr" ) + variant.name + "/" + tag;
-                e.description = std::string( "frsr bitmap<uint32_t>::contains() over a precomputed key stream: " ) + variant.what;
-                e.setup = [chunks, asc = variant.ascending]() -> void * { return make_frsr_state( chunks, asc ); };
-                e.run = []( void * sv ) -> int64_t {
-                    auto * s{ static_cast<FrsrState *>( sv ) };
-                    int64_t hits{ 0 };
-                    for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
-                        auto const v{ s->probes[ s->pos ] };
-                        s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
-                        hits += s->r.contains( v ) ? 1 : 0;
-                    }
-                    return hits;
-                };
-                e.teardown = []( void * sv ) { delete static_cast<FrsrState *>( sv ); };
-                e.ops_per_run = kProbesPerRun;
-                e.inner_reps = 200;
-                e.reusable_state = true;
-                g_benchmarks.push_back( std::move( e ) );
-            }
-            {
-                Entry e;
-                e.name = std::string( "chunk_probe/r64" ) + variant.name + "/" + tag;
-                e.description = std::string( "CRoaring roaring_bitmap_contains() reference for the same stream: " ) + variant.what;
-                e.setup = [chunks, asc = variant.ascending]() -> void * { return make_r64_state( chunks, asc ); };
-                e.run = []( void * sv ) -> int64_t {
-                    auto * s{ static_cast<R64State *>( sv ) };
-                    int64_t hits{ 0 };
-                    for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
-                        auto const v{ s->probes[ s->pos ] };
-                        s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
-                        hits += roaring_bitmap_contains( s->r, v ) ? 1 : 0;
-                    }
-                    return hits;
-                };
-                e.teardown = []( void * sv ) { delete static_cast<R64State *>( sv ); };
-                e.ops_per_run = kProbesPerRun;
-                e.inner_reps = 200;
-                e.reusable_state = true;
-                g_benchmarks.push_back( std::move( e ) );
-            }
-        }
-
-        // Opt-in amortization: the caller owns the cursor. This is the arm that
-        // must recover the ascending-stream win once contains() goes pure.
-        {
-            Entry e;
-            e.name = std::string( "chunk_probe/frsrBulkAscending/" ) + tag;
-            e.description = "frsr contains_bulk() with a caller-owned bulk_context over an ascending stream.";
-            e.setup = [chunks]() -> void * { return make_frsr_state( chunks, true ); };
-            e.run = []( void * sv ) -> int64_t {
-                auto * s{ static_cast<FrsrState *>( sv ) };
-                TestBitmap32::bulk_context ctx{};
-                int64_t hits{ 0 };
-                for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
-                    auto const v{ s->probes[ s->pos ] };
-                    s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
-                    hits += s->r.contains_bulk( ctx, v ) ? 1 : 0;
-                }
-                return hits;
-            };
-            e.teardown = []( void * sv ) { delete static_cast<FrsrState *>( sv ); };
-            e.ops_per_run = kProbesPerRun;
-            e.inner_reps = 200;
-            e.reusable_state = true;
-            g_benchmarks.push_back( std::move( e ) );
-        }
-        {
-            Entry e;
-            e.name = std::string( "chunk_probe/r64BulkAscending/" ) + tag;
-            e.description = "CRoaring roaring_bitmap_contains_bulk() reference over an ascending stream.";
-            e.setup = [chunks]() -> void * { return make_r64_state( chunks, true ); };
-            e.run = []( void * sv ) -> int64_t {
-                auto * s{ static_cast<R64State *>( sv ) };
-                roaring_bulk_context_t ctx{};
-                int64_t hits{ 0 };
-                for ( std::size_t i = 0; i < kProbesPerRun; ++i ) {
-                    auto const v{ s->probes[ s->pos ] };
-                    s->pos = ( s->pos + 1 ) & ( s->probes.size() - 1 );
-                    hits += roaring_bitmap_contains_bulk( s->r, &ctx, v ) ? 1 : 0;
-                }
-                return hits;
-            };
-            e.teardown = []( void * sv ) { delete static_cast<R64State *>( sv ); };
-            e.ops_per_run = kProbesPerRun;
-            e.inner_reps = 200;
-            e.reusable_state = true;
-            g_benchmarks.push_back( std::move( e ) );
-        }
-    }
-
-    // Concurrent readers of ONE bitmap. CRoaring's README guarantees this is
-    // safe on an unmodified bitmap; an implicit cache written by contains()
-    // breaks that guarantee and turns shared reads into cacheline write-sharing.
-    // SharedConst vs PerThreadCopy isolates exactly that: identical work, the
-    // only difference is whether the readers share one object.
-    for ( std::size_t const threads : { std::size_t{ 2 }, std::size_t{ 4 }, std::size_t{ 8 } } ) {
-        char tag[ 32 ];
-        snprintf( tag, sizeof( tag ), "threads=%zu", threads );
-        constexpr std::size_t kChunks{ 256 };
-        constexpr std::size_t kProbesPerThread{ 1U << 14 };
-
-        auto make_shared_state = [threads]() -> void * {
-            auto * s{ new SharedState{} };
-            s->threads = threads;
-            for ( auto const v : make_values( kChunks ) ) { (void)s->r.add( v ); }
-            s->probes = make_scatter_probes( kChunks, 1U << 16 );
-            s->copies.assign( threads, s->r ); // copies start with cold caches
-            return s;
-        };
-
-        {
-            Entry e;
-            e.name = std::string( "chunk_probe/frsrSharedConst/" ) + tag;
-            e.description =
-                "N threads calling contains() concurrently on ONE shared const bitmap. "
-                "Pure read in the parity shape; write-sharing on the bitmap header if "
-                "contains() maintains an implicit hot-chunk cache.";
-            e.setup = make_shared_state;
-            e.run = []( void * sv ) -> int64_t {
-                auto * s{ static_cast<SharedState *>( sv ) };
-                TestBitmap32 const & shared{ s->r };
-                std::vector<std::thread> pool;
-                std::vector<int64_t> hits( s->threads, 0 );
-                pool.reserve( s->threads );
-                for ( std::size_t t = 0; t < s->threads; ++t ) {
-                    pool.emplace_back( [&shared, s, t, &hits]() {
-                        std::size_t pos{ ( t * 7919 ) & ( s->probes.size() - 1 ) };
-                        int64_t local{ 0 };
-                        for ( std::size_t i = 0; i < kProbesPerThread; ++i ) {
-                            local += shared.contains( s->probes[ pos ] ) ? 1 : 0;
-                            pos = ( pos + 1 ) & ( s->probes.size() - 1 );
-                        }
-                        hits[ t ] = local;
-                    } );
-                }
-                for ( auto & th : pool ) { th.join(); }
-                return std::accumulate( hits.begin(), hits.end(), int64_t{ 0 } );
-            };
-            e.teardown = []( void * sv ) { delete static_cast<SharedState *>( sv ); };
-            e.ops_per_run = static_cast<int64_t>( threads * kProbesPerThread );
-            e.inner_reps = 20;
-            e.reusable_state = true;
-            g_benchmarks.push_back( std::move( e ) );
-        }
-        {
-            Entry e;
-            e.name = std::string( "chunk_probe/frsrPerThreadCopy/" ) + tag;
-            e.description =
-                "Control for frsrSharedConst: identical work, but each thread probes its "
-                "own copy, so no header is shared. The SharedConst/PerThreadCopy ratio is "
-                "the write-sharing penalty.";
-            e.setup = make_shared_state;
-            e.run = []( void * sv ) -> int64_t {
-                auto * s{ static_cast<SharedState *>( sv ) };
-                std::vector<std::thread> pool;
-                std::vector<int64_t> hits( s->threads, 0 );
-                pool.reserve( s->threads );
-                for ( std::size_t t = 0; t < s->threads; ++t ) {
-                    pool.emplace_back( [s, t, &hits]() {
-                        auto const & own{ s->copies[ t ] };
-                        std::size_t pos{ ( t * 7919 ) & ( s->probes.size() - 1 ) };
-                        int64_t local{ 0 };
-                        for ( std::size_t i = 0; i < kProbesPerThread; ++i ) {
-                            local += own.contains( s->probes[ pos ] ) ? 1 : 0;
-                            pos = ( pos + 1 ) & ( s->probes.size() - 1 );
-                        }
-                        hits[ t ] = local;
-                    } );
-                }
-                for ( auto & th : pool ) { th.join(); }
-                return std::accumulate( hits.begin(), hits.end(), int64_t{ 0 } );
-            };
-            e.teardown = []( void * sv ) { delete static_cast<SharedState *>( sv ); };
-            e.ops_per_run = static_cast<int64_t>( threads * kProbesPerThread );
-            e.inner_reps = 20;
-            e.reusable_state = true;
-            g_benchmarks.push_back( std::move( e ) );
-        }
-    }
+    arms::for_each_frsr<registrar>();
 }
+
 
 } // namespace chunk_probe
 
