@@ -18,7 +18,7 @@
 
 namespace frsr::roaring::detail {
 
-#if FRSR_ROARING_X86_V4_DISPATCH
+#if FRSR_ROARING_X86_V4
 
 FRSR_ROARING_X86_V4_KERNEL
 [[nodiscard]] inline std::size_t combine_words_into_popcount_v4(
@@ -43,12 +43,34 @@ FRSR_ROARING_X86_V4_KERNEL
     return cardinality;
 }
 
+// In-place form: a[i] = a[i] OP b[i]. Not the materializing kernel with out == a —
+// clang versions that loop on an out/a overlap check, and the aliasing call
+// takes the scalar fallback (measured 1.6x slower than the baseline tile loop).
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t combine_words_inplace_popcount_v4(
+    std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n, set_operation const op
+) noexcept {
+    std::size_t cardinality{ 0 };
+    switch ( op ) {
+        case set_operation::bit_or:
+            for ( std::size_t i{ 0 }; i < n; ++i ) { a[ i ] |=  b[ i ]; cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) ); }
+            break;
+        case set_operation::bit_and:
+            for ( std::size_t i{ 0 }; i < n; ++i ) { a[ i ] &=  b[ i ]; cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) ); }
+            break;
+        case set_operation::bit_andnot:
+            for ( std::size_t i{ 0 }; i < n; ++i ) { a[ i ] &= ~b[ i ]; cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) ); }
+            break;
+    }
+    return cardinality;
+}
+
 FRSR_ROARING_X86_V4_KERNEL
 inline void or_words_inplace_v4( std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
     for ( std::size_t i{ 0 }; i < n; ++i ) { a[ i ] |= b[ i ]; }
 }
 
-#endif // FRSR_ROARING_X86_V4_DISPATCH
+#endif // FRSR_ROARING_X86_V4
 
 // Cardinality below which a freshly-built bitset result is demoted to an array
 // container. CRoaring demotes at its array/bitset boundary (DEFAULT_MAX_SIZE,
@@ -226,7 +248,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     // (clang vectorizes the OP store + Mula popcount reduction together —
     // same single-pass shape that won on the in-place combine below).
     // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_{or,and,andnot}
-#if FRSR_ROARING_X86_V4_DISPATCH
+#if FRSR_ROARING_X86_V4
     if ( have_x86_v4() ) [[likely]] {
         auto const v4_cardinality{ combine_words_into_popcount_v4( out.data(), a.data(), b.data(), n, op ) };
         if ( v4_cardinality == 0 ) {
@@ -556,10 +578,18 @@ void combine_bitset_bitset_inplace(
     auto       & a{ lhs.words.as_array() };
     auto const & b{ rhs.words.as_array() };
     auto const n{ a.size() };
-    // NO v4 dispatch here (unlike the materializing combine below/above): this
-    // in-place combine inlines into the merge-walk spine, and outlining it into
-    // a dispatched call measurably regressed the bitset-heavy workload (~+4%)
-    // while the microbench showed a win — in-context loss, bisected 2026-07-19.
+#if FRSR_ROARING_X86_V4
+    // Dispatched like the materializing combine. An earlier attempt (2026-07-19)
+    // measured a ~4% in-context loss on the bitset-heavy workload from outlining
+    // this spine-inlined step; re-measured now that the workload runs on AVX-512
+    // silicon, where the baseline tile loop is the 2x-slower half of every
+    // in-place bitset union.
+    if ( have_x86_v4() ) [[likely]] {
+        lhs.cardinality = static_cast<std::uint32_t>( combine_words_inplace_popcount_v4( a.data(), b.data(), n, op ) );
+        lhs.mark_endpoints_stale();
+        return;
+    }
+#endif
     std::size_t cardinality{ 0 };
     switch ( op ) {
         case set_operation::bit_or:
@@ -671,7 +701,7 @@ void or_bitset_bitset_inplace_lazy(
     constexpr std::size_t n{ Layout::word_count };
     constexpr std::size_t lanes{ hw_info::bitset_tile_words };
     constexpr std::size_t tiles{ n / lanes };
-#if FRSR_ROARING_X86_V4_DISPATCH
+#if FRSR_ROARING_X86_V4
     if ( have_x86_v4() ) [[likely]] {
         or_words_inplace_v4( a.data(), b.data(), n );
         lhs.mark_cardinality_stale();
@@ -702,6 +732,21 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     bitset_ref<Layout, CowPolicy> lhs,
     bitset_cref<Layout, CowPolicy> const rhs
 ) noexcept {
+#if FRSR_ROARING_X86_V4
+    // Already out of line, so — unlike the spine-inlined in-place combine — the
+    // dispatched kernel costs no extra call here. Same saturated-LHS shortcut as
+    // combine_bitset_bitset_inplace.
+    if ( have_x86_v4() ) [[likely]] {
+        if ( lhs.cardinality == Layout::word_count * 64U ) {
+            return;
+        }
+        auto       * const a{ lhs.words.as_array().data() };
+        auto const * const b{ rhs.words.as_array().data() };
+        lhs.cardinality = static_cast<std::uint32_t>( combine_words_inplace_popcount_v4( a, b, Layout::word_count, set_operation::bit_or ) );
+        lhs.mark_endpoints_stale();
+        return;
+    }
+#endif
     combine_bitset_bitset_inplace<Layout, CowPolicy>( lhs, rhs, set_operation::bit_or );
 }
 
