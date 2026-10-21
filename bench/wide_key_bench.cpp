@@ -3,7 +3,7 @@
 // inserting a chunk. Each band is timed as a tight loop in one process (no
 // per-op harness), best of several repeats, ns per operation.
 //
-// usage: frsr_roaring_wide_key_bench [--count N]... [--pattern dense|sparse|random]...
+// usage: frsr_roaring_wide_key_bench [--count N]... [--pattern dense|sparse|random|clustered]...
 //                                    [--band substring] [--reps R] [--arm frsr|r64]
 //                                    [--scatter-cap N] [--lookups-only|--mutations-only]
 //                                    [--narrow]   (32-bit lookup bands only: bitmap<uint32_t> vs roaring_bitmap_t)
@@ -49,9 +49,30 @@ double best_ns_per_op( int const reps, std::size_t const ops, F && f ) {
     return best;
 }
 
-enum class pattern { dense, sparse, random };
+// Times only `destroy( make() )`'s second half: the object is built outside the clock.
+template <class Make, class Destroy>
+double best_destroy_ns_per_op( int const reps, std::size_t const ops, Make && make, Destroy && destroy ) {
+    double best{ 1e30 };
+    for ( int r{ 0 }; r < reps; ++r ) {
+        auto * const object{ make() };
+        auto const t0{ Clock::now() };
+        destroy( object );
+        auto const t1{ Clock::now() };
+        best = std::min( best, std::chrono::duration<double, std::nano>( t1 - t0 ).count() / static_cast<double>( ops ) );
+    }
+    return best;
+}
 
-char const * name( pattern const p ) { return p == pattern::dense ? "dense" : p == pattern::sparse ? "sparse" : "random"; }
+enum class pattern { dense, sparse, random, clustered };
+
+char const * name( pattern const p ) { switch ( p ) {
+        case pattern::dense: return "dense";
+        case pattern::sparse: return "sparse";
+        case pattern::random: return "random";
+        case pattern::clustered: return "cluster";
+    }
+    return "?";
+}
 
 // Sorted, distinct, EVEN chunk keys; the value stored in a chunk is chunk<<16 | 7.
 std::vector<u64> make_chunks( pattern const p, std::size_t const n ) {
@@ -61,6 +82,10 @@ std::vector<u64> make_chunks( pattern const p, std::size_t const n ) {
     switch ( p ) {
         case pattern::dense : for ( std::size_t i{ 0 }; i < n; ++i ) { chunks.push_back( 2 * i ); } break;
         case pattern::sparse: for ( std::size_t i{ 0 }; i < n; ++i ) { chunks.push_back( ( 2 * i ) << 16 ); } break;
+        case pattern::clustered:   // eight dense runs, far apart: not one spread a flat directory could cover
+            for ( std::size_t i{ 0 }; i < n; ++i ) { chunks.push_back( ( ( i % 8 ) << 38 ) + 2 * ( i / 8 ) ); }
+            std::sort( chunks.begin(), chunks.end() );
+            break;
         case pattern::random: {
             for ( std::size_t i{ 0 }; i < n; ++i ) { chunks.push_back( ( rng() >> 17 ) << 1 ); }
             std::sort( chunks.begin(), chunks.end() );
@@ -203,6 +228,17 @@ void run_mutation_bands( config const & cfg, pattern const p, std::size_t const 
         frsr_bitmap base; base.add_many( values );
         report( "copy", "frsr", p, n, best_ns_per_op( cfg.reps, n, [&] { frsr_bitmap c{ base }; return c.size(); } ) );
     }
+    if ( selected( cfg, "destroy", "frsr" ) ) {
+        frsr_bitmap base; base.add_many( values );
+        report( "destroy", "frsr", p, n, best_destroy_ns_per_op( cfg.reps, n, [&] { return new frsr_bitmap{ base }; }, []( frsr_bitmap * b ) { delete b; } ) );
+    }
+#if FRSR_ROARING_HAS_CROARING
+    if ( selected( cfg, "destroy", "r64" ) ) {
+        auto * base{ roaring64_bitmap_create() }; roaring64_bitmap_add_many( base, values.size(), values.data() );
+        report( "destroy", "r64", p, n, best_destroy_ns_per_op( cfg.reps, n, [&] { return roaring64_bitmap_copy( base ); }, []( roaring64_bitmap_t * b ) { roaring64_bitmap_free( b ); } ) );
+        roaring64_bitmap_free( base );
+    }
+#endif
     {
         // two interleaved halves: union / intersection / difference walk the chunk tables together
         std::vector<u64> a, b;
@@ -212,12 +248,14 @@ void run_mutation_bands( config const & cfg, pattern const p, std::size_t const 
         frsr_bitmap fa, fb; fa.add_many( a ); fb.add_many( b );
         if ( selected( cfg, "or", "frsr" ) ) { report( "or", "frsr", p, n, best_ns_per_op( cfg.reps, n, [&] { return ( fa | fb ).size(); } ) ); }
         if ( selected( cfg, "and", "frsr" ) ) { report( "and", "frsr", p, n, best_ns_per_op( cfg.reps, n, [&] { return ( fa & fb ).size(); } ) ); }
+        if ( selected( cfg, "andnot", "frsr" ) ) { report( "andnot", "frsr", p, n, best_ns_per_op( cfg.reps, n, [&] { return ( fa - fb ).size(); } ) ); }
         if ( selected( cfg, "orInplace", "frsr" ) ) { report( "orInplace", "frsr", p, n, best_ns_per_op( cfg.reps, n, [&] { auto c{ fa }; c |= fb; return c.size(); } ) ); }
 #if FRSR_ROARING_HAS_CROARING
         auto * ra{ roaring64_bitmap_create() }; auto * rb{ roaring64_bitmap_create() };
         roaring64_bitmap_add_many( ra, a.size(), a.data() ); roaring64_bitmap_add_many( rb, b.size(), b.data() );
         if ( selected( cfg, "or", "r64" ) ) { report( "or", "r64", p, n, best_ns_per_op( cfg.reps, n, [&] { auto * r{ roaring64_bitmap_or( ra, rb ) }; auto c{ roaring64_bitmap_get_cardinality( r ) }; roaring64_bitmap_free( r ); return c; } ) ); }
         if ( selected( cfg, "and", "r64" ) ) { report( "and", "r64", p, n, best_ns_per_op( cfg.reps, n, [&] { auto * r{ roaring64_bitmap_and( ra, rb ) }; auto c{ roaring64_bitmap_get_cardinality( r ) }; roaring64_bitmap_free( r ); return c; } ) ); }
+        if ( selected( cfg, "andnot", "r64" ) ) { report( "andnot", "r64", p, n, best_ns_per_op( cfg.reps, n, [&] { auto * r{ roaring64_bitmap_andnot( ra, rb ) }; auto c{ roaring64_bitmap_get_cardinality( r ) }; roaring64_bitmap_free( r ); return c; } ) ); }
         if ( selected( cfg, "orInplace", "r64" ) ) { report( "orInplace", "r64", p, n, best_ns_per_op( cfg.reps, n, [&] { auto * c{ roaring64_bitmap_copy( ra ) }; roaring64_bitmap_or_inplace( c, rb ); auto k{ roaring64_bitmap_get_cardinality( c ) }; roaring64_bitmap_free( c ); return k; } ) ); }
         roaring64_bitmap_free( ra ); roaring64_bitmap_free( rb );
 #endif
@@ -303,7 +341,7 @@ int main( int argc, char ** argv ) {
         std::string const a{ argv[ i ] };
         auto const next{ [&] { return i + 1 < argc ? std::string{ argv[ ++i ] } : std::string{}; } };
         if      ( a == "--count"   ) { counts.push_back( std::strtoull( next().c_str(), nullptr, 10 ) ); }
-        else if ( a == "--pattern" ) { auto const s{ next() }; patterns.push_back( s == "dense" ? pattern::dense : s == "sparse" ? pattern::sparse : pattern::random ); }
+        else if ( a == "--pattern" ) { auto const s{ next() }; patterns.push_back( s == "dense" ? pattern::dense : s == "sparse" ? pattern::sparse : s == "clustered" ? pattern::clustered : pattern::random ); }
         else if ( a == "--band"    ) { cfg.band_filter = next(); }
         else if ( a == "--arm"     ) { cfg.arm_filter = next(); }
         else if ( a == "--scatter-cap" ) { cfg.scatter_cap = std::strtoull( next().c_str(), nullptr, 10 ); }
@@ -313,7 +351,7 @@ int main( int argc, char ** argv ) {
         else if ( a == "--mutations-only" ) { lookups = false; }
     }
     if ( counts.empty() ) { counts = { 1000, 100000, 1000000 }; }
-    if ( patterns.empty() ) { patterns = { pattern::dense, pattern::sparse, pattern::random }; }
+    if ( patterns.empty() ) { patterns = { pattern::dense, pattern::sparse, pattern::random, pattern::clustered }; }
     if ( narrow ) { for ( auto const n : counts ) { run_narrow_lookup_bands( cfg, n ); } return 0; }
     for ( auto const p : patterns ) {
         for ( auto const n : counts ) {
