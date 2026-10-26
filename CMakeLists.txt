@@ -294,6 +294,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/upstream_parity_queries.cpp
         tests/symmetric_difference.cpp
         tests/noexcept_policy.cpp
+        tests/ranked_view.cpp
     )
     target_link_libraries(frsr_roaring_tests
         PRIVATE
@@ -348,6 +349,7 @@ if(FRSR_ROARING_BUILD_TESTS)
             tests/kernel_crosscheck.cpp
             tests/interop_crosscheck.cpp
             tests/symmetric_difference_crosscheck.cpp
+            tests/ranked_view_crosscheck.cpp
         )
         target_link_libraries(frsr_roaring_croaring_crosscheck
             PRIVATE
@@ -422,6 +424,21 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_view_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_view_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
+    endif()
+
+    add_executable(frsr_roaring_rank_bench
+        bench/rank_bench.cpp
+    )
+    target_link_libraries(frsr_roaring_rank_bench PRIVATE frsr_roaring)
+    frsr_roaring_see_definitions(frsr_roaring_rank_bench)
+    set_target_properties(frsr_roaring_rank_bench PROPERTIES
+        CXX_STANDARD 26
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
+    if(TARGET roaring)
+        target_link_libraries(frsr_roaring_rank_bench PRIVATE roaring)
+        target_compile_definitions(frsr_roaring_rank_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
     endif()
 
     add_executable(frsr_roaring_view_contention_bench
