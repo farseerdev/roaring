@@ -954,6 +954,59 @@ template <typename Layout, typename CowPolicy>
     return result;
 }
 
+// The smallest form of a non-empty set held as `run_count` runs: the runs as they are, an array of the values, or
+// a bitset. Sizes are the serialized ones: a run container is its two-byte run count plus four bytes per run, an
+// array two bytes per value, a bitset its words (as in CRoaring's convert_run_to_efficient_container, runs keep
+// a tie). The bitset is a candidate only from the threshold on. Every run result, flips and removals included,
+// settles through this one rule.
+template <typename Layout>
+[[nodiscard]] constexpr container_kind choose_run_container_kind(
+    std::size_t const cardinality,
+    std::size_t const run_count,
+    std::size_t const bitset_threshold
+) noexcept {
+    constexpr auto bitset_bytes{ Layout::word_count * sizeof( std::uint64_t ) };
+    auto const array_bytes{ cardinality * sizeof( typename Layout::low_type ) };
+    auto const run_bytes  { run_count * sizeof( ::frsr::roaring::run<typename Layout::low_type> ) + sizeof( typename Layout::low_type ) };
+    auto const bitset_wins{ is_bitset_cardinality<Layout>( cardinality, bitset_threshold ) };
+    if ( run_bytes <= array_bytes && !( bitset_wins && bitset_bytes < run_bytes ) ) {
+        return container_kind::run;
+    }
+    return bitset_wins ? container_kind::bitset : container_kind::array;
+}
+
+// A standalone run container in the smallest of its three forms.
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> make_container_from_runs(
+    run_container<Layout> run,
+    std::size_t const bitset_threshold
+) {
+    if ( run.size() == 0 ) {
+        return container_handle<Layout, CowPolicy>{};
+    }
+
+    switch ( choose_run_container_kind<Layout>( run.size(), run.runs.size(), bitset_threshold ) ) {
+        case container_kind::bitset: {
+            word_array<Layout> words{};
+            for ( auto const & current : run.runs ) {
+                apply_range_to_words<Layout>( words, current.begin, current.end, range_operation::add );
+            }
+            return make_container_from_words<Layout, CowPolicy>( words, bitset_threshold );
+        }
+        case container_kind::run: return handle_from_run_container<Layout, CowPolicy>( run );
+        case container_kind::array: break;
+    }
+
+    // Expand the runs into a sorted array handle.
+    container_handle<Layout, CowPolicy> result;
+    auto array{ result.as_array() };
+    resize_uninitialized( array.values, run.size() );
+    auto * out{ array.values.data() };
+    run.for_each( [&]( typename Layout::low_type const value ) { *out++ = value; } );
+    array.sync_header();
+    return result;
+}
+
 // A freshly built run container (at least one run, header synced) in the smallest of its three forms: the
 // runs as they are, an array of the values, or a bitset.
 template <typename Layout, typename CowPolicy>
@@ -961,16 +1014,11 @@ template <typename Layout, typename CowPolicy>
     container_handle<Layout, CowPolicy> result,
     std::size_t const bitset_threshold
 ) {
-    using low_type = typename Layout::low_type;
-    using run_type = ::frsr::roaring::run<low_type>;
-    constexpr auto bitset_bytes{ Layout::word_count * sizeof( std::uint64_t ) };
-    auto const runs       { std::as_const( result ).as_run().runs };
-    auto const cardinality{ static_cast<std::size_t>( result.cardinality() ) };
-    auto const run_bytes  { runs.size() * sizeof( run_type ) + sizeof( low_type ) };
-    auto const array_bytes{ cardinality * sizeof( low_type ) };
-    if ( run_bytes <= std::min( bitset_bytes, array_bytes ) ) { return result; }
-    if ( !is_bitset_cardinality<Layout>( cardinality, bitset_threshold ) ) {
-        return array_handle_from_container<Layout, CowPolicy>( result );
+    auto const runs{ std::as_const( result ).as_run().runs };
+    switch ( choose_run_container_kind<Layout>( static_cast<std::size_t>( result.cardinality() ), runs.size(), bitset_threshold ) ) {
+        case container_kind::run  : return result;
+        case container_kind::array: return array_handle_from_container<Layout, CowPolicy>( result );
+        case container_kind::bitset: break;
     }
     word_array<Layout> words{};
     for ( auto const & current : runs ) {
@@ -1047,6 +1095,22 @@ template <typename Layout, typename CowPolicy, typename RunSelectionPolicy = run
 ) {
     using handle_type = container_handle<Layout, CowPolicy>;
     using low_type    = typename Layout::low_type;
+    if ( op == range_operation::remove && container.cardinality() != 0 && container.kind() == container_kind::run ) {
+        // The runs are clipped on the range's two sides, in place by the sole holder and on a copy for a shared
+        // one; a range that touches no run leaves the container (shared or not) as it is.
+        using run_type = ::frsr::roaring::run<low_type>;
+        auto const view{ std::as_const( container ).as_run().runs };
+        std::span<run_type const> const runs{ view.data(), view.size() };
+        auto const first{ std::ranges::lower_bound( runs, begin, {}, &run_type::end ) };
+        if ( first == runs.end() || first->begin > end ) {
+            return container;
+        }
+        container.as_run().remove_closed_range( begin, end );
+        if ( container.cardinality() == 0 ) {
+            return handle_type{};
+        }
+        return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
+    }
     if ( op != range_operation::flip ) {
         auto words{ words_from_container<Layout>( container ) };
         apply_range_to_words<Layout>( words, begin, end, op );

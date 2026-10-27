@@ -223,6 +223,13 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::remove_many_sorted( std
             }
             if ( detail::container_size( chunks_.slot( at ) ) == 0 ) {
                 chunks_.erase( at );
+            } else if ( chunks_.slot( at ).holds_run() ) {
+                // A run slot that only lost values keeps or gives up its runs by size alone, whichever the policy.
+                auto & slot{ chunks_.slot( at ) };
+                slot = detail::settle_run_result<layout_type, CowPolicy>( std::move( slot ), array_to_bitset_threshold );
+                if constexpr ( !uses_default_container_set ) {
+                    slot = optimize_container_for_policy( std::move( slot ) );
+                }
             } else {
                 chunks_.slot( at ) = optimize_container_for_policy( std::move( chunks_.slot( at ) ) );
             }
