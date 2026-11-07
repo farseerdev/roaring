@@ -254,12 +254,10 @@ struct interop_engine {
 
     [[nodiscard]] static bool is_full( handle_type const & piece ) noexcept { return piece.cardinality() == chunk_capacity; }
 
-    // Whether a bitset that an operation leaves below the array limit becomes an array: a difference does; an
-    // intersection does against every operand but a bitmap's chunks, where it does not unless tuning.hpp says so (the rule
-    // of the walk of bitmap against bitmap: an intersection is the accumulator of a fold, and an array accumulator loses
-    // the dense kernels of every later pair).
-    // against the chunks of a bitmap, as the walk of bitmap against bitmap leaves them; the other operands (bit words, keys,
-    // a key range) leave an array, as the reference does.
+    // Whether a bitset that an operation leaves below the array limit becomes an array. A difference's always does. An
+    // intersection's does against bit words, keys or a key range, as the reference leaves it; against the chunks of a
+    // bitmap it does not unless tuning.hpp says so (the rule of the walk of bitmap against bitmap: an intersection is the
+    // accumulator of a fold, and an array accumulator loses the dense kernels of every later pair).
     template <typename Source>
     static constexpr bool and_demotes_sparse_bitsets{ kAndDemotesSparseBitsets || !is_store_source_v<Source> };
 
@@ -341,19 +339,20 @@ struct interop_engine {
         if constexpr ( Bitmap::uses_default_container_set ) {
             if ( slot.payload_is_unshared() ) {
                 if ( slot.holds_bitset() ) {
+                    // the bitset lessened where it lies (by a bitset, or for a difference by an array or runs), then the
+                    // demotion the operation's rule asks for
+                    bool lessened{ true };
                     if ( piece.holds_bitset() ) {
                         combine_bitset_bitset_inplace<layout_type, cow_policy>( slot.as_bitset(), piece.as_bitset(), op );
-                        if ( demotes_sparse_result( op, and_demotes ) ) { Bitmap::demote_sparse_bitset( slot, self.chunks_ ); }
-                        return;
-                    }
-                    if ( op == set_operation::bit_andnot && piece.holds_array() ) {
+                    } else if ( op == set_operation::bit_andnot && piece.holds_array() ) {
                         difference_bitset_array_inplace<layout_type, cow_policy>( slot.as_bitset(), piece.as_array() );
-                        Bitmap::demote_sparse_bitset( slot, self.chunks_ );
-                        return;
-                    }
-                    if ( op == set_operation::bit_andnot && piece.holds_run() ) {
+                    } else if ( op == set_operation::bit_andnot && piece.holds_run() ) {
                         apply_runs_to_bitset_inplace<false, layout_type, cow_policy>( slot.as_bitset(), piece.as_run() );
-                        Bitmap::demote_sparse_bitset( slot, self.chunks_ );
+                    } else {
+                        lessened = false;
+                    }
+                    if ( lessened ) {
+                        if ( demotes_sparse_result( op, and_demotes ) ) { Bitmap::demote_sparse_bitset( slot, self.chunks_ ); }
                         return;
                     }
                 } else if ( slot.holds_array() ) {
@@ -771,10 +770,8 @@ struct interop_engine {
     // is flipped in one pass over the chunks it covers, whatever the chunks hold.
     [[nodiscard]] static handle_type flip_piece( handle_type && container, handle_type const & piece ) {
         auto const run{ piece.as_run().runs.front() };
-        // an array may hold as many values as the bitmap's own limit: the flip kernels take the first cardinality
-        // that is a bitset
         auto result{ apply_range_to_container<layout_type, cow_policy, typename Bitmap::run_selection_policy>(
-            std::move( container ), run.begin, run.end, range_operation::flip, Bitmap::array_to_bitset_threshold + 1U ) };
+            std::move( container ), run.begin, run.end, range_operation::flip, Bitmap::array_to_bitset_threshold ) };
         if constexpr ( !Bitmap::uses_default_container_set ) { result = Bitmap::optimize_container_for_policy( std::move( result ) ); }
         return result;
     }
