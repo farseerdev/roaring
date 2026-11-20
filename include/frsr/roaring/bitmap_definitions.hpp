@@ -1259,6 +1259,25 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
                 ++left;
                 continue;
             }
+            if ( mutate_left && op == detail::set_operation::bit_andnot &&
+                 left_container.holds_bitset() && right_container.holds_run() ) {
+                // In-place bitset\run: clear the runs' ranges in our own 8 KB block with
+                // an exact cardinality update, instead of copying the block, clearing the
+                // ranges in the copy and building a fresh container. The result is settled
+                // like the bitset\array arm's.
+                // [croaring-ref] deps/croaring/src/containers/mixed_andnot.c:bitset_run_container_iandnot
+                [ & ] [[ gnu::noinline ]] () {   // outlined: see the array∩run arm above
+                    auto left_bitset{ left_container.as_bitset() };
+                    detail::apply_runs_to_bitset_inplace<false, layout_type>( left_bitset, right_container.as_run() );
+                    if ( auto const count{ left_bitset.size() }; count != 0 ) {
+                        settle( left_container );
+                        size_ += count;
+                        rewrite.keep( left );
+                    }
+                }();
+                ++left;
+                continue;
+            }
             auto container{ combine_containers_for_policy(
                 left_container,
                 right_container,
