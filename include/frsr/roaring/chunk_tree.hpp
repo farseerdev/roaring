@@ -568,6 +568,13 @@ public:
             advance();
         }
 
+        // The entries from `from` on, which the walk has not looked at, are kept.
+        void keep_rest( cursor const from ) {
+            for ( auto at{ from }; !( at == tree_->end() ); ++at ) {
+                keep( at );
+            }
+        }
+
         // The walk's current entry is replaced by (key, container).
         void put( key_type const key, Handle && container ) {
             assert( leaf_ != nullptr );

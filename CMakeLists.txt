@@ -311,6 +311,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/run_add_sorted.cpp
         tests/andnot_keeps_runs.cpp
         tests/bitset_minus_run_inplace.cpp
+        tests/difference_walk.cpp
         tests/optimize_storage.cpp
         tests/remove_many_chunks.cpp
         tests/contains_states.cpp

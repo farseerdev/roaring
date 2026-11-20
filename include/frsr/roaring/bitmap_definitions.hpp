@@ -792,7 +792,9 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
     if constexpr ( table_sharing && InPlace ) {
         unshare();
     }
-    auto const keep_unmatched_left{ op == detail::set_operation::bit_andnot };
+    constexpr auto keep_unmatched_left{ op == detail::set_operation::bit_andnot };
+    // The count of a subtracting walk is kept, not recounted: it starts exact.
+    assert( !( in_place && keep_unmatched_left ) || !counts_deferred() );
 #if FRSR_ROARING_COMBINE_STATS
     detail::combine_stats().record_call( chunks_.size(), other.chunks_.size() );
 #endif
@@ -801,7 +803,10 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
     typename chunk_store_type::rewriter rewrite{ chunks_ };
     auto left{ chunks_.begin() };
     auto right{ other.chunks_.begin() };
-    if ( in_place ) { size_ = 0; }
+    // A walk that keeps the chunks the other side does not hold keeps their count too: it takes each chunk it
+    // meets out of the count and puts back what remains, and reads nothing of the others. A walk that drops them
+    // counts what it keeps.
+    if ( in_place && !keep_unmatched_left ) { size_ = 0; }
     auto & result_size { in_place ? size_    : out->size_    };
     auto & result_chunks{ in_place ? chunks_ : out->chunks_ };
     if ( !in_place ) {
@@ -905,7 +910,11 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
                     ++left;
                     continue;
                 }
-                size_ += detail::container_size( chunks_.slot( left ) );
+                if ( right == other.chunks_.end() ) {
+                    // bit_andnot: nothing to the right can match — the remainder stays as it is.
+                    rewrite.keep_rest( left );
+                    break;
+                }
                 rewrite.keep( left );
                 ++left;
                 continue;
@@ -915,6 +924,9 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
             // be shared: it is read through the const table, and none of the arms that write it runs.
             auto       & left_container { InPlace || !table_sharing ? chunks_.slot( left ) : const_cast<handle_type &>( std::as_const( chunks_ ).slot( left ) ) };
             auto const & right_container{ other.chunks_.slot( right ) };
+            if constexpr ( in_place && keep_unmatched_left ) {
+                size_ -= detail::container_size( left_container );
+            }
     #if FRSR_ROARING_COMBINE_STATS
             detail::combine_stats().record_pair( left_container, right_container, op );
     #endif
@@ -1305,11 +1317,16 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
         // handler rather than a guard, so that nothing outside the walk refers to its cursor.
         if constexpr ( !detail::allocation_failure_terminates ) {
             if ( in_place ) {
+                // A subtracting walk has taken the chunk it stopped at out of the count, and no other.
+                auto uncounted{ keep_unmatched_left };
                 for ( ; left != chunks_.end(); ++left ) {
                     if ( auto const kept{ detail::container_size( chunks_.slot( left ) ) }; kept != 0 ) {
-                        size_ += kept;
+                        if ( !keep_unmatched_left || uncounted ) {
+                            size_ += kept;
+                        }
                         rewrite.keep( left );
                     }
+                    uncounted = false;
                 }
                 rewrite.finish();
             }
