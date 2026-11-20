@@ -53,7 +53,8 @@ template <typename Bitmap>
     for ( std::uint32_t i{ 0 }; i < 5'000; ++i ) {
         std::ignore = bitmap.add( 65'536 + i * 3 );
     }
-    bitmap.add_closed_range( 2 * 65'536 + 100, 2 * 65'536 + 5'000 );
+    // below the array limit: what an array takes out of it is an array again, whose allocation can fail
+    bitmap.add_closed_range( 2 * 65'536 + 100, 2 * 65'536 + 3'000 );
     bitmap.optimize();
     for ( std::uint32_t i{ 0 }; i < 20; ++i ) {
         std::ignore = bitmap.add( 5 * 65'536 + i * 11 );

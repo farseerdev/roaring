@@ -389,7 +389,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::union_into( bitmap cons
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
+FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into( bitmap const & other, bitmap & scratch, detail::difference_form const form ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     assert( &scratch != this && &scratch != &other );
     if ( this == &other ) {
@@ -481,7 +481,8 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into( bitmap
             push_result( left_key, combine_containers_for_policy(
                 left_container,
                 right_container,
-                detail::set_operation::bit_andnot
+                detail::set_operation::bit_andnot,
+                form
             ) );
         }
         ++left;
@@ -774,7 +775,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::repair_cardinality() no
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <detail::set_operation Op, bool InPlace>
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) -> bitmap & {
+FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out, detail::difference_form const form ) -> bitmap & {
     constexpr auto op      { Op };
     constexpr auto in_place{ InPlace };
     assert( in_place == ( out == nullptr ) );
@@ -1261,7 +1262,8 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
             auto container{ combine_containers_for_policy(
                 left_container,
                 right_container,
-                op
+                op,
+                form
             ) };
             auto const container_size{ detail::container_size( container ) };
             if ( container_size != 0 ) {
@@ -2453,12 +2455,13 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_container_from_wor
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine_containers_for_policy( handle_type const & lhs, handle_type const & rhs, detail::set_operation const op ) -> handle_type {
+FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine_containers_for_policy( handle_type const & lhs, handle_type const & rhs, detail::set_operation const op, detail::difference_form const form ) -> handle_type {
     auto container{ detail::combine_containers<layout_type, CowPolicy, RunSelectionPolicy>(
         lhs,
         rhs,
         array_to_bitset_threshold,
-        op
+        op,
+        form
     ) };
     if constexpr ( uses_default_container_set ) {
         return container;
@@ -2628,6 +2631,17 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator&=( bitmap cons
 
 FRSR_ROARING_BITMAP_TEMPLATE
 FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator-=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+    return subtract_as<detail::difference_form::reference>( other );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::subtract_keeping_runs( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+    return subtract_as<detail::difference_form::keep_runs>( other );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+template <detail::difference_form Form>
+FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::subtract_as( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2643,11 +2657,11 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator-=( bitmap cons
             }
         } else {
             if ( chunks_.shared() ) [[unlikely]] {
-                return combine_while_shared<detail::set_operation::bit_andnot>( other );
+                return combine_while_shared<detail::set_operation::bit_andnot>( other, Form );
             }
         }
     }
-    return combine<detail::set_operation::bit_andnot, true>( other, nullptr );
+    return combine<detail::set_operation::bit_andnot, true>( other, nullptr, Form );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE

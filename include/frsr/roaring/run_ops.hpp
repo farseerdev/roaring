@@ -473,6 +473,70 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return difference_run_values<Layout, CowPolicy>( lhs, { rhs.values.data(), rhs.values.size() }, bitset_threshold );
 }
 
+// How many values a run container may hold for its difference with an array to be walked run by run and settled to
+// its smallest form; above it the result is an array or a bitset.
+// [croaring-ref] deps/croaring/src/containers/mixed_andnot.c:run_array_container_andnot
+inline constexpr std::size_t run_difference_walk_cardinality{ 32 };
+
+// The runs minus an array in the form the reference gives. A run container of at most 32 values is walked and
+// settled to its smallest form. One that holds fewer values than the bitset threshold gives an array of the
+// values that remain. A larger one is expanded into a bitset, the array's bits are cleared, and the bitset becomes
+// an array if that left it below the threshold.
+// [croaring-ref] deps/croaring/src/containers/mixed_andnot.c:run_array_container_andnot
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> difference_run_array_reference(
+    run_cref<Layout, CowPolicy> const lhs,
+    array_cref<Layout, CowPolicy> const rhs,
+    std::size_t const bitset_threshold
+) {
+    using low_type = typename Layout::low_type;
+    auto const cardinality{ lhs.size() };
+    if ( cardinality <= run_difference_walk_cardinality ) {
+        return difference_run_array<Layout, CowPolicy>( lhs, rhs, bitset_threshold );
+    }
+
+    if ( cardinality < bitset_threshold ) {
+        auto result{ container_handle<Layout, CowPolicy>::make_array() };
+        auto ref{ result.as_array() };
+        ref.values.resize_uninitialized( static_cast<std::uint32_t>( cardinality ) );
+        auto * out{ ref.values.data() };
+        auto value_it{ rhs.values.begin() };
+        for ( auto const & run : lhs.runs ) {
+            while ( value_it != rhs.values.end() && *value_it < run.begin ) {
+                ++value_it;
+            }
+            auto next{ static_cast<std::size_t>( run.begin ) };
+            for ( ; value_it != rhs.values.end() && *value_it <= run.end; ++value_it ) {
+                for ( auto value{ next }; value < *value_it; ++value ) {
+                    *out++ = static_cast<low_type>( value );
+                }
+                next = static_cast<std::size_t>( *value_it ) + 1U;
+            }
+            for ( auto value{ next }; value <= run.end; ++value ) {
+                *out++ = static_cast<low_type>( value );
+            }
+        }
+        auto const remaining{ static_cast<std::size_t>( out - ref.values.data() ) };
+        if ( remaining == 0 ) {
+            return container_handle<Layout, CowPolicy>{};
+        }
+        ref.values.resize_uninitialized( static_cast<std::uint32_t>( remaining ) );
+        ref.sync_header();
+        return result;
+    }
+
+    auto result{ bitset_handle_from_runs<Layout, CowPolicy>( { lhs.runs.data(), lhs.runs.size() } ) };
+    difference_bitset_array_inplace<Layout, CowPolicy>( result.as_bitset(), rhs );
+    auto const remaining{ result.cardinality() };
+    if ( remaining == 0 ) {
+        return container_handle<Layout, CowPolicy>{};
+    }
+    if ( remaining < bitset_threshold ) {
+        return array_from_bitset<Layout, CowPolicy>( std::as_const( result ).as_bitset(), static_cast<std::uint32_t>( remaining ) );
+    }
+    return result;
+}
+
 // The symmetric difference of two run lists, merged by begin with every run exclusive-or-appended to what is
 // built so far. `out` must hold lhs_size + rhs_size runs (the most it can come to). Returns the run count.
 // [croaring-ref] deps/croaring/src/containers/run.c:run_container_xor
