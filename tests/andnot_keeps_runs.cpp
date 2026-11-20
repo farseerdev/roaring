@@ -521,6 +521,7 @@ TEST( RunMinusArrayForm, the_plain_form_is_the_reference_form_and_the_explicit_e
         { "60000 values, a few taken",               59999,     100,   299, shape::bitset, shape::run  },
         { "5000 values, every fifth taken",           4999,       5,  4999, shape::array, shape::run   },
         { "60000 values, every second taken",        59999,       2,  5999, shape::bitset, shape::bitset },
+        { "32 values, all taken",                       31,       1,    31, shape::empty , shape::empty },
     };
     for ( auto const & test : cases ) {
         std::vector<std::uint32_t> taken;
@@ -567,6 +568,72 @@ TEST( RunMinusArrayForm, the_plain_form_is_the_reference_form_and_the_explicit_e
             check( shared, test.keeping, "subtract_keeping_runs" );
         }
         EXPECT_EQ( receiver.statistics().run_containers, 1U ) << test.what << ": the receiver is untouched";
+    }
+}
+
+// The small run containers of the reference's run_andnot_test and run_array_andnot_bug_test, through the bitmaps:
+// at most 32 values are walked and take the smallest form in both entries, more than that are an array in the
+// plain form and the smallest form in the keeping one.
+TEST( RunMinusArrayForm, the_reference_small_run_containers ) {
+    struct small_case {
+        char const *                    what;
+        std::vector<std::uint32_t>      run_values;
+        std::vector<std::uint32_t>      taken;
+        shape                           plain;
+        shape                           keeping;
+    };
+    std::vector<std::uint32_t> ten;
+    for ( std::uint32_t value{ 990 }; value < 1'000; ++value ) {
+        ten.push_back( value );
+    }
+    std::vector<std::uint32_t> ten_taken;
+    for ( std::uint32_t value{ 992 }; value < 1'000; ++value ) {
+        ten_taken.push_back( value );
+    }
+    std::vector<std::uint32_t> const five_runs{ 0, 1, 2, 10, 11, 990, 991, 992, 993, 994, 10'000, 10'001, 10'002, 20'000, 20'001 };
+    std::vector<std::uint32_t> many_runs;
+    for ( std::uint32_t value{ 0 }; value < 600; value += 6 ) {
+        many_runs.push_back( value );
+        many_runs.push_back( value + 1 );
+        many_runs.push_back( value + 2 );
+    }
+    // every value of the runs, and enough lone values past them that the operand is an array
+    std::vector<std::uint32_t> everything_and_more{ many_runs };
+    for ( std::uint32_t value{ 2'000 }; value < 4'000; value += 5 ) {
+        everything_and_more.push_back( value );
+    }
+    small_case const cases[]{
+        { "ten values, two left",                          ten,       ten_taken,          shape::array, shape::array },
+        { "five runs, two values taken",                   five_runs, { 993, 994, 2'000 }, shape::run  , shape::run   },
+        { "a hundred runs of three, one value taken",      many_runs, { 7 },               shape::array, shape::run   },
+        { "a hundred runs of three, all taken",            many_runs, everything_and_more, shape::empty, shape::empty },
+    };
+    for ( auto const & test : cases ) {
+        eager_bitmap receiver;
+        receiver.add_many_sorted( { test.run_values.data(), test.run_values.size() } );
+        receiver.optimize();
+        ASSERT_EQ( receiver.statistics().run_containers, 1U ) << test.what;
+        eager_bitmap operand;
+        operand.add_many_sorted( { test.taken.data(), test.taken.size() } );
+        ASSERT_EQ( operand.statistics().array_containers, 1U ) << test.what;
+
+        std::vector<std::uint32_t> expected;
+        std::ranges::set_difference( test.run_values, test.taken, std::back_inserter( expected ) );
+
+        auto const check{ [ & ]( eager_bitmap const & actual, shape const expected_shape, char const * const how ) {
+            auto const stats{ actual.statistics() };
+            auto const actual_shape{ stats.bitset_containers != 0 ? shape::bitset : stats.run_containers != 0 ? shape::run : stats.array_containers != 0 ? shape::array : shape::empty };
+            EXPECT_EQ( actual_shape, expected_shape ) << test.what << ": " << how;
+            EXPECT_EQ( actual.validate(), nullptr ) << test.what << ": " << how;
+            EXPECT_TRUE( std::ranges::equal( actual.to_vector(), expected ) ) << test.what << ": " << how;
+        } };
+        auto minus{ receiver };
+        minus -= operand;
+        check( minus, test.plain, "-=" );
+        check( receiver - operand, test.plain, "-" );
+        auto keeping{ receiver };
+        keeping.subtract_keeping_runs( operand );
+        check( keeping, test.keeping, "subtract_keeping_runs" );
     }
 }
 
@@ -714,6 +781,11 @@ template <typename Member>
     return detail::difference_run_array<container_layout_t, detail::cow_value_semantics>( runs.as_run(), array.as_array(), eager_bitmap::array_to_bitset_threshold );
 }
 
+[[nodiscard]] container_t runs_minus_array_as_reference( container_t const & runs, container_t const & array ) {
+    return detail::difference_run_array_reference<container_layout_t, detail::cow_value_semantics>( runs.as_run(), array.as_array(), eager_bitmap::array_to_bitset_threshold );
+}
+
+// Through the kernel that keeps the runs: the result is the smallest form the values take.
 TEST( AndnotKeepsRunsContainers, the_reference_array_cases ) {
     auto const r1_member{ []( std::uint32_t const x ) { return x % 5U < 3U; } };
     auto const m2_member{ []( std::uint32_t const x ) { return x % 62U < 37U; } };
@@ -780,6 +852,91 @@ TEST( AndnotKeepsRunsContainers, the_reference_array_cases ) {
     auto const complex_left{ runs_minus_array( run_container_of( complex_member ), three_values ) };
     EXPECT_EQ( complex_left.kind(), detail::container_kind::run );
     EXPECT_EQ( detail::container_size( complex_left ), 13U );
+}
+
+// The same operands through the reference's own entry: the form of each result is the one run_andnot_test,
+// run_iandnot_test and run_array_andnot_bug_test pin for a run container minus an array.
+// [croaring-ref] tests/mixed_container_unit.c:run_andnot_test
+// [croaring-ref] tests/mixed_container_unit.c:run_iandnot_test
+// [croaring-ref] tests/mixed_container_unit.c:run_array_andnot_bug_test
+TEST( AndnotKeepsRunsContainers, the_reference_forms_of_runs_minus_an_array ) {
+    auto const r1_member{ []( std::uint32_t const x ) { return x % 5U < 3U; } };
+    auto const m2_member{ []( std::uint32_t const x ) { return x % 62U < 37U; } };
+    auto const m3_member{ []( std::uint32_t const x ) { return x % 5U < 2U || ( x % 5U < 3U && x > 10'000U ); } };
+    auto const m4_member{ []( std::uint32_t const x ) {
+        static auto const table{ [] {
+            std::vector<bool> result( chunk_size );
+            int state{ 1 };
+            for ( std::uint32_t at{ 0 }; at < chunk_size; ++at ) {
+                result[ at ] = state % 4 != 0;
+                state = ( 3432 * state + 6789 ) % 9973;
+            }
+            return result;
+        }() };
+        return static_cast<bool>( table[ x ] );
+    } };
+    auto const small{ []( std::uint32_t const x ) { return x >= 990U && x < 1'000U; } };
+    auto const count_of{ []( auto const & keep ) {
+        std::size_t result{ 0 };
+        for ( std::uint32_t x{ 0 }; x < chunk_size; ++x ) {
+            result += keep( x ) ? 1U : 0U;
+        }
+        return result;
+    } };
+
+    auto const r1{ run_container_of( r1_member ) };
+    auto const r4{ run_container_of( m4_member ) };
+    auto const r_small{ run_container_of( small ) };
+    auto const a1{ array_container_of( r1_member ) };
+    auto const a2{ array_container_of( m2_member ) };
+    auto const a3{ array_container_of( m3_member ) };
+
+    // everything taken out leaves nothing
+    EXPECT_EQ( detail::container_size( runs_minus_array_as_reference( r1, a1 ) ), 0U );
+
+    // only the ends of the runs are left: an array
+    auto const against_a3{ runs_minus_array_as_reference( r1, a3 ) };
+    EXPECT_EQ( against_a3.kind(), detail::container_kind::array );
+    EXPECT_EQ( detail::container_size( against_a3 ), 2'000U );
+
+    // a result above the array limit is a bitset
+    auto const against_a2{ runs_minus_array_as_reference( r1, a2 ) };
+    EXPECT_EQ( against_a2.kind(), detail::container_kind::bitset );
+    EXPECT_EQ( detail::container_size( against_a2 ), count_of( [ & ]( std::uint32_t const x ) { return r1_member( x ) && !m2_member( x ); } ) );
+    auto const against_a3_from_r4{ runs_minus_array_as_reference( r4, a3 ) };
+    EXPECT_EQ( against_a3_from_r4.kind(), detail::container_kind::bitset );
+    EXPECT_EQ( detail::container_size( against_a3_from_r4 ), count_of( [ & ]( std::uint32_t const x ) { return m4_member( x ) && !m3_member( x ); } ) );
+
+    // ten values, two of them left: walked to the smallest form, which two values take as an array
+    auto const small_left{ runs_minus_array_as_reference( r_small, a2 ) };
+    EXPECT_EQ( small_left.kind(), detail::container_kind::array );
+    EXPECT_EQ( detail::container_size( small_left ), 2U );
+
+    // thirteen values in five runs take less as runs: the walk keeps them
+    auto const complex_member{ []( std::uint32_t const x ) {
+        return x < 3U || ( x >= 10U && x < 12U ) || ( x >= 990U && x < 995U ) || ( x >= 10'000U && x < 10'003U ) || ( x >= 20'000U && x < 20'002U );
+    } };
+    auto const three_values{ container_t::make_array_from_sorted( std::vector<std::uint16_t>{ 993, 994, 2'000 } ) };
+    auto const complex_left{ runs_minus_array_as_reference( run_container_of( complex_member ), three_values ) };
+    EXPECT_EQ( complex_left.kind(), detail::container_kind::run );
+    EXPECT_EQ( detail::container_size( complex_left ), 13U );
+
+    // ninety-four values in many short runs, one of the three values taken out among them: above the walk limit,
+    // so an array although the runs would be smaller
+    std::vector<std::uint16_t> const bug_values{
+        0, 3, 4, 5, 8, 11, 13, 15, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30,
+        31, 32, 33, 34, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 48, 50, 51, 52,
+        54, 55, 56, 57, 58, 59, 61, 62, 63, 64, 65, 66, 67, 69, 70, 71, 72, 74,
+        76, 77, 78, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 91, 92, 93, 94, 95,
+        96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 109, 111, 112, 114, 115, 117,
+        118, 119, 120, 121 };
+    auto const bug_runs{ run_container_of( [ & ]( std::uint32_t const x ) { return std::ranges::binary_search( bug_values, static_cast<std::uint16_t>( x ) ); } ) };
+    auto const bug_taken{ container_t::make_array_from_sorted( std::vector<std::uint16_t>{ 114, 216, 381 } ) };
+    ASSERT_GT( detail::container_size( bug_runs ), 32U );
+    auto const bug_left{ runs_minus_array_as_reference( bug_runs, bug_taken ) };
+    EXPECT_EQ( bug_left.kind(), detail::container_kind::array );
+    EXPECT_EQ( detail::container_size( bug_left ), bug_values.size() - 1U );
+    EXPECT_FALSE( std::ranges::binary_search( std::span<std::uint16_t const>{ bug_left.as_array().values.data(), bug_left.as_array().values.size() }, std::uint16_t{ 114 } ) );
 }
 
 // ---- an array minus runs, over every container set and layout --------------------------------------------------
