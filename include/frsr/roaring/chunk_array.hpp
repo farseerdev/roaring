@@ -470,14 +470,25 @@ public:
     public:
         rewriter( chunk_array & table, Retire retire ) noexcept : table_{ &table }, retire_{ std::move( retire ) } {}
 
-        // The entry at `from`, which the walk has finished with, is kept.
+        // The entry at `from`, which the walk has finished with, is kept. An entry that is already where it
+        // belongs (nothing before it was dropped) is only passed.
         void keep( cursor const from ) {
-            if ( write_ != from.index_ ) {
-                table_->keys_[ write_ ] = table_->keys_[ from.index_ ];
-                retire_( std::move( table_->slots_[ write_ ] ) );
-                table_->slots_[ write_ ] = std::move( table_->slots_[ from.index_ ] );
+            if ( write_ != from.index_ ) [[unlikely]] {
+                move_down( from );
             }
             ++write_;
+        }
+
+        // The entries from `from` on, which the walk has not looked at, are kept: when nothing before them was
+        // dropped they are already in place.
+        void keep_rest( cursor const from ) {
+            if ( write_ == from.index_ ) [[likely]] {
+                write_ = table_->size_;
+                return;
+            }
+            for ( auto at{ from }; at.index_ != table_->size_; ++at ) {
+                keep( at );
+            }
         }
 
         // The walk's current entry is replaced by (key, container).
@@ -498,6 +509,12 @@ public:
         }
 
     private:
+        [[gnu::noinline]] void move_down( cursor const from ) {
+            table_->keys_[ write_ ] = table_->keys_[ from.index_ ];
+            retire_( std::move( table_->slots_[ write_ ] ) );
+            table_->slots_[ write_ ] = std::move( table_->slots_[ from.index_ ] );
+        }
+
         chunk_array * table_;
         Retire        retire_;
         index_type    write_{ 0 };

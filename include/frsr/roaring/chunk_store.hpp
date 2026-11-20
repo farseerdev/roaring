@@ -433,6 +433,14 @@ public:
             inner_.keep( from );
         }
 
+        // The entries from `from` on, which the walk has not looked at, are kept.
+        void keep_rest( cursor const from ) {
+            if constexpr ( table_sharing ) {
+                store_->note_write();
+            }
+            inner_.keep_rest( from );
+        }
+
         // The walk's current entry is replaced by (key, container).
         void put( chunk_type const key, handle_type && container ) {
             if constexpr ( table_sharing ) {
