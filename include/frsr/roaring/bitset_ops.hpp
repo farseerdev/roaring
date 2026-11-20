@@ -85,6 +85,17 @@ FRSR_ROARING_X86_V4_KERNEL
 }
 
 FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t copy_popcount_words_v4( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
+    std::size_t cardinality{ 0 };
+    for ( std::size_t i{ 0 }; i < n; ++i ) {
+        auto const word{ words[ i ] };
+        out[ i ] = word;
+        cardinality += static_cast<std::size_t>( std::popcount( word ) );
+    }
+    return cardinality;
+}
+
+FRSR_ROARING_X86_V4_KERNEL
 [[nodiscard]] inline std::size_t and_popcount_words_v4( std::uint64_t const * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
     std::size_t cardinality{ 0 };
     for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( a[ i ] & b[ i ] ) ); }
@@ -103,6 +114,23 @@ FRSR_ROARING_X86_V4_KERNEL
 #endif
     std::size_t cardinality{ 0 };
     for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
+    return cardinality;
+}
+
+// Copies `n` words and returns their set-bit count, in one pass: the AVX-512 tier counts with VPOPCNTQ as it copies,
+// elsewhere the plain fused loop.
+[[nodiscard]] inline std::size_t copy_popcount_words( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
+#if FRSR_ROARING_X86_V4
+    if ( have_x86_v4() ) [[likely]] {
+        return copy_popcount_words_v4( out, words, n );
+    }
+#endif
+    std::size_t cardinality{ 0 };
+    for ( std::size_t i{ 0 }; i < n; ++i ) {
+        auto const word{ words[ i ] };
+        out[ i ] = word;
+        cardinality += static_cast<std::size_t>( std::popcount( word ) );
+    }
     return cardinality;
 }
 
@@ -796,12 +824,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
                 out[ first_word ] = first_masked;
             }
             cardinality += static_cast<std::size_t>( std::popcount( first_masked ) );
-            // Interior words are fully covered by the run — a straight copy with the
-            // popcount fused (branch- and mask-free, so the loop auto-vectorizes).
-            for ( auto word_index{ first_word + 1U }; word_index < last_word; ++word_index ) {
-                auto const word{ src[ word_index ] };
-                out[ word_index ] = word;
-                cardinality += static_cast<std::size_t>( std::popcount( word ) );
+            // Interior words are fully covered by the run: a straight copy with the popcount fused, which takes
+            // the vector tier where there is one (the plain loop stays scalar in some compilers).
+            if ( last_word > first_word + 1U ) {
+                cardinality += copy_popcount_words( &out[ first_word + 1U ], &src[ first_word + 1U ], last_word - first_word - 1U );
             }
             auto const last_masked{ src[ last_word ] & last_mask };
             out[ last_word ] = last_masked;
