@@ -29,15 +29,14 @@ namespace frsr::roaring::detail {
 // already run-encoded (i.e. produced by an explicit optimize()/deserialization),
 // so it is not an implicit-run-creation site in the sense this policy targets.
 //
-// `form` applies to a run container minus an array only: the form of the result (see difference_form). Every other
+// `Form` applies to a run container minus an array only: the form of the result (see difference_form). Every other
 // pair gives the same result under both forms.
-template <typename Layout, typename CowPolicy = cow_value_semantics, typename RunSelectionPolicy = run_selection_eager>
+template <typename Layout, typename CowPolicy = cow_value_semantics, typename RunSelectionPolicy = run_selection_eager, difference_form Form = difference_form::reference>
 [[nodiscard]] inline container_variant<Layout, CowPolicy> combine_containers(
     container_variant<Layout, CowPolicy> const & lhs,
     container_variant<Layout, CowPolicy> const & rhs,
     std::size_t const bitset_threshold,
-    set_operation const op,
-    difference_form const form = difference_form::reference
+    set_operation const op
 ) {
     assert( op != set_operation::bit_xor && "an exclusive-or goes through xor_containers" );
     auto combine_run_bitset_words = []( run_cref<Layout, CowPolicy> const run, bitset_cref<Layout, CowPolicy> const bitset, set_operation const run_op ) {
@@ -126,9 +125,11 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
                 return make_container_from_sorted_vector<Layout, CowPolicy, RunSelectionPolicy>( intersect_array_run<Layout, CowPolicy>( right, left ), bitset_threshold );
             }
             if ( op == set_operation::bit_andnot ) {
-                return form == difference_form::keep_runs
-                    ? difference_run_array          <Layout, CowPolicy>( left, right, bitset_threshold )
-                    : difference_run_array_reference<Layout, CowPolicy>( left, right, bitset_threshold );
+                if constexpr ( Form == difference_form::keep_runs ) {
+                    return difference_run_array<Layout, CowPolicy>( left, right, bitset_threshold );
+                } else {
+                    return difference_run_array_reference<Layout, CowPolicy>( left, right, bitset_threshold );
+                }
             }
         } else if constexpr ( std::same_as<left_type, array_cref<Layout, CowPolicy>> && std::same_as<right_type, bitset_cref<Layout, CowPolicy>> ) {
             if ( op == set_operation::bit_or ) {
