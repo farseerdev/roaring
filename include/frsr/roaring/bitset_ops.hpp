@@ -1043,11 +1043,14 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     settle_stale_cardinality( lhs );
     auto & words{ lhs.words.as_array() };
     std::size_t removed{ 0 };
+    // One load and one store per value: the bit that was set shows as the difference of the word before and after.
     for ( auto const value : values.values ) {
         auto const word_index{ static_cast<std::size_t>( value ) >> 6U };
-        auto const mask{ std::uint64_t{ 1 } << ( static_cast<unsigned>( value ) & 63U ) };
-        removed += static_cast<std::size_t>( ( words[ word_index ] & mask ) != 0 );
-        words[ word_index ] &= ~mask;
+        auto const bit       { static_cast<unsigned>( value ) & 63U };
+        auto const before    { words[ word_index ] };
+        auto const after     { before & ~( std::uint64_t{ 1 } << bit ) };
+        words[ word_index ] = after;
+        removed += static_cast<std::size_t>( ( before ^ after ) >> bit );
     }
     lhs.cardinality -= static_cast<std::uint32_t>( removed );
     lhs.mark_endpoints_stale();
