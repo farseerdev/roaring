@@ -3,6 +3,11 @@
 // remain and to a bitset when the survivors are scattered. The shape is the same for every operand kind and every
 // container policy, and a copy that shares the receiver's runs keeps them. Contents are checked against a plain
 // membership table, never against a second implementation.
+//
+// The exception is an array taken out of a run container: `-=`, `-` and `andnot_with` give the reference's form
+// there (a run container of at most 32 values is walked and settled to its smallest form, up to the array limit
+// the result is an array, above it a bitset that falls back to an array when it ends up small), and
+// `subtract_keeping_runs` keeps the runs while they are the smallest form.
 
 #include <frsr/roaring/bitmap.hpp>
 #include <frsr/roaring/container_ops.hpp>
@@ -152,12 +157,16 @@ protected:
 
     // The receiver minus `operand` through `-=`, `-` and `andnot_with`, on a copy that shares the receiver's runs
     // (which must keep them) and on a receiver that is the sole holder.
-    static void expect_subtraction( Bitmap const & operand, shape const expected_shape, char const * const what ) {
+    static members members_of_operand( Bitmap const & operand ) {
         std::vector<std::uint32_t> operand_values;
         for ( auto const value : operand.to_vector() ) {
             operand_values.push_back( value );
         }
-        auto const operand_members{ members_of( operand_values ) };
+        return members_of( operand_values );
+    }
+
+    static void expect_subtraction( Bitmap const & operand, shape const expected_shape, char const * const what ) {
+        auto const operand_members{ members_of_operand( operand ) };
         auto const expected{ without( receiver_members(), operand_members ) };
 
         auto const receiver{ run_receiver() };
@@ -182,6 +191,27 @@ protected:
             expect_result( shared, expected, expected_shape, what );
         }
     }
+
+    // The receiver minus `operand` through subtract_keeping_runs, on a copy that shares the receiver's runs (which
+    // must keep them) and on a receiver that is the sole holder.
+    static void expect_keeping_runs_subtraction( Bitmap const & operand, shape const expected_shape, char const * const what ) {
+        auto const operand_members{ members_of_operand( operand ) };
+        auto const expected{ without( receiver_members(), operand_members ) };
+
+        auto const receiver{ run_receiver() };
+        {
+            auto shared{ receiver };
+            shared.subtract_keeping_runs( operand );
+            expect_result( shared, expected, expected_shape, what );
+            EXPECT_EQ( shape_of( receiver ), shape::run ) << what << ": the other holder of the runs";
+            EXPECT_EQ( receiver.size(), run_end + 1U ) << what;
+        }
+        {
+            auto sole{ run_receiver() };
+            sole.subtract_keeping_runs( operand );
+            expect_result( sole, expected, expected_shape, what );
+        }
+    }
 };
 
 using policies = ::testing::Types<eager_bitmap, lazy_bitmap, atomic_bitmap, atomic_lazy_bitmap>;
@@ -192,7 +222,8 @@ TYPED_TEST_SUITE( AndnotKeepsRuns, policies );
 TYPED_TEST( AndnotKeepsRuns, a_few_values_split_the_run ) {
     auto const operand{ TestFixture::from_members( members_of( { 100, 200, 300 } ) ) };
     ASSERT_EQ( TestFixture::shape_of( operand ), shape::array );
-    TestFixture::expect_subtraction( operand, shape::run, "run - 3 values" );
+    TestFixture::expect_subtraction( operand, shape::bitset, "run - 3 values" );
+    TestFixture::expect_keeping_runs_subtraction( operand, shape::run, "run - 3 values, keeping runs" );
 }
 
 TYPED_TEST( AndnotKeepsRuns, many_holes_are_more_runs_than_a_bitset_holds ) {
@@ -203,6 +234,7 @@ TYPED_TEST( AndnotKeepsRuns, many_holes_are_more_runs_than_a_bitset_holds ) {
     auto const operand{ TestFixture::from_members( members_of( holes ) ) };
     ASSERT_EQ( TestFixture::shape_of( operand ), shape::array );
     TestFixture::expect_subtraction( operand, shape::bitset, "run - 3000 holes" );
+    TestFixture::expect_keeping_runs_subtraction( operand, shape::bitset, "run - 3000 holes, keeping runs" );
 }
 
 TYPED_TEST( AndnotKeepsRuns, some_holes_keep_the_smaller_runs ) {
@@ -211,7 +243,8 @@ TYPED_TEST( AndnotKeepsRuns, some_holes_keep_the_smaller_runs ) {
         holes.push_back( value );
     }
     auto const operand{ TestFixture::from_members( members_of( holes ) ) };
-    TestFixture::expect_subtraction( operand, shape::run, "run - 250 holes" );
+    TestFixture::expect_subtraction( operand, shape::bitset, "run - 250 holes" );
+    TestFixture::expect_keeping_runs_subtraction( operand, shape::run, "run - 250 holes, keeping runs" );
 }
 
 // ---- run minus run -----------------------------------------------------------------------------------------
@@ -309,10 +342,12 @@ TYPED_TEST( AndnotKeepsRuns, every_chunk_is_decided_on_its_own ) {
     }
     operand.add( chunk_size + 5U );
 
+    // The two chunks the bitset operands thin keep their runs; the chunk that loses one value to an array
+    // becomes a bitset, as the reference makes it.
     receiver -= operand;
     auto const stats{ receiver.statistics() };
-    EXPECT_EQ( stats.run_containers, 3U );
-    EXPECT_EQ( stats.bitset_containers, 0U );
+    EXPECT_EQ( stats.run_containers, 2U );
+    EXPECT_EQ( stats.bitset_containers, 1U );
     EXPECT_EQ( receiver.size(), 40'000U + run_end + 40'000U );
     EXPECT_EQ( receiver.validate(), nullptr );
 }
@@ -397,7 +432,9 @@ TYPED_TEST( AndnotKeepsRuns, the_run_count_decides_between_runs_and_a_bitset ) {
         for ( std::uint32_t hole{ 0 }; hole != runs - 1U; ++hole ) {
             holes[ 2U * hole + 1U ] = true;
         }
-        TestFixture::expect_subtraction( TestFixture::from_members( holes ), expected_shape, "run - the holes as an array" );
+        auto const array_operand{ TestFixture::from_members( holes ) };
+        TestFixture::expect_subtraction( array_operand, shape::bitset, "run - the holes as an array" );
+        TestFixture::expect_keeping_runs_subtraction( array_operand, expected_shape, "run - the holes as an array, keeping runs" );
     } };
     check( 2'047U, shape::run );
     check( 2'048U, shape::bitset );
@@ -451,6 +488,86 @@ TYPED_TEST( AndnotKeepsRuns, a_run_ending_at_the_top_of_the_chunk ) {
     auto top_value{ receiver };
     top_value.remove( 65'535 );
     TestFixture::expect_result( top_value, without( top_members, members_of( { 65'535 } ) ), shape::run, "top value removed" );
+}
+
+// ---- the form of a run container minus an array ----------------------------------------------------------------
+// At most 32 values: walked and settled to the smallest form. Fewer than the array limit: an array. More: a bitset
+// that is an array again when it ends up below the limit. `subtract_keeping_runs` keeps the runs while they are
+// the smallest form.
+
+namespace {
+
+struct run_minus_array_case {
+    char const *  what;
+    std::uint32_t last;     // the receiver is the single run [0, last]
+    std::uint32_t stride;   // the operand holds every stride-th value from 0 up to `taken_up_to`
+    std::uint32_t taken_up_to;
+    shape         plain;
+    shape         keeping;
+};
+
+} // anonymous namespace
+
+TEST( RunMinusArrayForm, the_plain_form_is_the_reference_form_and_the_explicit_entry_keeps_runs ) {
+    run_minus_array_case const cases[]{
+        { "32 values, one taken",                       31,    1000,     0, shape::run  , shape::run   },
+        { "33 values, one taken",                       32,    1000,     0, shape::array, shape::run   },
+        { "1000 values, one taken",                    999,    1000,     0, shape::array, shape::run   },
+        { "4095 values, one taken",                   4094,    1000,     0, shape::array, shape::run   },
+        { "4096 values, one taken",                   4095,    1000,     0, shape::array, shape::run   },
+        { "4097 values, one taken",                   4096,    1000,     0, shape::bitset, shape::run  },
+        { "4096 values, a few taken",                 4095,     100,   299, shape::array, shape::run   },
+        { "4097 values, a few taken",                 4096,     100,   299, shape::array, shape::run   },
+        { "60000 values, a few taken",               59999,     100,   299, shape::bitset, shape::run  },
+        { "5000 values, every fifth taken",           4999,       5,  4999, shape::array, shape::run   },
+        { "60000 values, every second taken",        59999,       2,  5999, shape::bitset, shape::bitset },
+    };
+    for ( auto const & test : cases ) {
+        std::vector<std::uint32_t> taken;
+        for ( std::uint32_t value{ 0 }; value <= test.taken_up_to; value += test.stride ) {
+            taken.push_back( value );
+        }
+        eager_bitmap operand;
+        operand.add_many_sorted( { taken.data(), taken.size() } );
+        ASSERT_EQ( operand.statistics().array_containers, 1U ) << test.what;
+
+        members expected( chunk_size );
+        for ( std::uint32_t value{ 0 }; value <= test.last; ++value ) {
+            expected[ value ] = true;
+        }
+        for ( auto const value : taken ) {
+            expected[ value ] = false;
+        }
+        auto const expected_values{ values_of( expected ) };
+
+        auto const receiver{ [ & ] {
+            eager_bitmap result;
+            result.add_closed_range( 0, test.last );
+            result.optimize();
+            return result;
+        }() };
+        ASSERT_EQ( receiver.statistics().run_containers, 1U ) << test.what;
+
+        auto const check{ [ & ]( eager_bitmap const & actual, shape const expected_shape, char const * const how ) {
+            auto const stats{ actual.statistics() };
+            auto const actual_shape{ stats.bitset_containers != 0 ? shape::bitset : stats.run_containers != 0 ? shape::run : stats.array_containers != 0 ? shape::array : shape::empty };
+            EXPECT_EQ( actual_shape, expected_shape ) << test.what << ": " << how;
+            EXPECT_EQ( actual.validate(), nullptr ) << test.what << ": " << how;
+            EXPECT_TRUE( std::ranges::equal( actual.to_vector(), expected_values ) ) << test.what << ": " << how;
+        } };
+        {
+            auto shared{ receiver };
+            shared -= operand;
+            check( shared, test.plain, "-=" );
+        }
+        check( receiver - operand, test.plain, "-" );
+        {
+            auto shared{ receiver };
+            shared.subtract_keeping_runs( operand );
+            check( shared, test.keeping, "subtract_keeping_runs" );
+        }
+        EXPECT_EQ( receiver.statistics().run_containers, 1U ) << test.what << ": the receiver is untouched";
+    }
 }
 
 // ---- a container set without bitsets -------------------------------------------------------------------------

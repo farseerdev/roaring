@@ -1190,7 +1190,8 @@ public:
 
     [[ gnu::hot ]] void union_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates );
 
-    [[ gnu::hot ]] void difference_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates );
+    // scratch = this - other. `form` is the form of a run container minus an array (see subtract_keeping_runs).
+    [[ gnu::hot ]] void difference_into( bitmap const & other, bitmap & scratch, detail::difference_form const form = detail::difference_form::reference ) const noexcept( detail::allocation_failure_terminates );
 
     // Unites `right_container` into `left_container`, the containers of one key (the result replaces
     // the left one). A shared left payload is not cloned and then mutated: the union is written
@@ -1268,12 +1269,24 @@ public:
     // bit_andnot keeps unmatched left chunks; bit_and drops them (and early-outs
     // once the right side is exhausted). Materializing bit_andnot is unsupported
     // (no caller; the arr\arr arm below is in-place only).
+    // `form` is the form of a run container minus an array, for bit_andnot (see detail::difference_form).
     template <detail::set_operation Op, bool InPlace>
-    [[ gnu::hot ]] bitmap & combine( bitmap const & other, bitmap * const out );
+    [[ gnu::hot ]] bitmap & combine( bitmap const & other, bitmap * const out, detail::difference_form const form = detail::difference_form::reference );
+
+    // The body of operator-= and subtract_keeping_runs.
+    template <detail::difference_form Form>
+    [[ gnu::hot ]] bitmap & subtract_as( bitmap const & other ) noexcept( detail::allocation_failure_terminates );
 
     [[ gnu::hot ]] bitmap & operator&=( bitmap const & other ) noexcept( detail::allocation_failure_terminates );
 
+    // this -= other. A run container that an array is taken out of becomes what the reference makes of it: an
+    // array up to the array limit, a bitset above it that turns into an array when it ends up below the limit.
     [[ gnu::hot ]] bitmap & operator-=( bitmap const & other ) noexcept( detail::allocation_failure_terminates );
+
+    // this -= other, where a run container that an array is taken out of stays run-encoded whenever that is the
+    // smallest of its forms. For a bitmap whose run containers are kept on purpose (an index that is subtracted
+    // from over and over). Every other pair gives the result operator-= gives.
+    [[ gnu::hot ]] bitmap & subtract_keeping_runs( bitmap const & other ) noexcept( detail::allocation_failure_terminates );
 
     bitmap & operator+=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) { return ( *this |= other ); }
 
@@ -2304,7 +2317,8 @@ private:
     [[nodiscard]] static handle_type combine_containers_for_policy(
         handle_type const & lhs,
         handle_type const & rhs,
-        detail::set_operation const op
+        detail::set_operation const op,
+        detail::difference_form const form = detail::difference_form::reference
     );
 
     // Demote a bitset result that falls below the threshold to an array (an empty one to an
@@ -2637,13 +2651,13 @@ private:
     // (both operations can only remove keys, so the same number is the same keys). The shared table is never copied, and
     // is left shared when the call changes nothing.
     template <detail::set_operation Op>
-    [[gnu::cold, gnu::noinline]] bitmap & combine_while_shared( bitmap const & other ) requires( table_sharing ) {
+    [[gnu::cold, gnu::noinline]] bitmap & combine_while_shared( bitmap const & other, detail::difference_form const form = detail::difference_form::reference ) requires( table_sharing ) {
         static_assert( Op == detail::set_operation::bit_and || Op == detail::set_operation::bit_andnot );
         bitmap result;
         if constexpr ( Op == detail::set_operation::bit_and ) {
             intersect_into( other, result );
         } else {
-            difference_into( other, result );
+            difference_into( other, result, form );
         }
         if ( result.size_ != size_ ) {
             chunks_.swap_tables_with( result.chunks_ );
@@ -2832,7 +2846,7 @@ private:
     extern template class bitmap<KEY, default_container_set<KEY>, detail::COW, detail::RUN_SELECTION>; \
     extern template bitmap<KEY, default_container_set<KEY>, detail::COW, detail::RUN_SELECTION> & \
     bitmap<KEY, default_container_set<KEY>, detail::COW, detail::RUN_SELECTION>::combine<detail::set_operation::bit_and, false>( \
-        bitmap const &, bitmap * );
+        bitmap const &, bitmap *, detail::difference_form );
 #define FRSR_ROARING_EXTERN_BITMAP_RUN( KEY, COW ) \
     FRSR_ROARING_EXTERN_BITMAP( KEY, COW, run_selection_eager ) \
     FRSR_ROARING_EXTERN_BITMAP( KEY, COW, run_selection_lazy )
