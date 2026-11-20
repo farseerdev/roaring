@@ -315,6 +315,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/remove_many_chunks.cpp
         tests/contains_states.cpp
         tests/lazy_fold_state.cpp
+        tests/lazy_union_conversion.cpp
         tests/bitmap_const_concurrency.cpp
         tests/chunk_tree.cpp
         tests/interop.cpp

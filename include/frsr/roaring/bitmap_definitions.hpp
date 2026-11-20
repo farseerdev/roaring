@@ -1316,7 +1316,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) {
+FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conversion const conversion ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold that starts from a copy shares its table until a union adds something.
     if constexpr ( table_sharing ) {
@@ -1356,6 +1356,27 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap
             ++pos1;
             ++pos2;
             continue;
+        }
+        // The caller asked for the accumulator to become a bitset: a run chunk at its first fold, an array chunk when
+        // the operand is a run chunk, and the operand is then ORed into the bitset by the arms below. A full run
+        // operand is the result as it is, whatever the accumulator chunk is.
+        // [croaring-ref] deps/croaring/src/roaring.c:roaring_bitmap_lazy_or_inplace (container_to_bitset)
+        // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, run: a full run operand)
+        if ( conversion == lazy_union_conversion::bitset ) {
+            if ( right_container.holds_run() && detail::container_is_known_full<layout_type, CowPolicy>( right_container ) ) {
+                left_container = right_container;
+                ++pos1;
+                ++pos2;
+                continue;
+            }
+            // The slot is replaced as a whole: the old payload is read through a const view, which avoids the clone
+            // a mutable view would make of a shared one.
+            if ( left_container.holds_run() ) {
+                left_container = detail::bitset_handle_from_runs<layout_type, CowPolicy>( std::as_const( left_container ).as_run().runs );
+            } else if ( left_container.holds_array() && right_container.holds_run() ) {
+                auto const values{ std::as_const( left_container ).as_array().values };
+                left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+            }
         }
         // A small array pair merges in place (lazy_union_array_bound, tuning.hpp:
         // the reference converts unconditionally; the bound is where that
