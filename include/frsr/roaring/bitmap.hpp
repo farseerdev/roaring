@@ -1300,14 +1300,16 @@ public:
     // chunk-move that union_merge(…, /*lazy*/true) incurs on every one of the K folds — the
     // profiler-confirmed core-bound / per-call-alloc cost that dominated the N-way union.
     // [croaring-ref] deps/croaring/src/roaring.c:roaring_bitmap_lazy_or_inplace
-    [[ gnu::hot ]] void bulk_or_inplace( bitmap const & other ) noexcept( detail::allocation_failure_terminates );
+    // With lazy_union_conversion::bitset a run accumulator chunk, and an array accumulator chunk that meets a run
+    // operand chunk, becomes a bitset at its first same-key fold (see lazy_union_conversion).
+    [[ gnu::hot ]] void bulk_or_inplace( bitmap const & other, lazy_union_conversion conversion = lazy_union_conversion::none ) noexcept( detail::allocation_failure_terminates );
 
     // Lazy accumulation step: OR `other` in, deferring the per-bitset popcount.
     // The bitmap is then deferred until a finisher counts it. Meanwhile further folds, every in-place update
     // (add, remove, ranges, add_many/remove_many, the set-operation assignments and *_with, optimize*) and contains
     // are allowed and leave a correct bitmap; anything that needs a size or a count (size, iteration,
     // cardinalities, equals, serialization, using it as an operand) needs the finished bitmap. docs/lazy-folds.md.
-    [[ gnu::hot ]] void bulk_or_intermediate( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) { bulk_or_inplace( other ); }
+    [[ gnu::hot ]] void bulk_or_intermediate( bitmap const & other, lazy_union_conversion const conversion = lazy_union_conversion::none ) noexcept( detail::allocation_failure_terminates ) { bulk_or_inplace( other, conversion ); }
     // Reshapes with the bitmap's AMBIENT RunSelectionPolicy, not a forced eager
     // one: this finishes an ordinary (lazy-accumulated) merge result, so it must
     // NOT reintroduce eager run-selection under run_selection_lazy — that's

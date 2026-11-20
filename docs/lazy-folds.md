@@ -11,6 +11,21 @@ The bitmap is then **deferred** until a finisher counts it:
 | `bulk_or_repair_after_lazy` | the reference's repair: counts, small bitsets to arrays, existing runs re-decided |
 | `bulk_xor_repair_after_lazy` | an XOR fold, or a mix of both folds: it also drops the containers that cancelled out |
 
+## Converting the accumulator to a bitset
+
+`bulk_or_intermediate( other, lazy_union_conversion::bitset )` is CRoaring's `roaring_bitmap_lazy_or_inplace( ...,
+bitsetconversion = true )`. When both bitmaps have a chunk and the accumulator's chunk is a run, it becomes a bitset
+at that first fold (an array chunk also does when the operand's chunk is a run; array chunks meeting arrays or
+bitsets are always promoted, as before, once their merge passes `lazy_union_array_bound`), and every operand is then
+ORed into the bitset in place: ranges are set for a run, bits for an array, words for a bitset. A full-domain run
+operand replaces the accumulator chunk. Chunks only one side has are copied or left as they are. The count is left to
+the finisher, so after `bulk_or_repair_after_lazy` such a chunk is an array below the array limit and a bitset
+otherwise; `bulk_or_finish_keep_bitsets` keeps the bitset at any size.
+
+The default, `lazy_union_conversion::none`, merges a run accumulator with a run or array operand into runs, which the
+finishers re-decide. It is the form to use when the accumulator chunks are few and sparse, since the conversion
+costs an 8 KB block per converted chunk.
+
 ## The contract
 
 While a bitmap is deferred:

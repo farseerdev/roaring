@@ -100,8 +100,9 @@ struct operation {
 };
 
 // Fails each operation at its first, second, ... allocation until one runs through, and checks what is left of `left`.
-template <typename Bitmap>
-void check_failures( Bitmap const & left, Bitmap const & right, std::span<operation<Bitmap> const> const operations ) {
+// The operation is applied to `make_target()`, a copy of `left` (or `left` built anew, so that nothing else holds its payloads).
+template <typename Bitmap, typename MakeTarget>
+void check_failures_of( Bitmap const & left, Bitmap const & right, std::span<operation<Bitmap> const> const operations, MakeTarget const & make_target ) {
     auto const left_keys{ keys_of( left ) };
     auto both{ left_keys };
     for ( auto const key : right ) {
@@ -110,7 +111,7 @@ void check_failures( Bitmap const & left, Bitmap const & right, std::span<operat
     for ( auto const & [ name, limit, apply ] : operations ) {
         bool failed_any{ false };
         for ( std::uint32_t fail_at{ 1 }; fail_at < 200; ++fail_at ) {
-            Bitmap target{ left };
+            Bitmap target{ make_target() };
             bool threw{ false };
             alloc_fault::counter = 0;
             try {
@@ -139,6 +140,11 @@ void check_failures( Bitmap const & left, Bitmap const & right, std::span<operat
         }
         EXPECT_TRUE( failed_any ) << name;
     }
+}
+
+template <typename Bitmap>
+void check_failures( Bitmap const & left, Bitmap const & right, std::span<operation<Bitmap> const> const operations ) {
+    check_failures_of<Bitmap>( left, right, operations, [ & ] { return left; } );
 }
 
 TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
@@ -202,6 +208,89 @@ TYPED_TEST( InPlaceAllocationFailure, AnAddOfANewChunkLeavesNoEmptyChunk ) {
             }
         }
         EXPECT_TRUE( failed_any || !left.empty() );
+    }
+#endif
+}
+
+// Three bitset chunks that the right side takes below the array limit (each becomes an array), a bitset chunk that stays
+// a bitset, and an array; `extra_chunks` more small arrays after them.
+template <typename Bitmap>
+[[nodiscard]] Bitmap make_dense_left( std::uint32_t const extra_chunks ) {
+    Bitmap bitmap;
+    for ( std::uint32_t chunk{ 0 }; chunk < 3; ++chunk ) {
+        for ( std::uint32_t i{ 0 }; i < 4'600; ++i ) {
+            std::ignore = bitmap.add( chunk * 65'536 + i * 14 );
+        }
+    }
+    for ( std::uint32_t i{ 0 }; i < 40'000; ++i ) {
+        std::ignore = bitmap.add( 3 * 65'536 + i );
+    }
+    for ( std::uint32_t i{ 0 }; i < 20; ++i ) {
+        std::ignore = bitmap.add( 5 * 65'536 + i * 11 );
+    }
+    for ( std::uint32_t chunk{ 0 }; chunk < extra_chunks; ++chunk ) {
+        for ( std::uint32_t i{ 0 }; i < 3; ++i ) {
+            std::ignore = bitmap.add( ( 16 + chunk ) * 65'536 + i * 13 );
+        }
+    }
+    return bitmap;
+}
+
+// The same chunks as run containers that clear most of the first three and a part of the fourth, and a run chunk the left
+// side lacks.
+template <typename Bitmap>
+[[nodiscard]] Bitmap make_dense_right_runs() {
+    Bitmap bitmap;
+    for ( std::uint32_t chunk{ 0 }; chunk < 3; ++chunk ) {
+        bitmap.add_closed_range( chunk * 65'536, chunk * 65'536 + 30'000 );
+    }
+    bitmap.add_closed_range( 3 * 65'536, 3 * 65'536 + 30'000 );
+    bitmap.add_closed_range( 4 * 65'536 + 10, 4 * 65'536 + 5'000 );
+    bitmap.optimize();
+    return bitmap;
+}
+
+template <typename Bitmap>
+[[nodiscard]] Bitmap make_dense_right_array() {
+    Bitmap bitmap;
+    for ( std::uint32_t chunk{ 0 }; chunk < 3; ++chunk ) {
+        for ( std::uint32_t i{ 0 }; i < 3'000; ++i ) {
+            std::ignore = bitmap.add( chunk * 65'536 + i * 14 );
+        }
+    }
+    for ( std::uint32_t i{ 0 }; i < 5'000; ++i ) {
+        std::ignore = bitmap.add( 3 * 65'536 + i );
+    }
+    return bitmap;
+}
+
+// A bitset chunk that an in-place difference takes below the array limit has its words cleared before the array that
+// replaces it is allocated, so a failure there leaves a bitset that holds fewer values than it did: it must still be
+// valid, with the count it holds. Applied to a copy that shares its payloads (the clone happens first) and to a left
+// side that nothing else holds (the words are cleared in place).
+TYPED_TEST( InPlaceAllocationFailure, ABitsetTakenBelowTheArrayLimitLeavesTheLeftSideValid ) {
+    using bitmap = TypeParam;
+#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    GTEST_SKIP() << "allocations cannot be made to fail in this build";
+#else
+    auto const right_runs { make_dense_right_runs<bitmap>() };
+    auto const right_array{ make_dense_right_array<bitmap>() };
+    ASSERT_EQ( right_runs.statistics().run_containers, 5U );
+    ASSERT_EQ( right_array.statistics().array_containers, 3U );
+    std::vector<operation<bitmap>> const run_operations{
+        { "-= runs", bound::subset_of_left, [ & ]( bitmap & b ) { b -= right_runs; } },
+    };
+    std::vector<operation<bitmap>> const array_operations{
+        { "-= array", bound::subset_of_left, [ & ]( bitmap & b ) { b -= right_array; } },
+    };
+    for ( auto const extra_chunks : { 0U, 48U } ) {
+        auto const left{ make_dense_left<bitmap>( extra_chunks ) };
+        ASSERT_EQ( left.statistics().bitset_containers, 4U );
+        auto const make_unshared{ [ & ] { return make_dense_left<bitmap>( extra_chunks ); } };
+        check_failures<bitmap>( left, right_runs, run_operations );
+        check_failures<bitmap>( left, right_array, array_operations );
+        check_failures_of<bitmap>( left, right_runs, run_operations, make_unshared );
+        check_failures_of<bitmap>( left, right_array, array_operations, make_unshared );
     }
 #endif
 }

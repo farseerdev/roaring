@@ -315,6 +315,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/remove_many_chunks.cpp
         tests/contains_states.cpp
         tests/lazy_fold_state.cpp
+        tests/lazy_union_conversion.cpp
         tests/bitmap_const_concurrency.cpp
         tests/chunk_tree.cpp
         tests/interop.cpp
@@ -390,6 +391,7 @@ if(FRSR_ROARING_BUILD_TESTS)
             tests/symmetric_difference_crosscheck.cpp
             tests/ranked_view_crosscheck.cpp
             tests/andnot_runs_crosscheck.cpp
+            tests/lazy_union_conversion_crosscheck.cpp
             tests/optimize_crosscheck.cpp
             tests/upstream_reference_crosscheck.cpp
             tests/upstream_reference_crosscheck_64.cpp

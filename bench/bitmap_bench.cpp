@@ -10399,6 +10399,300 @@ static void register_small_subtractions() {
 
 } // namespace small_subtractions
 
+// ---- a bitset minus a run container, in place ------------------------------------------------------------------
+// A bitmap of 16 chunks, every one a bitset, takes a bitmap of 16 run containers out of itself in place (`-=` against
+// `roaring_bitmap_andnot_inplace`). The left side of an in-place difference has to be unshared for the clearing to
+// happen in its own words, so every timed run copies the bitmap and adds one value per chunk (which clones the
+// chunk's payload in both libraries) before it subtracts. The Control cells are the copy and the adds alone, to be set
+// against the subtraction cells. Shapes: the result stays a bitset; the result is under the array limit, so every
+// chunk becomes an array; the right side is about 500 short runs per chunk against a dense bitset.
+namespace bitset_minus_run {
+
+constexpr std::uint32_t chunk_count = 16;
+constexpr std::uint32_t touched_low = 65'535;   // absent from both sides: the value each timed run adds per chunk
+
+struct range {
+    std::uint32_t first, last;
+};
+
+struct data {
+    std::string name;
+    std::size_t left_per_chunk;
+    std::vector<range> runs;   // the right side's runs in every chunk
+};
+
+template <class Sink>
+static void fill_left( data const & d, Sink && add ) {
+    std::mt19937_64 rng{ 0xB175E7U + d.left_per_chunk };
+    for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
+        std::vector<bool> taken( 65'536 );
+        taken[ touched_low ] = true;
+        for ( std::size_t placed{ 0 }; placed < d.left_per_chunk; ) {
+            auto const low{ static_cast<std::uint32_t>( rng() & 0xFFFFU ) };
+            if ( !taken[ low ] ) {
+                taken[ low ] = true;
+                add( ( chunk << 16 ) + low );
+                ++placed;
+            }
+        }
+    }
+}
+
+template <class Arm>
+struct frsr_registrar {
+    using Bitmap = typename Arm::bitmap;
+    struct state {
+        Bitmap left, right;
+    };
+
+    static void run( std::shared_ptr<data const> const & d, bool const control ) {
+        Entry e;
+        e.name        = "kernel/" + std::string( Arm::label() ) + ( control ? "BitsetMinusRunInplaceControl/" : "BitsetMinusRunInplace/" ) + d->name;
+        e.description = "frsr::roaring::bitmap<uint32_t>: a copy of " + std::to_string( chunk_count ) + " bitset chunks with one value added per chunk" +
+            ( control ? std::string{ "." } : ", then operator-= of " + std::to_string( chunk_count ) + " run containers (" + d->name + ")." ) + " Cost per chunk.";
+        e.setup       = [d]() -> void * {
+            auto * const s{ new state };
+            fill_left( *d, [ & ]( std::uint32_t const value ) { std::ignore = s->left.add( value ); } );
+            s->left.optimize_keep_bitsets();
+            for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
+                for ( auto const [ first, last ] : d->runs ) {
+                    s->right.add_closed_range( ( chunk << 16 ) + first, ( chunk << 16 ) + last );
+                }
+            }
+            s->right.optimize();
+            return s;
+        };
+        e.run = [control]( void * sv ) -> int64_t {
+            auto const & s{ *static_cast<state *>( sv ) };
+            Bitmap cur{ s.left };
+            for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
+                std::ignore = cur.add( ( chunk << 16 ) + touched_low );
+            }
+            if ( !control ) {
+                cur -= s.right;
+            }
+            return static_cast<std::int64_t>( cur.size() );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = chunk_count;
+        e.inner_reps     = 20;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+template <class Arm>
+struct cpp_registrar {
+    struct state {
+        croaring_handle left, right;
+    };
+
+    static void run( std::shared_ptr<data const> const & d, bool const control ) {
+        Entry e;
+        e.name        = "kernel/" + std::string( Arm::label() ) + ( control ? "BitsetMinusRunInplaceControl/" : "BitsetMinusRunInplace/" ) + d->name;
+        e.description = "CRoaring counterpart: a copy of " + std::to_string( chunk_count ) + " bitset chunks with one value added per chunk" +
+            ( control ? std::string{ "." } : ", then roaring_bitmap_andnot_inplace() of " + std::to_string( chunk_count ) + " run containers (" + d->name + ")." ) + " Cost per chunk.";
+        e.setup       = [d]() -> void * {
+            auto * const s{ new state };
+            s->left.r  = Arm::create();
+            s->right.r = Arm::create();
+            fill_left( *d, [ & ]( std::uint32_t const value ) { roaring_bitmap_add( s->left.r, value ); } );
+            roaring_bitmap_run_optimize( s->left.r );
+            for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
+                for ( auto const [ first, last ] : d->runs ) {
+                    roaring_bitmap_add_range_closed( s->right.r, ( chunk << 16 ) + first, ( chunk << 16 ) + last );
+                }
+            }
+            roaring_bitmap_run_optimize( s->right.r );
+            return s;
+        };
+        e.run = [control]( void * sv ) -> int64_t {
+            auto const & s{ *static_cast<state *>( sv ) };
+            croaring_handle const cur{ Arm::copy( s.left.r ) };
+            for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
+                roaring_bitmap_add( cur.r, ( chunk << 16 ) + touched_low );
+            }
+            if ( !control ) {
+                roaring_bitmap_andnot_inplace( cur.r, s.right.r );
+            }
+            return static_cast<std::int64_t>( roaring_bitmap_get_cardinality( cur.r ) );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = chunk_count;
+        e.inner_reps     = 20;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+static void register_bitset_minus_run() {
+    std::vector<std::shared_ptr<data const>> shapes;
+    shapes.push_back( std::make_shared<data const>( data{ "result=bitset", 40'000, { { 1'000, 2'999 }, { 20'000, 23'999 }, { 50'000, 50'999 } } } ) );
+    shapes.push_back( std::make_shared<data const>( data{ "result=array", 8'000, { { 0, 40'000 } } } ) );
+    {
+        data many{ "runs=500", 60'000, {} };
+        for ( std::uint32_t run{ 0 }; run < 500; ++run ) {
+            many.runs.push_back( { run * 128U, run * 128U + 7U } );
+        }
+        shapes.push_back( std::make_shared<data const>( std::move( many ) ) );
+    }
+    for ( auto const & d : shapes ) {
+        for ( auto const control : { false, true } ) {
+            arms::for_each_frsr<frsr_registrar>( d, control );
+            arms::for_each_croaring<cpp_registrar>( d, control );
+        }
+    }
+}
+
+} // namespace bitset_minus_run
+
+// ---- a lazy union that converts: the accumulator chunk becomes a bitset at its first fold ---------------------
+// N operands folded into an accumulator one after another with the conversion on (the shape of the reference's
+// roaring_bitmap_lazy_or_inplace( acc, operand, true ) followed by roaring_bitmap_repair_after_lazy), then the finish.
+// The first fold into the empty accumulator brings its chunks as they are, so they are the accumulator's kinds: a run
+// accumulator and run operands; a run accumulator and array operands; an array accumulator and run operands; and
+// thousands of chunks with a few values each (small arrays, which merge in place). Cost per operand chunk.
+namespace lazy_conversion {
+
+enum class chunk_kind { run, array };
+
+struct data {
+    std::string name;
+    chunk_kind accumulator, operand;
+    std::uint32_t chunks;
+    std::size_t operands;
+    std::uint32_t array_values;   // per array chunk of an operand; the accumulator takes twice as many
+};
+
+// One source, chunk by chunk (index 0 is the accumulator, the rest are operands): runs of a few hundred or a thousand
+// values at positions that differ per source, or random values.
+template <class AddRange, class AddValue>
+static void fill_source( data const & d, std::size_t const index, AddRange && add_range, AddValue && add_value ) {
+    auto const kind{ index == 0 ? d.accumulator : d.operand };
+    std::mt19937_64 rng{ 0x1A2FU * ( index + 1 ) };
+    for ( std::uint32_t chunk{ 0 }; chunk < d.chunks; ++chunk ) {
+        auto const base{ chunk << 16 };
+        if ( kind == chunk_kind::run ) {
+            auto const runs{ index == 0 ? 8U : 4U };
+            auto const length{ index == 0 ? 512U : 1'024U };
+            for ( std::uint32_t run{ 0 }; run < runs; ++run ) {
+                auto const first{ static_cast<std::uint32_t>( ( index * 4'099U + run * 16'411U + chunk * 131U ) % ( 65'536U - length ) ) };
+                add_range( base + first, base + first + length - 1 );
+            }
+        } else {
+            auto const count{ index == 0 ? 2U * d.array_values : d.array_values };
+            for ( std::uint32_t i{ 0 }; i < count; ++i ) {
+                add_value( base + static_cast<std::uint32_t>( rng() & 0xFFFFU ) );
+            }
+        }
+    }
+}
+
+template <class Arm>
+struct frsr_registrar {
+    using Bitmap = typename Arm::bitmap;
+    struct state {
+        std::vector<Bitmap> sources;
+    };
+
+    static void run( std::shared_ptr<data const> const & d ) {
+        Entry e;
+        e.name        = "kernel/" + std::string( Arm::label() ) + "LazyUnionConversion/" + d->name;
+        e.description = "frsr lazy union with the bitset conversion (bulk_or_intermediate, then bulk_or_finish_keep_bitsets) of " +
+            std::to_string( d->operands ) + " operands into the chunks of the first source (" + d->name + "). Cost per operand chunk.";
+        e.setup       = [d]() -> void * {
+            auto * const s{ new state };
+            s->sources.resize( 1 + d->operands );
+            for ( std::size_t index{ 0 }; index < s->sources.size(); ++index ) {
+                auto & source{ s->sources[ index ] };
+                fill_source( *d, index,
+                    [ & ]( std::uint32_t const first, std::uint32_t const last ) { source.add_closed_range( first, last ); },
+                    [ & ]( std::uint32_t const value ) { std::ignore = source.add( value ); } );
+                source.optimize_keep_bitsets();
+            }
+            return s;
+        };
+        e.run = []( void * sv ) -> int64_t {
+            auto const & s{ *static_cast<state *>( sv ) };
+            Bitmap acc;
+            for ( auto const & source : s.sources ) {
+                acc.bulk_or_intermediate( source, frsr::roaring::lazy_union_conversion::bitset );
+            }
+            acc.bulk_or_finish_keep_bitsets();
+            return static_cast<std::int64_t>( acc.size() );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = static_cast<std::int64_t>( ( 1 + d->operands ) * d->chunks );
+        e.inner_reps     = d->chunks > 1'000 ? 5 : 20;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+template <class Arm>
+struct cpp_registrar {
+    struct state {
+        std::vector<std::unique_ptr<croaring_handle>> sources;
+    };
+
+    static void run( std::shared_ptr<data const> const & d ) {
+        Entry e;
+        e.name        = "kernel/" + std::string( Arm::label() ) + "LazyUnionConversion/" + d->name;
+        e.description = "CRoaring lazy union (roaring_bitmap_lazy_or_inplace with bitsetconversion, then roaring_bitmap_repair_after_lazy) of " +
+            std::to_string( d->operands ) + " operands into the chunks of the first source (" + d->name + "). Cost per operand chunk.";
+        e.setup       = [d]() -> void * {
+            auto * const s{ new state };
+            for ( std::size_t index{ 0 }; index <= d->operands; ++index ) {
+                auto source{ std::make_unique<croaring_handle>( Arm::create() ) };
+                fill_source( *d, index,
+                    [ & ]( std::uint32_t const first, std::uint32_t const last ) { roaring_bitmap_add_range_closed( source->r, first, last ); },
+                    [ & ]( std::uint32_t const value ) { roaring_bitmap_add( source->r, value ); } );
+                roaring_bitmap_run_optimize( source->r );
+                s->sources.push_back( std::move( source ) );
+            }
+            return s;
+        };
+        e.run = []( void * sv ) -> int64_t {
+            auto const & s{ *static_cast<state *>( sv ) };
+            croaring_handle const acc{ Arm::create() };
+            for ( auto const & source : s.sources ) {
+                roaring_bitmap_lazy_or_inplace( acc.r, source->r, true );
+            }
+            roaring_bitmap_repair_after_lazy( acc.r );
+            return static_cast<std::int64_t>( roaring_bitmap_get_cardinality( acc.r ) );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = static_cast<std::int64_t>( ( 1 + d->operands ) * d->chunks );
+        e.inner_reps     = d->chunks > 1'000 ? 5 : 20;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+static void register_lazy_conversion() {
+    constexpr std::uint32_t chunks{ 64 };
+    struct combination {
+        char const * name;
+        chunk_kind accumulator, operand;
+    };
+    for ( auto const [ name, accumulator, operand ] : {
+        combination{ "acc=run/operands=run",   chunk_kind::run,   chunk_kind::run   },
+        combination{ "acc=run/operands=array", chunk_kind::run,   chunk_kind::array },
+        combination{ "acc=array/operands=run", chunk_kind::array, chunk_kind::run   },
+    } ) {
+        for ( auto const operands : { std::size_t{ 2 }, std::size_t{ 8 }, std::size_t{ 64 } } ) {
+            auto const d{ std::make_shared<data const>( data{ std::string( name ) + "/n=" + std::to_string( operands ), accumulator, operand, chunks, operands, 200 } ) };
+            arms::for_each_frsr<frsr_registrar>( d );
+            arms::for_each_croaring<cpp_registrar>( d );
+        }
+    }
+    auto const sparse{ std::make_shared<data const>( data{ "sparse/chunks=4096/n=8", chunk_kind::array, chunk_kind::array, 4'096, 8, 2 } ) };
+    arms::for_each_frsr<frsr_registrar>( sparse );
+    arms::for_each_croaring<cpp_registrar>( sparse );
+}
+
+} // namespace lazy_conversion
+
 // ---- optimize: settling every chunk in its smallest form ---------------------------------------------------------
 // optimize_keep_bitsets() / optimize() against roaring_bitmap_run_optimize over 64 chunks of one shape. Both arms
 // load the same portable bytes, built by CRoaring through single adds, ranges and run_optimize, so every chunk
@@ -11356,6 +11650,8 @@ static void register_benchmarks() {
     register_run_andnot();
     keep_runs::register_keep_runs_rounds();
     small_subtractions::register_small_subtractions();
+    bitset_minus_run::register_bitset_minus_run();
+    lazy_conversion::register_lazy_conversion();
     optimize_bands::register_optimize_bands();
     register_random_contains_bands();
     array_skew::register_array_skew();
