@@ -9192,6 +9192,20 @@ static values32 make_array_chunks( std::mt19937_64 & rng, std::uint32_t const fi
     return values;
 }
 
+// The subtraction that keeps the runs of a run container an array is taken out of (the plain `-=` and `-` give the
+// form the reference gives there). A bitmap-level entry of its own, so a band can price both.
+template <class Bitmap>
+static void subtract_keeping_runs( Bitmap & receiver, Bitmap const & operand ) {
+    receiver.subtract_keeping_runs( operand );
+}
+
+template <class Bitmap>
+[[nodiscard]] static Bitmap difference_keeping_runs( Bitmap const & lhs, Bitmap const & rhs ) {
+    Bitmap result;
+    lhs.difference_into( rhs, result, frsr::roaring::detail::difference_form::keep_runs );
+    return result;
+}
+
 enum class bop : std::uint8_t {
     and_op, or_op, andnot_op,
     or_inplace,          // copy of a, then a |= b
@@ -9219,6 +9233,7 @@ struct band {
     shared_values32 b_holes;                     // b is one closed range (d.b holds its first and last value) cut by removing these values one at a time, in both arms, with no optimize pass: a run list that a single removal may split past the size at which an optimize would turn it into a bitset
     bool b_optimize{};                           // b goes through optimize() as a run_optimize'd reference operand does: a run list when that is the smallest form
     bool run_encode_a{};                         // a is fully run-optimized (a bitset a stays a run when that is smaller)
+    bool keeping_runs{};                         // frsr only: the subtractions keep the runs of a run container an array is taken out of (subtract_keeping_runs)
     std::uint32_t range_first{}, range_last{};   // flip
     std::uint32_t spare_value{};                 // or_inplace_spare
     std::int64_t ops_per_run{ 1 };
@@ -9275,7 +9290,11 @@ struct frsr_band_registrar {
                 s->b.optimize_keep_bitsets();
             }
             if ( d.op == bop::and_after_andnot || d.op == bop::and_inplace_after_andnot ) {
-                s->a -= s->b;
+                if ( d.keeping_runs ) {
+                    subtract_keeping_runs( s->a, s->b );
+                } else {
+                    s->a -= s->b;
+                }
                 s->b = Bitmap{};
                 s->b.add_many( *d.c );
                 s->b.optimize_keep_bitsets();
@@ -9290,11 +9309,28 @@ struct frsr_band_registrar {
                 switch ( d.op ) {
                     case bop::and_op:
                     case bop::and_after_andnot: { Bitmap const r{ s->a & s->b }; checksum += static_cast<std::int64_t>( r.size() ); break; }
-                    case bop::andnot_inplace:           { Bitmap t{ s->a }; t -= s->b; checksum += static_cast<std::int64_t>( t.size() ); break; }
+                    case bop::andnot_inplace:           {
+                        Bitmap t{ s->a };
+                        if ( d.keeping_runs ) {
+                            subtract_keeping_runs( t, s->b );
+                        } else {
+                            t -= s->b;
+                        }
+                        checksum += static_cast<std::int64_t>( t.size() );
+                        break;
+                    }
                     case bop::and_inplace:
                     case bop::and_inplace_after_andnot: { Bitmap t{ s->a }; t &= s->b; checksum += static_cast<std::int64_t>( t.size() ); break; }
                     case bop::or_op:     { Bitmap const r{ s->a | s->b }; checksum += static_cast<std::int64_t>( r.size() ); break; }
-                    case bop::andnot_op: { Bitmap const r{ s->a - s->b }; checksum += static_cast<std::int64_t>( r.size() ); break; }
+                    case bop::andnot_op: {
+                        Bitmap const r{
+                            d.keeping_runs
+                                ? difference_keeping_runs( s->a, s->b )
+                                : s->a - s->b
+                        };
+                        checksum += static_cast<std::int64_t>( r.size() );
+                        break;
+                    }
                     case bop::or_inplace:        { Bitmap t{ s->a }; t |= s->b; checksum += static_cast<std::int64_t>( t.size() ); break; }
                     case bop::or_inplace_spare:  { Bitmap t{ s->a }; std::ignore = t.add( d.spare_value ); t |= s->b; checksum += static_cast<std::int64_t>( t.size() ); break; }
                     case bop::or_inplace_repeat: { s->a |= s->b; checksum += static_cast<std::int64_t>( s->a.size() ); break; }
@@ -9743,10 +9779,13 @@ static void register_array_array() {
 }
 
 // ---- run receiver under subtraction -------------------------------------------------------------------
-// One chunk holding the single run [0, 59999], minus operands of each kind: the run keeps its runs where they are
-// the smallest form, so the later intersections are measured over the kept runs too. A bitset operand is the
-// receiver's values but the survivors, plus every second value above the receiver (thousands of runs, so it is a
-// bitset in both libraries).
+// One chunk holding the single run [0, 59999], minus operands of each kind. A run minus a run or a bitset keeps its
+// runs where they are the smallest form, so the later intersections are measured over the kept runs too. A run
+// minus an array is the form the reference gives it (a bitset here, as the run holds more values than an array can),
+// in both libraries; the KeepingRuns cells of the two array operands take the same arrays out through
+// subtract_keeping_runs / difference_into(keep_runs), which keep the runs. A bitset operand is the receiver's
+// values but the survivors, plus every second value above the receiver (thousands of runs, so it is a bitset in
+// both libraries).
 static void register_run_andnot() {
     constexpr std::uint32_t base = 5U << 16;
     constexpr std::uint32_t run_last = 59'999;
@@ -9758,13 +9797,13 @@ static void register_run_andnot() {
         }
         return share( std::move( v ) );
     };
-    struct operand { std::string name; shared_values32 values; shared_values32 own_receiver{}; };
+    struct operand { std::string name; shared_values32 values; shared_values32 own_receiver{}; bool array{}; };
     std::vector<operand> operands;
-    operands.push_back( { "run_array/holes=4", share( values32{ base + 100, base + 20'000, base + 40'000, base + 59'000 } ) } );
+    operands.push_back( { "run_array/holes=4", share( values32{ base + 100, base + 20'000, base + 40'000, base + 59'000 } ), {}, true } );
     {
         values32 v;
         for ( std::uint32_t i = 0; i < 4000; i += 4 ) { v.push_back( base + i ); }
-        operands.push_back( { "run_array/holes=1000", share( std::move( v ) ) } );
+        operands.push_back( { "run_array/holes=1000", share( std::move( v ) ), {}, true } );
     }
     {
         values32 v;
@@ -9799,6 +9838,13 @@ static void register_run_andnot() {
             d.inner_reps = 50;
             d.description = std::string( name ) + ": the one-run chunk [0, 59999] minus an operand (" + o.name + "), " + ( op == bop::andnot_inplace ? "on a copy sharing the runs of the receiver." : "materialized." );
             register_band( d );
+            if ( o.array ) {
+                auto twin{ d };
+                twin.op_name += "KeepingRuns";
+                twin.keeping_runs = true;
+                twin.description += " The runs are kept (subtract_keeping_runs), where the plain cell gives the reference's form.";
+                arms::for_each_frsr<frsr_band_registrar>( twin );
+            }
         }
         for ( auto const [op, name] : { std::pair{ bop::and_after_andnot, "AndAfterRunAndNot" }, std::pair{ bop::and_inplace_after_andnot, "AndInplaceAfterRunAndNot" } } ) {
             band d;
@@ -9812,6 +9858,13 @@ static void register_run_andnot() {
             d.inner_reps = 50;
             d.description = std::string( name ) + ": the one-run chunk [0, 59999] minus an operand (" + o.name + ", untimed), then intersected with the run [15000, 44999].";
             register_band( d );
+            if ( o.array ) {
+                auto twin{ d };
+                twin.op_name += "KeepingRuns";
+                twin.keeping_runs = true;
+                twin.description += " The subtraction keeps the runs (subtract_keeping_runs), where the plain cell gives the reference's form.";
+                arms::for_each_frsr<frsr_band_registrar>( twin );
+            }
         }
     }
 }
@@ -9825,6 +9878,9 @@ static void register_run_andnot() {
 // intersection; CRoaring with roaring_bitmap_run_optimize after each deletion (the best a CRoaring user can do to
 // keep what the deletion leaves small). The portable serialized size of the final bitmap is printed once per
 // entry, as a "#bytes" line.
+// The deletion by `-=` is the plain one: a run container an array is taken out of takes the form the reference gives
+// it, in both libraries. Each such cell has a KeepingRuns twin in the frsr arms, whose every `-=` is
+// subtract_keeping_runs and which keeps the runs while that is the smallest form (the "#bytes" lines price the two).
 namespace keep_runs {
 
 constexpr std::size_t rounds = 4;
@@ -9853,6 +9909,7 @@ struct band {
     mode m;
     std::shared_ptr<data const> d;
     std::string description;
+    bool keeping_runs{};                     // frsr only: every -= is subtract_keeping_runs
 };
 
 [[nodiscard]] static values32 sorted_unique( values32 && v ) {
@@ -9989,6 +10046,8 @@ struct frsr_registrar {
         for ( std::size_t r = 0; r < rounds; ++r ) {
             if ( b.m == mode::remove_many ) {
                 cur.remove_many_sorted( *b.d->doomed[ r ] );
+            } else if ( b.keeping_runs ) {
+                subtract_keeping_runs( cur, s.doomed[ r ] );
             } else {
                 cur -= s.doomed[ r ];
             }
@@ -10036,7 +10095,11 @@ struct frsr_registrar {
             }
             s->after = s->base;
             for ( auto const & d : s->doomed ) {
-                s->after -= d;
+                if ( b.keeping_runs ) {
+                    subtract_keeping_runs( s->after, d );
+                } else {
+                    s->after -= d;
+                }
             }
             std::size_t bytes = 0;
             auto const checksum = pipeline( *s, b, &bytes );
@@ -10169,11 +10232,172 @@ static void register_keep_runs_rounds() {
             b.description = std::string( "a run-heavy bitmap of about a million ids, four rounds of " ) + what + "; doomed sets: " + name + ".";
             arms::for_each_frsr<frsr_registrar>( b );
             arms::for_each_croaring<cpp_registrar>( b );
+            if ( m != mode::remove_many ) {
+                // The same pipeline with the runs kept where an array is taken out of a run container (remove_many keeps them anyway).
+                auto twin{ b };
+                twin.op_name += "KeepingRuns";
+                twin.keeping_runs = true;
+                twin.description += " The deletion keeps the runs (subtract_keeping_runs), where the plain cell gives the reference's form.";
+                arms::for_each_frsr<frsr_registrar>( twin );
+            }
         }
     }
 }
 
 } // namespace keep_runs
+
+// ---- many small arrays subtracted in place from a run-shaped bitmap ------------------------------------------
+// A bitmap of chunks that are a few hundred runs each (run containers) from which thousands of small arrays are
+// taken out one after another in place, every array of a few tens of values, all of them inside the runs of one
+// chunk (arrays take their values at random, so a later array can name a value an earlier one already took out).
+// In the reference's form the first array turns a run container into a bitset (or into
+// an array, when the runs hold fewer values than an array can) and the later arrays clear bits of that; keeping the
+// runs rebuilds the run list for every array. The cell is the cost per subtracted array, the copy of the bitmap
+// every timed run starts from included. The KeepingRuns cell of the frsr arms takes the arrays out through
+// subtract_keeping_runs.
+namespace small_subtractions {
+
+constexpr std::uint32_t chunk_count       = 16;
+constexpr std::uint32_t runs_per_chunk    = 300;
+constexpr std::uint32_t run_stride        = 200;
+constexpr std::uint32_t subtraction_count = 2'000;
+constexpr std::uint32_t values_per_array  = 40;
+
+struct data {
+    shared_values32 base;
+    std::vector<shared_values32> arrays;
+};
+
+[[nodiscard]] static std::shared_ptr<data const> make_data( std::uint32_t const run_length ) {
+    std::mt19937_64 rng{ 0x5A117U + run_length };
+    values32 base;
+    for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
+        for ( std::uint32_t run{ 0 }; run < runs_per_chunk; ++run ) {
+            for ( std::uint32_t i{ 0 }; i < run_length; ++i ) {
+                base.push_back( ( chunk << 16 ) + run * run_stride + i );
+            }
+        }
+    }
+    auto result{ std::make_shared<data>() };
+    result->base = share( std::move( base ) );
+    for ( std::uint32_t k{ 0 }; k < subtraction_count; ++k ) {
+        values32 array;
+        auto const chunk{ k % chunk_count };
+        while ( array.size() < values_per_array ) {
+            auto const run{ static_cast<std::uint32_t>( rng() % runs_per_chunk ) };
+            auto const offset{ static_cast<std::uint32_t>( rng() % run_length ) };
+            array.push_back( ( chunk << 16 ) + run * run_stride + offset );
+            std::ranges::sort( array );
+            array.erase( std::unique( array.begin(), array.end() ), array.end() );
+        }
+        result->arrays.push_back( share( std::move( array ) ) );
+    }
+    return result;
+}
+
+template <class Arm>
+struct frsr_registrar {
+    using Bitmap = typename Arm::bitmap;
+    struct state {
+        Bitmap base;
+        std::vector<Bitmap> arrays;
+    };
+
+    static void run( std::shared_ptr<data const> const & d, std::string const & shape, bool const keeping_runs ) {
+        Entry e;
+        std::string const band_name{
+            keeping_runs
+                ? "RunManySmallSubtractionsKeepingRuns/"
+                : "RunManySmallSubtractions/"
+        };
+        std::string const how{ keeping_runs ? "subtract_keeping_runs" : "operator-=" };
+        e.name        = "kernel/" + std::string( Arm::label() ) + band_name + shape;
+        e.description = "frsr::roaring::bitmap<uint32_t>: " + std::to_string( subtraction_count ) + " arrays of " + std::to_string( values_per_array ) +
+            " values subtracted in place, one after another, from a bitmap of " + std::to_string( chunk_count ) + " run containers (" + shape + "), with " +
+            how + ". Cost per array.";
+        e.setup       = [d]() -> void * {
+            auto * const s{ new state };
+            s->base.add_many( *d->base );
+            s->base.optimize();
+            for ( auto const & array : d->arrays ) {
+                Bitmap a;
+                a.add_many( *array );
+                s->arrays.push_back( std::move( a ) );
+            }
+            return s;
+        };
+        e.run = [keeping_runs]( void * sv ) -> int64_t {
+            auto const & s{ *static_cast<state *>( sv ) };
+            Bitmap cur{ s.base };
+            for ( auto const & array : s.arrays ) {
+                if ( keeping_runs ) {
+                    subtract_keeping_runs( cur, array );
+                } else {
+                    cur -= array;
+                }
+            }
+            return static_cast<std::int64_t>( cur.size() );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = subtraction_count;
+        e.inner_reps     = 10;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+template <class Arm>
+struct cpp_registrar {
+    struct state {
+        croaring_handle base;
+        std::vector<std::unique_ptr<croaring_handle>> arrays;
+    };
+
+    static void run( std::shared_ptr<data const> const & d, std::string const & shape, bool ) {
+        Entry e;
+        e.name        = "kernel/" + std::string( Arm::label() ) + "RunManySmallSubtractions/" + shape;
+        e.description = std::string( "CRoaring roaring_bitmap_andnot_inplace() counterpart: " ) + std::to_string( subtraction_count ) + " arrays of " +
+            std::to_string( values_per_array ) + " values subtracted one after another from a bitmap of " + std::to_string( chunk_count ) + " run containers (" + shape + "). Cost per array.";
+        e.setup       = [d]() -> void * {
+            auto * const s{ new state };
+            s->base.r = Arm::create();
+            roaring_bitmap_add_many( s->base.r, d->base->size(), d->base->data() );
+            roaring_bitmap_run_optimize( s->base.r );
+            for ( auto const & array : d->arrays ) {
+                auto a{ std::make_unique<croaring_handle>( Arm::create() ) };
+                roaring_bitmap_add_many( a->r, array->size(), array->data() );
+                s->arrays.push_back( std::move( a ) );
+            }
+            return s;
+        };
+        e.run = []( void * sv ) -> int64_t {
+            auto const & s{ *static_cast<state *>( sv ) };
+            croaring_handle const cur{ Arm::copy( s.base.r ) };
+            for ( auto const & array : s.arrays ) {
+                roaring_bitmap_andnot_inplace( cur.r, array->r );
+            }
+            return static_cast<std::int64_t>( roaring_bitmap_get_cardinality( cur.r ) );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = subtraction_count;
+        e.inner_reps     = 10;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+static void register_small_subtractions() {
+    // 300 runs of 100 values hold 30000 values per chunk (a bitset in the reference's form); 300 runs of 8 hold 2400 (an array).
+    for ( auto const run_length : { 100U, 8U } ) {
+        auto const d{ make_data( run_length ) };
+        auto const shape{ "runs=" + std::to_string( runs_per_chunk ) + "/run_length=" + std::to_string( run_length ) };
+        arms::for_each_frsr<frsr_registrar>( d, shape, false );
+        arms::for_each_frsr<frsr_registrar>( d, shape, true );
+        arms::for_each_croaring<cpp_registrar>( d, shape, false );
+    }
+}
+
+} // namespace small_subtractions
 
 // ---- optimize: settling every chunk in its smallest form ---------------------------------------------------------
 // optimize_keep_bitsets() / optimize() against roaring_bitmap_run_optimize over 64 chunks of one shape. Both arms
@@ -11131,6 +11355,7 @@ static void register_benchmarks() {
     register_array_array();
     register_run_andnot();
     keep_runs::register_keep_runs_rounds();
+    small_subtractions::register_small_subtractions();
     optimize_bands::register_optimize_bands();
     register_random_contains_bands();
     array_skew::register_array_skew();
