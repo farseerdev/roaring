@@ -929,14 +929,24 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
-// A bitset handle holding the given runs, which are set range by range into the words.
+// A bitset handle holding the given runs (disjoint, ascending), which are set range by range into the zeroed words
+// of the handle itself. The count is the sum of the run lengths.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> bitset_handle_from_runs( std::span<::frsr::roaring::run<typename Layout::low_type> const> const runs ) {
-    word_array<Layout> words{};
+    if ( runs.empty() ) {
+        return container_handle<Layout, CowPolicy>{};
+    }
+    auto result{ container_handle<Layout, CowPolicy>::make_bitset_zeroed() };
+    auto bitset{ result.as_bitset() };
+    auto & words{ bitset.words.as_array() };
+    auto cardinality{ std::uint32_t{ 0 } };
     for ( auto const & current : runs ) {
         apply_range_to_words<Layout>( words, current.begin, current.end, range_operation::add );
+        cardinality += static_cast<std::uint32_t>( current.end - current.begin ) + 1U;
     }
-    return make_bitset_container_from_words<Layout, CowPolicy>( words );
+    result.set_cardinality( cardinality );
+    result.set_endpoints( runs.front().begin, runs.back().end );
+    return result;
 }
 
 // A freshly built run container (at least one run, header synced) in the smallest of its three forms: the
