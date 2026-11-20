@@ -325,7 +325,7 @@ struct interop_engine {
         if ( op == set_operation::bit_or || !combine_with_kernel( self, lhs, rhs, op, result ) ) {
             // The operands of an interop call (keys, ranges, views, streams) are not the bitmap-against-bitmap
             // difference: a run container that an array is taken out of keeps its runs, as remove_many_sorted does.
-            result = Bitmap::combine_containers_for_policy( lhs, rhs, op, difference_form::keep_runs );
+            result = Bitmap::template combine_containers_for_policy<difference_form::keep_runs>( lhs, rhs, op );
         }
         if ( demotes_sparse_result( op, and_demotes ) ) { Bitmap::demote_sparse_bitset( result, self.chunks_ ); }
         assert( result.payload_is_unshared() && !result.shares_payload_with( lhs ) && !result.shares_payload_with( rhs ) && "a combine result aliases its operand" );

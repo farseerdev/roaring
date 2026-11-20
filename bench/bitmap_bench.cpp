@@ -9202,7 +9202,7 @@ static void subtract_keeping_runs( Bitmap & receiver, Bitmap const & operand ) {
 template <class Bitmap>
 [[nodiscard]] static Bitmap difference_keeping_runs( Bitmap const & lhs, Bitmap const & rhs ) {
     Bitmap result;
-    lhs.difference_into( rhs, result, frsr::roaring::detail::difference_form::keep_runs );
+    lhs.difference_into_keeping_runs( rhs, result );
     return result;
 }
 
