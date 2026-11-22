@@ -2,7 +2,9 @@
 // bulk_or_repair_after_lazy) against CRoaring's roaring_bitmap_lazy_or_inplace( acc, operand, true ) followed by
 // roaring_bitmap_repair_after_lazy: the same sources folded in the same order, for every pair of accumulator chunk
 // kind and operand chunk kind (run, array, bitset, full-domain run), must end with the same values and the same
-// number of containers of each kind. A chunk only one side has is part of every case.
+// number of containers of each kind. A chunk only one side has is part of every case. Sources whose union is a whole
+// chunk are folded as well: a bitset-with-bitset step that completes the chunk ends in the full run, a step of an
+// array or a run that completes a bitset ends in a bitset.
 
 #include <frsr/roaring/bitmap.hpp>
 
@@ -91,6 +93,7 @@ struct croaring {
         roaring_bitmap_run_optimize( r );
     }
     croaring() : r{ roaring_bitmap_create() } {}
+    explicit croaring( roaring_bitmap_t * const owned ) : r{ owned } {}
     croaring( croaring const & ) = delete;
     ~croaring() { roaring_bitmap_free( r ); }
 
@@ -115,7 +118,11 @@ protected:
         for ( std::uint32_t index{ 0 }; index < operand_count; ++index ) {
             sources.push_back( source_of( operand, index + 1, 2 ) );
         }
+        expect_same_as_reference( sources, what );
+    }
 
+    // The sources fold in order into the empty accumulator in both libraries.
+    static void expect_same_as_reference( std::vector<values_t> const & sources, std::string const & what ) {
         Bitmap ours;
         croaring reference;
         for ( auto const & source : sources ) {
@@ -124,6 +131,11 @@ protected:
             croaring const source_reference{ source };
             roaring_bitmap_lazy_or_inplace( reference.r, source_reference.r, true );
         }
+        repair_and_expect_same( ours, reference, what );
+    }
+
+    // Both accumulators are repaired and must then hold the same values in the same number of containers of each kind.
+    static void repair_and_expect_same( Bitmap & ours, croaring & reference, std::string const & what ) {
         ours.bulk_or_repair_after_lazy();
         roaring_bitmap_repair_after_lazy( reference.r );
 
@@ -152,6 +164,76 @@ TYPED_TEST( LazyUnionConversionCrosscheck, every_accumulator_and_operand_kind_en
             }
         }
     }
+}
+
+// Values of chunk `key` that satisfy the predicate.
+template <typename Predicate>
+[[nodiscard]] values_t chunk_where( std::uint32_t const key, Predicate const & predicate ) {
+    values_t values;
+    for ( std::uint32_t value{ 0 }; value < 65'536; ++value ) {
+        if ( predicate( value ) ) {
+            values.push_back( ( key << 16 ) + value );
+        }
+    }
+    return values;
+}
+
+TYPED_TEST( LazyUnionConversionCrosscheck, two_bitsets_that_complete_a_chunk_end_in_the_full_run ) {
+    auto const thirds{ chunk_where( 0, []( std::uint32_t const value ) { return value % 3U != 0U; } ) };
+    auto const rest  { chunk_where( 0, []( std::uint32_t const value ) { return value % 3U == 0U; } ) };
+    auto const some  { chunk_where( 0, []( std::uint32_t const value ) { return value % 7U == 0U; } ) };
+    TestFixture::expect_same_as_reference( { thirds, rest }, "bitset, then its complement" );
+    TestFixture::expect_same_as_reference( { rest, thirds }, "bitset, then its complement, the other way round" );
+    TestFixture::expect_same_as_reference( { thirds, rest, some }, "the complete chunk meets a further bitset" );
+    TestFixture::expect_same_as_reference( { some, thirds, rest }, "a bitset completed by the second of two" );
+}
+
+TYPED_TEST( LazyUnionConversionCrosscheck, an_array_or_a_run_that_completes_a_bitset_leaves_a_bitset ) {
+    auto const without_missing{ chunk_where( 0, []( std::uint32_t const value ) { return value % 17U != 5U; } ) };
+    auto const missing        { chunk_where( 0, []( std::uint32_t const value ) { return value % 17U == 5U; } ) };
+    TestFixture::expect_same_as_reference( { without_missing, missing }, "bitset completed by an array" );
+
+    auto const dense   { chunk_where( 0, []( std::uint32_t const value ) { return value >= 30'000U || value % 3U != 0U; } ) };
+    auto const stretch { chunk_where( 0, []( std::uint32_t const value ) { return value < 30'000U; } ) };
+    TestFixture::expect_same_as_reference( { dense, stretch }, "bitset completed by a run" );
+}
+
+// A source that holds a whole chunk as a bitset (the plain union of two bitsets leaves one in both libraries): no
+// counting step completes the chunk in the fold, so it stays a bitset, also when a further bitset is folded into it.
+TYPED_TEST( LazyUnionConversionCrosscheck, a_whole_chunk_bitset_source_stays_a_bitset ) {
+    auto const thirds{ chunk_where( 0, []( std::uint32_t const value ) { return value % 3U != 0U; } ) };
+    auto const rest  { chunk_where( 0, []( std::uint32_t const value ) { return value % 3U == 0U; } ) };
+    auto const some  { chunk_where( 0, []( std::uint32_t const value ) { return value % 7U == 0U; } ) };
+    auto const whole_ours{ TestFixture::bitmap_of( thirds ) | TestFixture::bitmap_of( rest ) };
+    croaring const thirds_reference{ thirds };
+    croaring const rest_reference  { rest   };
+    croaring const whole_reference { roaring_bitmap_or( thirds_reference.r, rest_reference.r ) };
+    roaring_statistics_t whole_stats{};
+    roaring_bitmap_statistics( whole_reference.r, &whole_stats );
+    ASSERT_EQ( whole_ours.statistics().bitset_containers, 1U );
+    ASSERT_EQ( whole_stats.n_bitset_containers, 1U );
+    for ( auto const further : { false, true } ) {
+        TypeParam ours;
+        croaring  reference;
+        ours.bulk_or_intermediate( whole_ours, lazy_union_conversion::bitset );
+        roaring_bitmap_lazy_or_inplace( reference.r, whole_reference.r, true );
+        if ( further ) {
+            ours.bulk_or_intermediate( TestFixture::bitmap_of( some ), lazy_union_conversion::bitset );
+            croaring const some_reference{ some };
+            roaring_bitmap_lazy_or_inplace( reference.r, some_reference.r, true );
+        }
+        TestFixture::repair_and_expect_same( ours, reference, further ? "whole-chunk bitset source, then a bitset" : "whole-chunk bitset source" );
+    }
+}
+
+TYPED_TEST( LazyUnionConversionCrosscheck, a_chunk_completed_in_one_chunk_beside_others_that_are_not ) {
+    auto first { chunk_where( 0, []( std::uint32_t const value ) { return value % 3U != 0U; } ) };
+    auto second{ chunk_where( 0, []( std::uint32_t const value ) { return value % 3U == 0U; } ) };
+    auto const other_a{ chunk_where( 1, []( std::uint32_t const value ) { return value % 5U == 0U; } ) };
+    auto const other_b{ chunk_where( 1, []( std::uint32_t const value ) { return value % 5U == 1U; } ) };
+    first.insert( first.end(), other_a.begin(), other_a.end() );
+    second.insert( second.end(), other_b.begin(), other_b.end() );
+    TestFixture::expect_same_as_reference( { first, second }, "one chunk completed, one not" );
 }
 
 }  // namespace

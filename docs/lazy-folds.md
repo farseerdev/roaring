@@ -22,6 +22,11 @@ operand replaces the accumulator chunk. Chunks only one side has are copied or l
 the finisher, so after `bulk_or_repair_after_lazy` such a chunk is an array below the array limit and a bitset
 otherwise; `bulk_or_finish_keep_bitsets` keeps the bitset at any size.
 
+A step that ORs a bitset into a bitset counts the result, with or without the conversion. When that count is the
+whole chunk, the chunk becomes the full run at that step, as in CRoaring, and later steps skip it. No other step
+counts: a chunk that an array or a run completes, or a whole-chunk bitset copied from an operand, stays a bitset
+through every finisher.
+
 The default, `lazy_union_conversion::none`, merges a run accumulator with a run or array operand into runs, which the
 finishers re-decide. It is the form to use when the accumulator chunks are few and sparse, since the conversion
 costs an 8 KB block per converted chunk.

@@ -1245,6 +1245,8 @@ public:
     // popcount when the header is already live).
     // Where a copy shares the chunk table, a table a copy holds is made this bitmap's own first, which allocates.
     void repair_cardinality() noexcept( !table_sharing || detail::allocation_failure_terminates );
+    // Makes the count of a bitset exact when a nocard lazy word kernel left it stale: counts its words.
+    static void settle_bitset_cardinality( handle_type & slot ) noexcept;
 
     // The state a lazy fold leaves: size_ and the counts of the bitsets it dirtied are not known. size_ then
     // holds a value no size can reach (the top bit; the half below it absorbs what operations subtract), so that an operation which adds to it or subtracts from it keeps it

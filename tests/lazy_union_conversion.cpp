@@ -106,6 +106,10 @@ protected:
         ASSERT_EQ( stats.container_count(), 1U ) << what;
         if ( full_run_reached ) {
             EXPECT_EQ( stats.run_containers, 1U ) << what;
+        } else if ( accumulator.size() == chunk_size ) {
+            // The whole chunk through other operands: the full run when a bitset-with-bitset step completed it, a bitset
+            // when an array or a run completed it, as the reference ends it (the crosscheck pins which).
+            EXPECT_EQ( stats.run_containers + stats.bitset_containers, 1U ) << what;
         } else if ( accumulator.size() < array_limit ) {
             EXPECT_EQ( stats.array_containers, 1U ) << what;
         } else {
@@ -261,8 +265,11 @@ TYPED_TEST( LazyUnionConversion, random_operands_give_the_plain_union ) {
                 }
                 return TestFixture::runs_of( ranges, key );
             }
-            case 7: case 8:
-                return TestFixture::bitset_of( pick( 0, 5 ), pick( 2, 9 ), key );
+            case 7: case 8: {
+                auto const first{ pick( 0, 5 ) };
+                auto const step { pick( 2, 9 ) };
+                return TestFixture::bitset_of( first, step, key );
+            }
             default:
                 full_run = true;
                 return TestFixture::runs_of( { { 0, chunk_size - 1U } }, key );
@@ -285,7 +292,7 @@ TYPED_TEST( LazyUnionConversion, random_operands_give_the_plain_union ) {
         }
         auto const repaired{ TestFixture::fold( operands, lazy_union_conversion::bitset, finisher::repair ) };
         // A full-domain run that is not the first operand reaches the chunk's end as that run; one that comes first
-        // is a known-full accumulator and stays; a union that is the whole chunk through other operands is a bitset.
+        // is a known-full accumulator and stays; a union that is the whole chunk through other operands is the full run or a bitset.
         TestFixture::expect_kind_after_repair( repaired, full_run, "random" );
         converted_kinds += repaired.statistics().bitset_containers;
         auto const unconverted{ TestFixture::fold( operands, lazy_union_conversion::none, finisher::repair ) };

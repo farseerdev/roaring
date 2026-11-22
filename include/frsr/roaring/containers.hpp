@@ -439,6 +439,19 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
+// A run handle holding the whole low domain as its one run.
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> full_run_handle() {
+    using low_type = typename Layout::low_type;
+    auto result{ container_handle<Layout, CowPolicy>::make_run() };
+    auto ref{ result.as_run() };
+    ::frsr::roaring::run<low_type> const whole{ low_type{ 0 }, std::numeric_limits<low_type>::max() };
+    ref.runs.assign( { &whole, 1 } );
+    result.set_cardinality( static_cast<std::uint32_t>( Layout::low_domain_size ) );
+    result.set_endpoints( whole.begin, whole.end );
+    return result;
+}
+
 // Exact CRoaring container_is_full: true only when the header still knows the
 // container is saturated. A bitset whose count is stale answers from the count it holds, which is never
 // above the true one (see mark_cardinality_stale), so it says full only when it is, and says no
