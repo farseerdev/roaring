@@ -1480,8 +1480,35 @@ inline void xor_runs_into_bitset_inplace(
     lhs.mark_endpoints_stale();
 }
 
+// Sets (`Set`) or clears the bits of one run that spans several words, and returns how many bits changed.
+template <bool Set>
+[[ gnu::noinline ]] std::size_t apply_run_over_words( std::uint64_t * const words, std::uint32_t const begin, std::uint32_t const end ) noexcept {
+    std::size_t const first_word{ begin / 64U };
+    std::size_t const last_word { end   / 64U };
+    auto const first_mask{ ~std::uint64_t{ 0 } << ( begin % 64U ) };
+    auto const last_mask { ~std::uint64_t{ 0 } >> ( ~end & 63U ) };
+    std::size_t changed{ 0 };
+    auto const apply{ [ & ]( std::size_t const index, std::uint64_t const mask ) noexcept {
+        auto const old{ words[ index ] };
+        if constexpr ( Set ) {
+            changed += static_cast<std::size_t>( std::popcount( mask & ~old ) );
+            words[ index ] = old | mask;
+        } else {
+            changed += static_cast<std::size_t>( std::popcount( mask & old ) );
+            words[ index ] = old & ~mask;
+        }
+    } };
+    apply( first_word, first_mask );
+    for ( auto index{ first_word + 1U }; index < last_word; ++index ) {
+        apply( index, ~std::uint64_t{ 0 } );
+    }
+    apply( last_word, last_mask );
+    return changed;
+}
+
 // Sets (`Set`) or clears every bit of every run in a bitset's own words, keeping the cardinality exact by
-// the bits that change.
+// the bits that change. A run inside one word, which is the usual run of a many-run container, is decided by one
+// xor of its ends and takes one mask; a longer run goes through apply_run_over_words.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:run_bitset_container_union
 // [croaring-ref] deps/croaring/src/containers/mixed_andnot.c:bitset_run_container_andnot
 template <bool Set, typename Layout, typename CowPolicy = cow_value_semantics>
@@ -1490,18 +1517,28 @@ inline void apply_runs_to_bitset_inplace(
     run_cref<Layout, CowPolicy> const rhs
 ) noexcept {
     settle_stale_cardinality( lhs );
-    auto & words{ lhs.words.as_array() };
+    auto * const words{ lhs.words.as_array().data() };
     std::size_t changed{ 0 };
-    for_each_run_word_mask<Layout, CowPolicy>( rhs, [ & ]( std::size_t const index, std::uint64_t const mask ) noexcept {
-        auto & word{ words[ index ] };
-        if constexpr ( Set ) {
-            changed += static_cast<std::size_t>( std::popcount( mask & ~word ) );
-            word |= mask;
-        } else {
-            changed += static_cast<std::size_t>( std::popcount( mask & word ) );
-            word &= ~mask;
+    auto const * run { rhs.runs.data() };
+    auto const * const last{ run + rhs.runs.size() };
+    for ( ; run != last; ++run ) {
+        std::uint32_t const begin{ run->begin };
+        std::uint32_t const end  { run->end   };
+        if ( ( ( begin ^ end ) >> 6U ) != 0U ) [[ unlikely ]] {
+            changed += apply_run_over_words<Set>( words, begin, end );
+            continue;
         }
-    } );
+        auto const mask{ ( ~std::uint64_t{ 0 } << ( begin & 63U ) ) & ( ~std::uint64_t{ 0 } >> ( ~end & 63U ) ) };
+        auto * const word{ words + ( begin >> 6U ) };
+        auto const old{ *word };
+        if constexpr ( Set ) {
+            changed += static_cast<std::size_t>( std::popcount( mask & ~old ) );
+            *word = old | mask;
+        } else {
+            changed += static_cast<std::size_t>( std::popcount( mask & old ) );
+            *word = old & ~mask;
+        }
+    }
     if constexpr ( Set ) {
         lhs.cardinality += static_cast<std::uint32_t>( changed );
     } else {

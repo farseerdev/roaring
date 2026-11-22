@@ -604,6 +604,31 @@ template <typename Layout, typename CowPolicy>
     return words;
 }
 
+// Sets the bits begin..end (inclusive): the end words take a partial mask and the words between are stored whole, two
+// at a time, the second of the last pair possibly being the end word, which is stored last from the value read before.
+// [croaring-ref] deps/croaring/include/roaring/bitset_util.h:bitset_set_lenrange
+template <typename Layout>
+[[ gnu::always_inline ]] inline void set_range_in_words(
+    word_array<Layout> & words,
+    typename Layout::low_type const begin,
+    typename Layout::low_type const end
+) noexcept {
+    std::uint32_t const first_word{ std::uint32_t{ begin } >> 6U };
+    std::uint32_t const last_word { std::uint32_t{ end   } >> 6U };
+    auto const first_mask{ std::numeric_limits<std::uint64_t>::max() << ( begin & 63U ) };
+    auto const last_mask { std::numeric_limits<std::uint64_t>::max() >> ( ~std::uint32_t{ end } & 63U ) };
+    if ( first_word == last_word ) {
+        words[ first_word ] |= first_mask & last_mask;
+        return;
+    }
+    auto const last_old{ words[ last_word ] };
+    words[ first_word ] |= first_mask;
+    for ( auto index{ first_word + 1U }; index < last_word; index += 2U ) {
+        words[ index ] = words[ index + 1U ] = std::numeric_limits<std::uint64_t>::max();
+    }
+    words[ last_word ] = last_old | last_mask;
+}
+
 template <typename Layout>
 inline void apply_range_to_words(
     word_array<Layout> & words,
@@ -932,7 +957,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 // A bitset handle holding the given runs (disjoint, ascending), which are set range by range into the zeroed words
 // of the handle itself. The count is the sum of the run lengths.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> bitset_handle_from_runs( std::span<::frsr::roaring::run<typename Layout::low_type> const> const runs ) {
+[[nodiscard, gnu::noinline]] inline container_handle<Layout, CowPolicy> bitset_handle_from_runs( std::span<::frsr::roaring::run<typename Layout::low_type> const> const runs ) {
     if ( runs.empty() ) {
         return container_handle<Layout, CowPolicy>{};
     }
@@ -941,7 +966,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto & words{ bitset.words.as_array() };
     auto cardinality{ std::uint32_t{ 0 } };
     for ( auto const & current : runs ) {
-        apply_range_to_words<Layout>( words, current.begin, current.end, range_operation::add );
+        set_range_in_words<Layout>( words, current.begin, current.end );
         cardinality += static_cast<std::uint32_t>( current.end - current.begin ) + 1U;
     }
     result.set_cardinality( cardinality );
