@@ -1263,8 +1263,8 @@ void or_bitset_bitset_inplace_lazy(
 }
 
 // Bulk-union bitset×bitset step with live cardinality (CRoaring's
-// bitset_container_or under LAZY_OR_BITSET_CONVERSION_TO_FULL, minus the
-// bitset→full-run conversion). Keeping cardinality exact lets container_is_known_full
+// bitset_container_or under LAZY_OR_BITSET_CONVERSION_TO_FULL; the caller makes the
+// bitset→full-run conversion from the count). Keeping cardinality exact lets container_is_known_full
 // fire on later folds once a chunk saturates. noinline: inlining this into the
 // bulk_or spine previously MidSkew-regressed via i-cache (measured 1.14).
 template <typename Layout, typename CowPolicy = cow_value_semantics>

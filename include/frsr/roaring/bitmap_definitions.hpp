@@ -773,13 +773,18 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::repair_cardinality() no
     }
     size_ = 0;
     for ( auto & slot : chunks_.slots() ) {
-        if ( slot.holds_bitset() && !slot.cardinality_valid() ) {
-            auto bitset{ slot.as_bitset() };
-            auto const & words{ bitset.words.as_array() };
-            bitset.cardinality = static_cast<std::uint32_t>( detail::popcount_words( words.data(), words.size() ) );
-            bitset.mark_endpoints_stale();
-        }
+        settle_bitset_cardinality( slot );
         size_ += detail::container_size( slot );
+    }
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::settle_bitset_cardinality( handle_type & slot ) noexcept {
+    if ( slot.holds_bitset() && !slot.cardinality_valid() ) {
+        auto bitset{ slot.as_bitset() };
+        auto const & words{ bitset.words.as_array() };
+        bitset.cardinality = static_cast<std::uint32_t>( detail::popcount_words( words.data(), words.size() ) );
+        bitset.mark_endpoints_stale();
     }
 }
 
@@ -1355,6 +1360,14 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap
     auto const & rhs{ other.chunks_ };
     auto pos1{ chunks_.begin() };
     auto pos2{ rhs.begin() };
+    // The bitset-with-bitset step counts, so it knows when it has completed the chunk, and the chunk then becomes the
+    // full run. No other step counts: a chunk that an array or a run completes stays a bitset through the repair.
+    // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, bitset)
+    auto const full_run_if_completed{ []( handle_type & accumulator ) {
+        if ( accumulator.stored_cardinality() == layout_type::low_domain_size ) [[unlikely]] {
+            accumulator = detail::full_run_handle<layout_type, CowPolicy>();
+        }
+    } };
     while ( pos1 != chunks_.end() && pos2 != rhs.end() ) {
         auto const left_key { chunks_.key( pos1 ) };
         auto const right_key{ rhs.key( pos2 ) };
@@ -1420,6 +1433,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap
             // saturate mid-fold become known-full for later skips. nocard
             // lazy OR left for non-bulk callers.
             detail::or_bitset_bitset_inplace_bulk<layout_type>( left_container.as_bitset(), right_container.as_bitset() );
+            full_run_if_completed( left_container );
             ++pos1;
             ++pos2;
             continue;
@@ -1464,6 +1478,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap
                 auto left_bitset{ left_container.as_bitset() };
                 if ( right_is_bitset ) {
                     detail::or_bitset_bitset_inplace_bulk<layout_type>( left_bitset, right_container.as_bitset() );
+                    full_run_if_completed( left_container );
                 } else {
                     detail::or_array_into_bitset_inplace<true, layout_type>( left_bitset, right_container.as_array() );
                 }
@@ -1527,18 +1542,28 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_repair_after_la
             return;
         }
     }
-    repair_cardinality();
+    // The reference's repair of every chunk in one walk: a bitset gets its count, and is an array below the array limit,
+    // a bitset at any count above it (a full one too); a run is re-decided.
+    // [croaring-ref] include/roaring/containers/containers.h:container_repair_after_lazy
+    if constexpr ( table_sharing ) {
+        unshare();
+    }
+    size_ = 0;
     for ( auto & slot : chunks_.slots() ) {
-        if ( slot.holds_bitset() && slot.cardinality() < array_to_bitset_threshold ) {
-            auto array{ detail::array_from_bitset<layout_type, CowPolicy>(
-                std::as_const( slot ).as_bitset(),
-                slot.cardinality()
-            ) };
-            chunks_.retire( std::move( slot ) );
-            slot = std::move( array );
+        if ( slot.holds_bitset() ) {
+            settle_bitset_cardinality( slot );
+            if ( slot.cardinality() < array_to_bitset_threshold ) {
+                auto array{ detail::array_from_bitset<layout_type, CowPolicy>(
+                    std::as_const( slot ).as_bitset(),
+                    slot.cardinality()
+                ) };
+                chunks_.retire( std::move( slot ) );
+                slot = std::move( array );
+            }
         } else if ( slot.holds_run() ) {
             slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
         }
+        size_ += detail::container_size( slot );
     }
 }
 
