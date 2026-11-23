@@ -1043,14 +1043,25 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     settle_stale_cardinality( lhs );
     auto & words{ lhs.words.as_array() };
     std::size_t removed{ 0 };
-    // One load and one store per value: the bit that was set shows as the difference of the word before and after.
+    // One load and one store per value; the bit that was set is read out of the word before it is cleared, which is
+    // one bit-test-and-reset whose carry is the old bit. GCC does not form it from the portable loop and has no
+    // builtin for it, so there the instruction pair is written out.
+    // [croaring-ref] deps/croaring/src/bitset_util.c:_asm_bitset_clear_list
     for ( auto const value : values.values ) {
-        auto const word_index{ static_cast<std::size_t>( value ) >> 6U };
-        auto const bit       { static_cast<unsigned>( value ) & 63U };
-        auto const before    { words[ word_index ] };
-        auto const after     { before & ~( std::uint64_t{ 1 } << bit ) };
-        words[ word_index ] = after;
-        removed += static_cast<std::size_t>( ( before ^ after ) >> bit );
+#if defined( __GNUC__ ) && !defined( __clang__ ) && defined( __x86_64__ )
+        std::uint64_t const position{ value };
+        auto &              word    { words[ position >> 6U ] };
+        auto                loaded  { word };
+        asm( "btr %[position], %[loaded]\n\tadc $0, %[removed]" : [ loaded ] "+r"( loaded ), [ removed ] "+r"( removed ) : [ position ] "r"( position ) : "cc" );
+        word = loaded;
+#else
+        std::uint32_t const position{ value };
+        auto &              word    { words[ position >> 6U ] };
+        auto const          bit     { position & 63U };
+        auto const          before  { word };
+        removed += static_cast<std::size_t>( ( before >> bit ) & 1U );
+        word = before & ~( std::uint64_t{ 1 } << bit );
+#endif
     }
     lhs.cardinality -= static_cast<std::uint32_t>( removed );
     lhs.mark_endpoints_stale();
