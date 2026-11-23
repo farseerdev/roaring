@@ -1169,21 +1169,23 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
                 // bodies inline in the walk cost the bitset-heavy witness ~4% (spine
                 // i-cache footprint), same mechanism as the AVX-512 in-place dispatch
                 // finding in bitset_ops.hpp.
-                [ & ] [[ gnu::noinline ]] () {
-                    auto const & array_side{ left_is_array ? std::as_const( left_container ) : right_container };
-                    auto const & run_side  { left_is_array ? right_container : std::as_const( left_container ) };
-                    // Full-domain run (a storage-optimize()d saturated chunk — the
-                    // common accumulator seed): the intersection IS the array side, so
-                    // share its payload via a CoW handle copy instead of galloping and
-                    // memcpy-ing it into a fresh container (CRoaring clones here; the
-                    // CoW copy is strictly cheaper). Mirrors intersect_run_run's
-                    // is_full fast path and the saturated-bitset arm above.
-                    if ( detail::container_is_known_full<layout_type, CowPolicy>( run_side ) ) {
-                        if ( auto const count{ static_cast<size_type>( array_side.as_array().values.size() ) }; count != 0 ) {
-                            emit( left_key, handle_type{ array_side }, count );
-                        }
-                        return;
+                auto const & array_side{ left_is_array ? std::as_const( left_container ) : right_container };
+                auto const & run_side  { left_is_array ? right_container : std::as_const( left_container ) };
+                // Full-domain run (a storage-optimize()d saturated chunk — the
+                // common accumulator seed): the intersection IS the array side, so
+                // share its payload via a CoW handle copy instead of galloping and
+                // memcpy-ing it into a fresh container (CRoaring clones here; the
+                // CoW copy is strictly cheaper). Mirrors intersect_run_run's
+                // is_full fast path and the saturated-bitset arm above, and like that arm it
+                // stays in the walk: only the kernel below is outlined.
+                if ( detail::container_is_known_full<layout_type, CowPolicy>( run_side ) ) {
+                    if ( auto const count{ static_cast<size_type>( array_side.as_array().values.size() ) }; count != 0 ) {
+                        emit( left_key, handle_type{ array_side }, count );
                     }
+                    ++left;
+                    continue;
+                }
+                [ & ] [[ gnu::noinline ]] () {
                     auto result{ open_result( detail::container_kind::array ) };
                     auto result_array{ result.handle->as_array() };
                     detail::filter_array_run_into<layout_type>( array_side.as_array(), run_side.as_run(), result_array.values );
