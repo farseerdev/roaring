@@ -1354,6 +1354,24 @@ template <typename Layout, typename CowPolicy, typename RunSelectionPolicy = run
         }
         return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
     }
+    if ( op == range_operation::add && ( container.cardinality() == 0 || container.kind() == container_kind::run ) ) {
+        // A range is a run: an absent chunk takes it as one (the two values an array holds apart), and a run
+        // container merges it into its runs, in place by the sole holder and on a copy for a shared one.
+        // [croaring-ref] deps/croaring/include/roaring/containers/containers.h:container_add_range
+        if ( container.cardinality() == 0 ) {
+            if ( static_cast<std::size_t>( end ) - begin < 2U ) {
+                std::array<low_type, 2> const values{ begin, end };
+                return handle_type::make_array_from_sorted( { values.data(), begin == end ? 1U : 2U } );
+            }
+            auto result{ handle_type::make_run() };
+            auto ref{ result.as_run() };
+            ref.runs.push_back( ::frsr::roaring::run<low_type>{ begin, end } );
+            ref.sync_header();
+            return result;
+        }
+        container.as_run().add_closed_range( begin, end );
+        return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
+    }
     if ( op != range_operation::flip ) {
         auto words{ words_from_container<Layout>( container ) };
         apply_range_to_words<Layout>( words, begin, end, op );

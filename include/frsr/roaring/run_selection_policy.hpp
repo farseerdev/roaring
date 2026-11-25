@@ -13,6 +13,9 @@
 // optimize_for_storage() compaction path regardless of this policy — exactly
 // mirroring CRoaring, which never auto-creates run containers during normal
 // insert/merge and only run-encodes via an explicit run_optimize()-style call.
+// A range is the exception under either policy, as it is in CRoaring: a range
+// added to an absent chunk is a run, and one added to a run container stays in
+// its runs.
 //
 //   run_selection_lazy  — never auto-picks run encoding outside optimize()/
 //                         optimize_for_storage(); CRoaring parity. Best for data
