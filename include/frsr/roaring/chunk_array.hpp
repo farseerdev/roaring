@@ -529,19 +529,6 @@ public:
     }
 
 private:
-    // `condition ? if_true : if_false`, kept a conditional move where the compiler is told how to: in a loop it
-    // would otherwise turn it into a branch on the probe.
-    template <typename T>
-    [[nodiscard]] static T select_unpredictable( bool const condition, T const if_true, T const if_false ) noexcept {
-#if defined( __GNUC__ ) && !defined( __clang__ )
-        return __builtin_expect_with_probability( condition, 1, 0.5 ) ? if_true : if_false;
-#elif defined( FRSR_ROARING_HAS_PSI_VM )
-        return psi::vm::unpredictable_select( condition, if_true, if_false );
-#else
-        return condition ? if_true : if_false;
-#endif
-    }
-
     // A table of fewer chunks gets no last-key shortcut in find().
     static constexpr index_type shortcut_min_chunks{ 5 };
 
