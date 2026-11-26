@@ -881,6 +881,7 @@ public:
 
     void flip_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates );
 
+    // f( value ) for every value, in ascending order.
     template <typename F>
     void for_each( F && f ) const {
         // Values come out in order, so the chunks must be in order first: a wide
