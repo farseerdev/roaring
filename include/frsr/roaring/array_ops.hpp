@@ -1194,6 +1194,23 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
+// Whether two sorted arrays share a value among the first few a stepping merge meets: a cheap sign that they overlap,
+// for a caller that has a right path either way.
+template <typename T>
+[[ nodiscard ]] inline bool share_an_early_value( T const * const a, std::size_t const sa, T const * const b, std::size_t const sb ) noexcept {
+    constexpr std::size_t steps{ 16 };
+    std::size_t i{ 0 }, j{ 0 };
+    for ( std::size_t step{ 0 }; step < steps && i < sa && j < sb; ++step ) {
+        T const x{ a[ i ] }, y{ b[ j ] };
+        if ( x == y ) {
+            return true;
+        }
+        i += ( x < y );
+        j += ( y < x );
+    }
+    return false;
+}
+
 // Scalar forward merge of two sorted uint16 arrays into `out` (sa + sb slots, with union_sorted_scalar's aliasing:
 // the vector union's in-place tail writes below the unread part of `b`). Returns the count. The vector union's tail is
 // a few values against the rest of the longer array: the walk stops when the few run out and copies the rest, so there
@@ -1300,6 +1317,25 @@ inline std::size_t union_sorted_uint16(
         pb += !take_a;
         bitonic_merge32( v, vmax, vmin, vmax );
         o += emit_unique16( vmin, o, last );
+    }
+
+    // One side has no whole block left. The blocks of the other keep entering the machine for as long as the loop
+    // above would have chosen them: while they begin at or below the first value the exhausted side still holds, and
+    // to the end when it holds none. A short side of a block or two would otherwise leave most of the long one to the
+    // scalar merges below.
+    {
+        bool const a_exhausted{ pa == blocks_a };
+        auto const * const blocks{ a_exhausted ? b : a };
+        auto & at{ a_exhausted ? pb : pa };
+        std::size_t const block_count{ a_exhausted ? blocks_b : blocks_a };
+        auto const * const left{ a_exhausted ? a + W * pa : b + W * pb };
+        bool const none_left{ ( a_exhausted ? sa - W * pa : sb - W * pb ) == 0 };
+        while ( at < block_count && ( none_left || blocks[ W * at ] <= *left ) ) {
+            __m512i const v{ _mm512_loadu_si512( blocks + W * at ) };
+            ++at;
+            bitonic_merge32( v, vmax, vmin, vmax );
+            o += emit_unique16( vmin, o, last );
+        }
     }
 
     // The ragged tail: the block still held in vmax (which may hold a value twice,

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <random>
 #include <span>
 #include <tuple>
@@ -752,6 +753,31 @@ TEST(FrsrRoaringCrosscheck, UnionArraysSimdMatchesCRoaring) {
     check( range( 65536U - 600U, 65536U ), range( 65536U - 1200U, 65536U - 300U ) );  // ends at the chunk's last value 65535
     check( range( 0U, 64U ), {} );                              // empty rhs
     check( {}, range( 0U, 64U ) );                              // empty lhs
+
+    // A short side that runs out of whole blocks while the long side still has many: with nothing left over, with
+    // values left over among the long side's remaining blocks, lying before them, lying after them, and sharing values.
+    check( range( 0U, 60000U, 1875U ), range( 3U, 60000U, 20U ) );     // one block spread over the long side
+    check( range( 0U, 60000U, 1500U ), range( 3U, 60000U, 20U ) );     // one block and 8 values left over, spread
+    check( range( 0U, 60000U, 600U ), range( 7U, 60000U, 30U ) );      // three blocks and 4 left over
+    check( range( 100U, 3000U, 40U ), range( 0U, 60000U, 20U ) );      // short side within the start, values shared
+    check( range( 50000U, 60000U, 100U ), range( 0U, 60000U, 20U ) );  // short side within the end, values shared
+    check( range( 61000U, 61040U ), range( 0U, 60000U, 20U ) );        // short side wholly after the long one
+    {
+        std::mt19937 generator{ 20261126U };
+        std::vector<std::uint32_t> domain( 65536U );
+        std::iota( domain.begin(), domain.end(), 0U );
+        auto const draw{ [ & ]( std::size_t const count ) {
+            std::shuffle( domain.begin(), domain.end(), generator );
+            std::vector<std::uint32_t> values( domain.begin(), domain.begin() + static_cast<std::ptrdiff_t>( count ) );
+            std::ranges::sort( values );
+            return values;
+        } };
+        for ( std::size_t const few : { 32U, 33U, 47U, 64U, 95U, 129U, 500U } ) {
+            for ( std::size_t const many : { 64U, 250U, 1000U, 3500U } ) {
+                check( draw( few ), draw( many ) );
+            }
+        }
+    }
 
     // Scattered arrays with many equal values at irregular positions.
     std::vector<std::uint32_t> sparse_a, sparse_b;
