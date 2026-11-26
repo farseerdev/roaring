@@ -2538,9 +2538,10 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_array_union_contai
         return result_handle;
     }
     if constexpr ( supports_bitset_container ) {
-        if ( lhs.values.size() + rhs.values.size() == array_to_bitset_threshold ) {
-            // The reference merges arrays of up to this many values in all, its arrays holding one more than these:
-            // the pair is merged likewise, and is a bitset only when the two share no value.
+        if ( lhs.values.size() + rhs.values.size() == array_to_bitset_threshold && detail::share_an_early_value( lhs.values.data(), lhs.values.size(), rhs.values.data(), rhs.values.size() ) ) {
+            // The reference merges arrays of up to this many values in all, its arrays holding one more than these.
+            // A pair seen to share a value is merged likewise: its union is an array. A pair that shows none in its
+            // first values is most likely disjoint, a bitset, and takes the path below, which is right either way.
             detail::union_array_array_to_vector<layout_type>( lhs, rhs, scratch );
             return make_fast_container_from_scratch_reusing( store, scratch );
         }

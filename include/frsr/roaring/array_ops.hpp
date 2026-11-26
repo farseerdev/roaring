@@ -1194,6 +1194,23 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
+// Whether two sorted arrays share a value among the first few a stepping merge meets: a cheap sign that they overlap,
+// for a caller that has a right path either way.
+template <typename T>
+[[ nodiscard ]] inline bool share_an_early_value( T const * const a, std::size_t const sa, T const * const b, std::size_t const sb ) noexcept {
+    constexpr std::size_t steps{ 16 };
+    std::size_t i{ 0 }, j{ 0 };
+    for ( std::size_t step{ 0 }; step < steps && i < sa && j < sb; ++step ) {
+        T const x{ a[ i ] }, y{ b[ j ] };
+        if ( x == y ) {
+            return true;
+        }
+        i += ( x < y );
+        j += ( y < x );
+    }
+    return false;
+}
+
 // Scalar forward merge of two sorted uint16 arrays into `out` (sa + sb slots, with union_sorted_scalar's aliasing:
 // the vector union's in-place tail writes below the unread part of `b`). Returns the count. The vector union's tail is
 // a few values against the rest of the longer array: the walk stops when the few run out and copies the rest, so there
