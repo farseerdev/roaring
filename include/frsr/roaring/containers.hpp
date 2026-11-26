@@ -626,8 +626,9 @@ template <typename Layout, typename CowPolicy>
     return words;
 }
 
-// Sets the bits begin..end (inclusive): the end words take a partial mask and the words between are stored whole, two
-// at a time, the second of the last pair possibly being the end word, which is stored last from the value read before.
+// Sets the bits begin..end (inclusive): the end words take a partial mask and the words between are stored whole. A
+// range inside one word, or ending in the next, is the short path: lists of many short runs are the ones whose
+// ranges cost more than their stores.
 // [croaring-ref] deps/croaring/include/roaring/bitset_util.h:bitset_set_lenrange
 template <typename Layout>
 [[ gnu::always_inline ]] inline void set_range_in_words(
@@ -635,20 +636,19 @@ template <typename Layout>
     typename Layout::low_type const begin,
     typename Layout::low_type const end
 ) noexcept {
-    std::uint32_t const first_word{ std::uint32_t{ begin } >> 6U };
-    std::uint32_t const last_word { std::uint32_t{ end   } >> 6U };
+    auto const first_word{ static_cast<std::size_t>( begin ) >> 6U };
+    auto const last_word { static_cast<std::size_t>( end   ) >> 6U };
     auto const first_mask{ std::numeric_limits<std::uint64_t>::max() << ( begin & 63U ) };
-    auto const last_mask { std::numeric_limits<std::uint64_t>::max() >> ( ~std::uint32_t{ end } & 63U ) };
-    if ( first_word == last_word ) {
+    auto const last_mask { std::numeric_limits<std::uint64_t>::max() >> ( ~static_cast<unsigned>( end ) & 63U ) };
+    if ( first_word == last_word ) [[ likely ]] {
         words[ first_word ] |= first_mask & last_mask;
         return;
     }
-    auto const last_old{ words[ last_word ] };
     words[ first_word ] |= first_mask;
-    for ( auto index{ first_word + 1U }; index < last_word; index += 2U ) {
-        words[ index ] = words[ index + 1U ] = std::numeric_limits<std::uint64_t>::max();
+    if ( last_word - first_word > 1U ) {
+        std::memset( &words[ first_word + 1U ], 0xFF, ( last_word - first_word - 1U ) * sizeof( std::uint64_t ) );
     }
-    words[ last_word ] = last_old | last_mask;
+    words[ last_word ] |= last_mask;
 }
 
 template <typename Layout>
@@ -986,10 +986,13 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto result{ container_handle<Layout, CowPolicy>::make_bitset_zeroed() };
     auto bitset{ result.as_bitset() };
     auto & words{ bitset.words.as_array() };
-    auto cardinality{ std::uint32_t{ 0 } };
+    // The lengths are summed in a loop of their own, which is a vector sum, and the ranges set in another.
+    auto cardinality{ static_cast<std::uint32_t>( runs.size() ) };
+    for ( auto const & current : runs ) {
+        cardinality += static_cast<std::uint32_t>( current.end - current.begin );
+    }
     for ( auto const & current : runs ) {
         set_range_in_words<Layout>( words, current.begin, current.end );
-        cardinality += static_cast<std::uint32_t>( current.end - current.begin ) + 1U;
     }
     result.set_cardinality( cardinality );
     result.set_endpoints( runs.front().begin, runs.back().end );
