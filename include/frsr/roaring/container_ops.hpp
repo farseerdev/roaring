@@ -552,9 +552,9 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
             if ( runs.size() * 16U <= card ) {
                 // few runs over many values: two gallops per run count the values it covers
                 for ( auto const & run : runs ) {
-                    ap = gallop_forward<false>( keys, ap, card, static_cast<low_type>( run.begin ) );
+                    ap = gallop_forward_bisecting<false>( keys, ap, card, static_cast<low_type>( run.begin ) );
                     if ( ap == card ) { break; }
-                    auto const past{ gallop_forward<true>( keys, ap, card, static_cast<low_type>( run.end ) ) };
+                    auto const past{ gallop_forward_bisecting<true>( keys, ap, card, static_cast<low_type>( run.end ) ) };
                     count += past - ap;
                     ap = past;
                 }
@@ -569,7 +569,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
                     ++count;
                     ++ap;
                 } else {
-                    ap = gallop_forward<false>( keys, ap, card, static_cast<low_type>( run_list[ run_ix ].begin ) );
+                    ap = gallop_forward_bisecting<false>( keys, ap, card, static_cast<low_type>( run_list[ run_ix ].begin ) );
                 }
             }
             return count;
