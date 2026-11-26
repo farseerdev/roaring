@@ -2,6 +2,7 @@
 
 #include <frsr/roaring/containers.hpp>
 #include <frsr/roaring/hw_info.hpp>
+#include <frsr/roaring/sorted_search.hpp>
 #include <frsr/roaring/tuning.hpp>
 
 #include <algorithm>
@@ -490,6 +491,53 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 }
 #endif  // AArch64 NEON
 
+// Exponential (galloping) forward search: first index in [lo, hi) whose key is >= limit (Greater == false) or > limit
+// (Greater == true). Up to four probes settle a skip of up to three elements with predictable compares; a longer skip
+// costs O(log skip).
+//
+// The elements need not be bare keys: `key_of` projects the compared key out of an element (the run
+// lists are searched by their end), so the run kernels share this search rather than carry their own.
+struct identity_key {
+    template <typename T>
+    [[nodiscard]] constexpr T const & operator()( T const & value ) const noexcept { return value; }
+};
+
+// The key of a run in a sorted run list: its inclusive end, as `Key`.
+template <typename Key>
+struct run_end_key {
+    template <typename Run>
+    [[nodiscard]] constexpr Key operator()( Run const & run ) const noexcept { return static_cast<Key>( run.end ); }
+};
+
+template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
+[[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward(
+    Element const * const keys, std::size_t lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
+) noexcept {
+    auto const below{ [ key_of ]( Element const & element, Key const lim ) noexcept {
+        auto const key{ key_of( element ) };
+        return Greater ? key <= lim : key < lim;
+    } };
+    if ( lo == hi || !below( keys[ lo ], limit ) ) {
+        return lo;
+    }
+    // A skip of up to three elements settles with predictable compares and no search: the dominant
+    // outcome when the key sequence and the limits interleave closely (short runs against an array).
+    // [croaring-ref] deps/croaring/include/roaring/array_util.h:advanceUntil
+    for ( std::size_t offset{ 1 }; offset <= 3; ++offset ) {
+        if ( lo + offset >= hi || !below( keys[ lo + offset ], limit ) ) {
+            return lo + offset;
+        }
+    }
+    lo += 3;
+    std::size_t step{ 1 };
+    while ( lo + step < hi && below( keys[ lo + step ], limit ) ) {
+        lo += step;
+        step <<= 1U;
+    }
+    // keys[lo] is below the limit; the first key that is not lies in (lo, lo + step], or at hi.
+    return first_not_below_in_window( lo, std::min( lo + step, hi ) - lo, [ = ]( std::size_t const at ) noexcept { return below( keys[ at ], limit ); } );
+}
+
 // Skewed sorted-array intersection: when one array is far smaller than the other
 // (CRoaring's exact gate — small_size * 64 < large_size, see
 // array_container_intersection in croaring/src/containers/array.c), binary-search
@@ -565,9 +613,8 @@ template <typename T, typename OutVector>
     }
     for ( ; idx_s < size_small && idx_l < size_large; ++idx_s ) {
         auto const value{ small[ idx_s ] };
-        auto const * const it{ std::lower_bound( large + idx_l, large + size_large, value ) };
-        idx_l = static_cast<std::size_t>( it - large );
-        if ( it != large + size_large && *it == value ) {
+        idx_l = gallop_forward<false>( large, idx_l, size_large, value );
+        if ( idx_l < size_large && large[ idx_l ] == value ) {
             *out++ = value;
             ++idx_l;
         }
@@ -651,58 +698,6 @@ inline std::size_t intersect_sorted_uint16(
 
 } // namespace x86_vp2
 #endif // FRSR_ROARING_VP2
-
-// Exponential (galloping) forward search: first index in [lo, hi) whose key is >= limit (Greater == false) or > limit
-// (Greater == true). Up to four probes settle a skip of up to three elements with predictable compares; a longer skip
-// costs O(log skip).
-//
-// The elements need not be bare keys: `key_of` projects the compared key out of an element (the run
-// lists are searched by their end), so the run kernels share this search rather than carry their own.
-struct identity_key {
-    template <typename T>
-    [[nodiscard]] constexpr T const & operator()( T const & value ) const noexcept { return value; }
-};
-
-// The key of a run in a sorted run list: its inclusive end, as `Key`.
-template <typename Key>
-struct run_end_key {
-    template <typename Run>
-    [[nodiscard]] constexpr Key operator()( Run const & run ) const noexcept { return static_cast<Key>( run.end ); }
-};
-
-template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
-[[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward(
-    Element const * const keys, std::size_t lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
-) noexcept {
-    auto const below{ [ key_of ]( Element const & element, Key const lim ) noexcept {
-        auto const key{ key_of( element ) };
-        return Greater ? key <= lim : key < lim;
-    } };
-    if ( lo == hi || !below( keys[ lo ], limit ) ) {
-        return lo;
-    }
-    // A skip of up to three elements settles with predictable compares and no search: the dominant
-    // outcome when the key sequence and the limits interleave closely (short runs against an array).
-    // [croaring-ref] deps/croaring/include/roaring/array_util.h:advanceUntil
-    for ( std::size_t offset{ 1 }; offset <= 3; ++offset ) {
-        if ( lo + offset >= hi || !below( keys[ lo + offset ], limit ) ) {
-            return lo + offset;
-        }
-    }
-    lo += 3;
-    std::size_t step{ 1 };
-    while ( lo + step < hi && below( keys[ lo + step ], limit ) ) {
-        lo += step;
-        step <<= 1U;
-    }
-    auto const window_end{ std::min( lo + step, hi ) };
-    // keys[lo] fails the bound; the first passing key lies in (lo, window_end].
-    ++lo;
-    auto const * const found{ Greater
-        ? std::upper_bound( keys + lo, keys + window_end, limit, [ key_of ]( Key const lim, Element const & element ) noexcept { return lim < key_of( element ); } )
-        : std::lower_bound( keys + lo, keys + window_end, limit, [ key_of ]( Element const & element, Key const lim ) noexcept { return key_of( element ) < lim; } ) };
-    return static_cast<std::size_t>( found - keys );
-}
 
 // A tail copy: both pointers may be null for an empty tail, which memmove does not allow.
 template <typename T>
@@ -819,8 +814,10 @@ template <typename T>
     }
     auto const * const a_end{ a + sa };
     auto const * const b_end{ b + sb };
+    // [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16_nonempty
     for ( ;; ) {
         while ( *a < *b ) {
+        advance_a:
             if ( ++a == a_end ) {
                 return false;
             }
@@ -833,6 +830,8 @@ template <typename T>
         if ( *a == *b ) {
             return true;
         }
+        // *a is below *b: the test the loop would open with is already decided
+        goto advance_a;
     }
 }
 
@@ -1296,7 +1295,8 @@ inline std::size_t union_sorted_uint16(
 
     std::uint16_t merged[ 2 * W ];  // <= W pending + (W−1) leftovers
     std::size_t const nmerged{ union_sorted_uint16_scalar( pending, npending, rest_short, nshort, merged ) };
-    o += union_sorted_uint16_scalar( merged, nmerged, rest_long, nlong, o );
+    // What is left of the longer side may be long: the merge that gallops when it is.
+    o += union_sorted_scalar( static_cast<std::uint16_t const *>( merged ), nmerged, rest_long, nlong, o );
     return static_cast<std::size_t>( o - out );
 }
 
@@ -1730,7 +1730,8 @@ inline constexpr std::size_t sse42_xor_min_side{ 8 };
     for ( std::size_t i{ 0 }; i < pending_count; ++i ) {
         if ( kept != 0 && pending[ kept - 1 ] == pending[ i ] ) { --kept; } else { pending[ kept++ ] = pending[ i ]; }
     }
-    return count + xor_sorted_merge<false>( static_cast<std::uint16_t const *>( pending ), kept, rest, rest_count, out + count );
+    // What is left of the other array may be long: the merge that gallops when it is.
+    return count + xor_sorted_scalar( static_cast<std::uint16_t const *>( pending ), kept, rest, rest_count, out + count );
 }
 
 // How many values two sorted arrays share: the intersection kernel above with the stores replaced by a count of the
@@ -1879,10 +1880,9 @@ template <typename Run, typename Value>
         index += step;
         step *= 2;
     }
-    auto const * const found{ std::lower_bound( runs + index, runs + std::min( index + step, size ), value, []( auto const & run, Value const limit ) noexcept {
-        return static_cast<Value>( run.end ) < limit;
-    } ) };
-    return static_cast<std::size_t>( found - runs );
+    return first_not_below_in_window( index - 1, std::min( index + step, size ) - index + 1, [ = ]( std::size_t const at ) noexcept {
+        return static_cast<Value>( runs[ at ].end ) < value;
+    } );
 }
 
 // The first index in [`index`, `size`) whose value is above `end` (`size` if none): the gallop of the difference past

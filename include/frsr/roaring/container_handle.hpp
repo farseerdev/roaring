@@ -23,6 +23,7 @@
 //
 // See the container-representation design notes.
 
+#include <frsr/roaring/sorted_search.hpp>
 #include <frsr/roaring/tuning.hpp>
 #include <frsr/roaring/container_layout.hpp>
 #include <frsr/roaring/allocation_policy.hpp>
@@ -1206,7 +1207,12 @@ template <typename T>
         step *= 2;
         probe = known_above - step;
     }
-    return std::upper_bound( keys + std::max( probe + 1, std::ptrdiff_t{ 0 } ), keys + known_above, value ) - keys;
+    // keys[known_above] is above the value; keys[probe] is not, or the probe fell before the first key.
+    auto const not_above{ std::max( probe, std::ptrdiff_t{ -1 } ) };
+    return static_cast<std::ptrdiff_t>( first_not_below_in_window(
+        static_cast<std::size_t>( not_above ), static_cast<std::size_t>( known_above - not_above ),
+        [ = ]( std::size_t const at ) noexcept { return !( value < keys[ at ] ); }
+    ) );
 }
 
 // The skewed forms of union_sorted_inplace, out of line so that its merge form stays small enough to be inlined into
@@ -1439,7 +1445,10 @@ public:
                         known_below += step;
                         step        *= 2;
                     }
-                    at = std::lower_bound( known_below + 1, known_below + std::min( step, static_cast<std::ptrdiff_t>( end - known_below ) ), value );
+                    at = begin + first_not_below_in_window(
+                        static_cast<std::size_t>( known_below - begin ), static_cast<std::size_t>( std::min( step, static_cast<std::ptrdiff_t>( end - known_below ) ) ),
+                        [ = ]( std::size_t const index ) noexcept { return begin[ index ] < value; }
+                    );
                 }
                 if ( dst != src ) {
                     std::memmove( dst, src, static_cast<std::size_t>( at - src ) * sizeof( low_type ) );
