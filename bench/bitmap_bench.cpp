@@ -1950,6 +1950,10 @@ static void release_data() {
     g_data = nullptr;
 }
 
+// The warm bands probe with the one query stream shifted by a different amount on every pass over a bitmap, in every
+// run: a stream repeated as it is would be a history of probes a branch predictor could learn.
+[[nodiscard]] static std::uint32_t warm_query_shift(std::uint32_t const pass) { return pass * 2654435761U; }
+
 enum class Density { Low, Mod, High };
 
 // The CRoaring fixture for one density; the frsr arms clone from these same sets.
@@ -2035,14 +2039,15 @@ struct add_warm_frsr_registrar {
             std::string(Arm::label()) + " variant of the ContainsWarm band at " + density_label +
             " density over identical pre-generated bitmaps and query stream.";
         e.setup = []() -> void * { return get_frsr_data<Arm>(); };
-        e.run = [d](void *sv) -> int64_t {
+        e.run = [d, pass = std::make_shared<std::uint32_t>(0U)](void *sv) -> int64_t {
             auto *fd = static_cast<FrsrData<Arm> *>(sv);
             auto const &bms = fd->pick(d);
             int64_t marker = 0;
             for (size_t i = 0; i < kWarmBitmaps; ++i) {
                 auto const &b = bms[i];
+                auto const shift = warm_query_shift(( *pass )++);
                 for (size_t r = 0; r < kWarmRepeats; ++r) {
-                    marker += b.contains(fd->base->warm_queries[r]) ? 1 : 0;
+                    marker += b.contains((fd->base->warm_queries[r] + shift) & (kSyntheticUniverse - 1)) ? 1 : 0;
                 }
             }
             return marker;
@@ -2102,14 +2107,15 @@ struct add_warm_cpp_registrar {
             "total probe count (10,000) matches the cold variant, so per-query "
             "times are directly comparable.";
         e.setup = []() -> void * { return stamped_data<Arm>(); };
-        e.run = [d](void *sv) -> int64_t {
+        e.run = [d, pass = std::make_shared<std::uint32_t>(0U)](void *sv) -> int64_t {
             auto *data = static_cast<Data *>(sv);
             const auto &bms = pick(data, d);
             int64_t marker = 0;
             for (size_t i = 0; i < kWarmBitmaps; ++i) {
                 roaring_bitmap_t *b = bms[i];
+                auto const shift = warm_query_shift(( *pass )++);
                 for (size_t r = 0; r < kWarmRepeats; ++r) {
-                    marker += roaring_bitmap_contains(b, data->warm_queries[r]);
+                    marker += roaring_bitmap_contains(b, (data->warm_queries[r] + shift) & (kSyntheticUniverse - 1));
                 }
             }
             return marker;
