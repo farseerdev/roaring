@@ -2315,7 +2315,8 @@ FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::run_shaped_run_c
         return 0;
     }
     auto const cardinality{ detail::container_size( chunk ) };
-    if ( cardinality == 0 ) {
+    if ( cardinality < min_mean_run_length ) {
+        // Fewer values than the bar (none at all included): no run count meets it, and the payload is not read.
         return 0;
     }
     // runs * min_mean_run_length <= cardinality  ⇔  runs <= cardinality / min_mean_run_length
@@ -2368,7 +2369,10 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_run_shaped( st
         }
     }
     for ( auto & slot : chunks_.slots() ) {
-        run_encode_if_run_shaped( slot, min_mean_run_length );
+        // A chunk of fewer keys than the bar is passed over on its handle alone.
+        if ( detail::container_size( slot ) >= min_mean_run_length ) {
+            run_encode_if_run_shaped( slot, min_mean_run_length );
+        }
     }
 }
 
