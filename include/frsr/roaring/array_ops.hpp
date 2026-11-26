@@ -1338,16 +1338,22 @@ inline std::size_t union_sorted_uint16(
     {
         bool const a_exhausted{ pa == blocks_a };
         auto const * const blocks{ a_exhausted ? b : a };
-        auto & at{ a_exhausted ? pb : pa };
+        auto at{ a_exhausted ? pb : pa };
         std::size_t const block_count{ a_exhausted ? blocks_b : blocks_a };
         auto const * const left{ a_exhausted ? a + W * pa : b + W * pb };
         bool const none_left{ ( a_exhausted ? sa - W * pa : sb - W * pb ) == 0 };
-        while ( at < block_count && ( none_left || blocks[ W * at ] <= *left ) ) {
+        // When a value left over will stop the blocks, a single one is left to the scalar merges, which take over
+        // there in any case.
+        std::size_t const fewest_blocks{ none_left ? 1U : 2U };
+        bool const enough{ at + fewest_blocks <= block_count && ( none_left || blocks[ W * ( at + fewest_blocks - 1 ) ] <= *left ) };
+        while ( enough && at < block_count && ( none_left || blocks[ W * at ] <= *left ) ) {
             __m512i const v{ _mm512_loadu_si512( blocks + W * at ) };
             ++at;
             bitonic_merge32( v, vmax, vmin, vmax );
             o += emit_unique16( vmin, o, last );
         }
+        // The counters stay values the loop above keeps in registers: no reference is taken to either.
+        if ( a_exhausted ) { pb = at; } else { pa = at; }
     }
 
     // The ragged tail: the block still held in vmax (which may hold a value twice,
