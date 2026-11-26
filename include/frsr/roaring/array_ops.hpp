@@ -1302,6 +1302,25 @@ inline std::size_t union_sorted_uint16(
         o += emit_unique16( vmin, o, last );
     }
 
+    // One side has no whole block left. The blocks of the other keep entering the machine for as long as the loop
+    // above would have chosen them: while they begin at or below the first value the exhausted side still holds, and
+    // to the end when it holds none. A short side of a block or two would otherwise leave most of the long one to the
+    // scalar merges below.
+    {
+        bool const a_exhausted{ pa == blocks_a };
+        auto const * const blocks{ a_exhausted ? b : a };
+        auto & at{ a_exhausted ? pb : pa };
+        std::size_t const block_count{ a_exhausted ? blocks_b : blocks_a };
+        auto const * const left{ a_exhausted ? a + W * pa : b + W * pb };
+        bool const none_left{ ( a_exhausted ? sa - W * pa : sb - W * pb ) == 0 };
+        while ( at < block_count && ( none_left || blocks[ W * at ] <= *left ) ) {
+            __m512i const v{ _mm512_loadu_si512( blocks + W * at ) };
+            ++at;
+            bitonic_merge32( v, vmax, vmin, vmax );
+            o += emit_unique16( vmin, o, last );
+        }
+    }
+
     // The ragged tail: the block still held in vmax (which may hold a value twice,
     // once from each input, so it goes through the dedup emit), at most W−1
     // leftovers of the exhausted side, and the rest of the other side. Two two-way
