@@ -2524,6 +2524,12 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_array_union_contai
         return result_handle;
     }
     if constexpr ( supports_bitset_container ) {
+        if ( lhs.values.size() + rhs.values.size() == array_to_bitset_threshold ) {
+            // The reference merges arrays of up to this many values in all, its arrays holding one more than these:
+            // the pair is merged likewise, and is a bitset only when the two share no value.
+            detail::union_array_array_to_vector<layout_type>( lhs, rhs, scratch );
+            return make_fast_container_from_scratch_reusing( store, scratch );
+        }
         // The union may still fall below the limit (shared values): demote, as the reference does.
         auto result{ detail::bitset_handle_from_array_union<layout_type, CowPolicy>( lhs, rhs, store.take_retired( detail::container_kind::bitset ) ) };
         demote_sparse_bitset( result, store );
