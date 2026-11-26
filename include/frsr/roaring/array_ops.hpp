@@ -1452,6 +1452,16 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     lhs.sync_header();
 }
 
+// Whether union_array_array_to_vector has a vector merge for this layout on this machine.
+template <typename Layout>
+[[ nodiscard ]] inline bool has_vector_array_union() noexcept {
+#if FRSR_ROARING_X86_V4
+    return std::is_same_v<typename Layout::low_type, std::uint16_t> && have_x86_v4();
+#else
+    return false;
+#endif
+}
+
 template <typename Layout, typename OutVector, typename CowPolicy = cow_value_semantics>
 [[ gnu::hot ]] inline void union_array_array_to_vector(
     array_cref<Layout, CowPolicy> const lhs,
