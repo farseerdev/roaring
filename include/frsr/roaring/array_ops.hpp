@@ -1211,6 +1211,18 @@ template <typename T>
     return false;
 }
 
+// The tail of a vector merge is a few values against the rest of the longer array. The stepping merge walks the rest
+// as far as the last of the few and copies what follows, so a gallop has something to skip only when that last value
+// lies this many values or more into the rest.
+inline constexpr std::size_t vector_tail_gallop_reach{ 128 };
+
+[[ nodiscard, gnu::always_inline ]] inline bool vector_tail_gallops(
+    std::uint16_t const * const few, std::size_t const few_count,
+    std::uint16_t const * const rest, std::size_t const rest_count
+) noexcept {
+    return few_count != 0 && rest_count > vector_tail_gallop_reach && few[ few_count - 1 ] > rest[ vector_tail_gallop_reach ];
+}
+
 // Scalar forward merge of two sorted uint16 arrays into `out` (sa + sb slots, with union_sorted_scalar's aliasing:
 // the vector union's in-place tail writes below the unread part of `b`). Returns the count. The vector union's tail is
 // a few values against the rest of the longer array: the walk stops when the few run out and copies the rest, so there
@@ -1356,8 +1368,9 @@ inline std::size_t union_sorted_uint16(
 
     std::uint16_t merged[ 2 * W ];  // <= W pending + (W−1) leftovers
     std::size_t const nmerged{ union_sorted_uint16_scalar( pending, npending, rest_short, nshort, merged ) };
-    // What is left of the longer side may be long: the merge that gallops when it is.
-    o += union_sorted_scalar( static_cast<std::uint16_t const *>( merged ), nmerged, rest_long, nlong, o );
+    o += vector_tail_gallops( merged, nmerged, rest_long, nlong )
+        ? union_sorted_scalar( static_cast<std::uint16_t const *>( merged ), nmerged, rest_long, nlong, o )
+        : union_sorted_uint16_scalar( merged, nmerged, rest_long, nlong, o );
     return static_cast<std::size_t>( o - out );
 }
 
@@ -1791,8 +1804,9 @@ inline constexpr std::size_t sse42_xor_min_side{ 8 };
     for ( std::size_t i{ 0 }; i < pending_count; ++i ) {
         if ( kept != 0 && pending[ kept - 1 ] == pending[ i ] ) { --kept; } else { pending[ kept++ ] = pending[ i ]; }
     }
-    // What is left of the other array may be long: the merge that gallops when it is.
-    return count + xor_sorted_scalar( static_cast<std::uint16_t const *>( pending ), kept, rest, rest_count, out + count );
+    return count + ( vector_tail_gallops( pending, kept, rest, rest_count )
+        ? xor_sorted_scalar( static_cast<std::uint16_t const *>( pending ), kept, rest, rest_count, out + count )
+        : xor_sorted_merge<false>( static_cast<std::uint16_t const *>( pending ), kept, rest, rest_count, out + count ) );
 }
 
 // How many values two sorted arrays share: the intersection kernel above with the stores replaced by a count of the
