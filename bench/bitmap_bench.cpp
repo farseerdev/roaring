@@ -11450,6 +11450,9 @@ static void register_run_density_sweeps() {
 namespace array_skew {
 
 constexpr std::size_t pairs = 64;
+// One run crosses every small side with every large side, so that the searches of a run do not repeat a short
+// history a branch predictor could learn.
+constexpr std::size_t pairings = pairs * pairs;
 
 enum class op : std::uint8_t {
     or_op,                       // small | large
@@ -11469,10 +11472,17 @@ struct band {
 };
 
 struct pair_values {
-    values32 small, large;
+    std::vector<values32> smalls;
+    values32 large;
 };
 
-// The reference's Pairs: `count` values of a shuffle of the whole chunk, sorted; the small side is a subset of the
+// The in-place union takes a small side that is a subset of its own large side, so it cannot cross the pairs: each
+// large side comes with this many subsets instead (a long small side leaves little to search for, and gets one).
+[[nodiscard]] static std::size_t subsets_per_large( band const & b ) {
+    return b.o != op::or_inplace ? 1 : b.small <= 128 ? pairs : 1;
+}
+
+// The reference's Pairs: `count` values of a shuffle of the whole chunk, sorted; the small sides are subsets of the
 // large one for the in-place union.
 [[nodiscard]] static std::vector<pair_values> make_pairs( band const & b ) {
     std::mt19937 gen{ static_cast<std::uint32_t>( 1234 + b.small * 7919 + b.large ) };
@@ -11488,18 +11498,28 @@ struct pair_values {
     result.reserve( pairs );
     for ( std::size_t p = 0; p < pairs; ++p ) {
         auto large = random_values( b.large );
-        values32 small;
+        std::vector<values32> smalls;
         if ( b.o == op::or_inplace ) {
-            small = large;
-            std::shuffle( small.begin(), small.end(), gen );
-            small.resize( b.small );
-            std::ranges::sort( small );
+            for ( std::size_t k = 0; k < subsets_per_large( b ); ++k ) {
+                auto small = large;
+                std::shuffle( small.begin(), small.end(), gen );
+                small.resize( b.small );
+                std::ranges::sort( small );
+                smalls.push_back( std::move( small ) );
+            }
         } else {
-            small = random_values( b.small );
+            smalls.push_back( random_values( b.small ) );
         }
-        result.emplace_back( std::move( small ), std::move( large ) );
+        result.emplace_back( std::move( smalls ), std::move( large ) );
     }
     return result;
+}
+
+// The small side of the i-th pairing of a run: every one in turn against each large side; for the in-place union,
+// the subsets of the large side in turn.
+[[nodiscard]] static std::size_t small_of( band const & b, std::size_t const i ) {
+    auto const subsets = subsets_per_large( b );
+    return b.o == op::or_inplace ? ( i % pairs ) * subsets + ( i / pairs ) % subsets : ( i + i / pairs ) % pairs;
 }
 
 [[nodiscard]] static std::string band_name( char const * const label, band const & b ) {
@@ -11507,8 +11527,8 @@ struct pair_values {
 }
 
 [[nodiscard]] static std::string band_description( band const & b ) {
-    return b.op_name + " of a " + std::to_string( b.small ) + "-value and a " + std::to_string( b.large ) + "-value array chunk, cycling through " +
-        std::to_string( pairs ) + " distinct pairs; cost per pair.";
+    return b.op_name + " of a " + std::to_string( b.small ) + "-value and a " + std::to_string( b.large ) + "-value array chunk, each of " +
+        std::to_string( pairs ) + " small sides against each of " + std::to_string( pairs ) + " large ones; cost per pair.";
 }
 
 template <class Arm>
@@ -11525,7 +11545,9 @@ struct frsr_registrar {
         e.setup       = [b]() -> void * {
             auto * const s = new state;
             for ( auto const & p : make_pairs( b ) ) {
-                s->small.emplace_back().add_many( p.small );
+                for ( auto const & small : p.smalls ) {
+                    s->small.emplace_back().add_many( small );
+                }
                 s->large.emplace_back().add_many( p.large );
             }
             return s;
@@ -11533,8 +11555,9 @@ struct frsr_registrar {
         e.run = [b]( void * sv ) -> int64_t {
             auto * const s = static_cast<state *>( sv );
             std::int64_t checksum = 0;
-            for ( std::size_t p = 0; p < pairs; ++p ) {
-                auto & small = s->small[ p ];
+            for ( std::size_t i = 0; i < pairings; ++i ) {
+                auto const p = i % pairs;
+                auto & small = s->small[ small_of( b, i ) ];
                 auto & large = s->large[ p ];
                 switch ( b.o ) {
                     case op::or_op:                    { Bitmap const r{ small | large }; checksum += static_cast<std::int64_t>( r.size() ); break; }
@@ -11550,8 +11573,8 @@ struct frsr_registrar {
             return checksum;
         };
         e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
-        e.ops_per_run    = static_cast<std::int64_t>( pairs );
-        e.inner_reps     = 20;
+        e.ops_per_run    = static_cast<std::int64_t>( pairings );
+        e.inner_reps     = 1;
         e.reusable_state = true;
         g_benchmarks.push_back( std::move( e ) );
     }
@@ -11570,8 +11593,10 @@ struct cpp_registrar {
         e.setup       = [b]() -> void * {
             auto * const s = new state;
             for ( auto const & p : make_pairs( b ) ) {
-                auto const & small = s->small.emplace_back( std::make_unique<croaring_handle>( Arm::create() ) );
-                roaring_bitmap_add_many( small->r, p.small.size(), p.small.data() );
+                for ( auto const & values : p.smalls ) {
+                    auto const & small = s->small.emplace_back( std::make_unique<croaring_handle>( Arm::create() ) );
+                    roaring_bitmap_add_many( small->r, values.size(), values.data() );
+                }
                 auto const & large = s->large.emplace_back( std::make_unique<croaring_handle>( Arm::create() ) );
                 roaring_bitmap_add_many( large->r, p.large.size(), p.large.data() );
             }
@@ -11580,8 +11605,9 @@ struct cpp_registrar {
         e.run = [b]( void * sv ) -> int64_t {
             auto * const s = static_cast<state *>( sv );
             std::int64_t checksum = 0;
-            for ( std::size_t p = 0; p < pairs; ++p ) {
-                auto * const small = s->small[ p ]->r;
+            for ( std::size_t i = 0; i < pairings; ++i ) {
+                auto const p = i % pairs;
+                auto * const small = s->small[ small_of( b, i ) ]->r;
                 auto * const large = s->large[ p ]->r;
                 switch ( b.o ) {
                     case op::or_op:                    { croaring_handle const r{ roaring_bitmap_or( small, large ) };     checksum += static_cast<std::int64_t>( roaring_bitmap_get_cardinality( r.r ) ); break; }
@@ -11597,8 +11623,8 @@ struct cpp_registrar {
             return checksum;
         };
         e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
-        e.ops_per_run    = static_cast<std::int64_t>( pairs );
-        e.inner_reps     = 20;
+        e.ops_per_run    = static_cast<std::int64_t>( pairings );
+        e.inner_reps     = 1;
         e.reusable_state = true;
         g_benchmarks.push_back( std::move( e ) );
     }
