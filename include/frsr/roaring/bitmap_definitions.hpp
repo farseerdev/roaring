@@ -2270,6 +2270,11 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize() noexcept( de
         }
     }
     for ( auto & slot : chunks_.slots() ) {
+        if constexpr ( uses_default_container_set ) {
+            if ( detail::run_is_settled( slot, array_to_bitset_threshold ) ) {
+                continue;
+            }
+        }
         slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
     }
 }
@@ -2301,6 +2306,11 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_keep_bitsets()
                 if ( !optimized.holds_array() ) {
                     slot = std::move( optimized );
                 }
+                continue;
+            }
+        }
+        if constexpr ( uses_default_container_set ) {
+            if ( detail::run_is_settled( slot, array_to_bitset_threshold ) ) {
                 continue;
             }
         }

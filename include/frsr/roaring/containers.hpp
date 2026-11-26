@@ -1012,6 +1012,14 @@ template <typename Layout, typename CowPolicy>
     return bitset_handle_from_runs<Layout, CowPolicy>( { runs.data(), runs.size() } );
 }
 
+// Whether settle_run_result would hand a run container back as it is: asked on the handle where it lies, so that a
+// pass over settled chunks moves none of them.
+template <typename Layout, typename CowPolicy>
+[[nodiscard]] inline bool run_is_settled( container_handle<Layout, CowPolicy> const & container, std::size_t const bitset_threshold ) noexcept {
+    return container.holds_run() && container.cardinality() != 0 &&
+        choose_run_container_kind<Layout>( static_cast<std::size_t>( container.cardinality() ), container.as_run().runs.size(), bitset_threshold ) == container_kind::run;
+}
+
 // Serialized size of `run_count` runs, as CRoaring counts it when it picks a container's form
 // (run_container_serialized_size_in_bytes): the two-byte run count plus four bytes per run. An array is two bytes
 // per value, a bitset its words.
