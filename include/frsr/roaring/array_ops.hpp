@@ -509,9 +509,14 @@ struct run_end_key {
     [[nodiscard]] constexpr Key operator()( Run const & run ) const noexcept { return static_cast<Key>( run.end ); }
 };
 
-template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
-[[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward(
-    Element const * const keys, std::size_t lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
+// How the window the doubling leaves is settled. `halvings` halves it a fixed number of times with conditional
+// moves: no probe is mispredicted, each waits for the one before. `bisection` branches on every probe: probes that
+// fall into a pattern (evenly spread runs, an array crossed at a steady pace) are predicted and overlap.
+enum class gallop_tail : std::uint8_t { halvings, bisection };
+
+template <bool Greater, gallop_tail Tail, typename Element, typename Key, typename KeyOf>
+[[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward_settling(
+    Element const * const keys, std::size_t lo, std::size_t const hi, Key const limit, KeyOf const key_of
 ) noexcept {
     auto const below{ [ key_of ]( Element const & element, Key const lim ) noexcept {
         auto const key{ key_of( element ) };
@@ -535,7 +540,27 @@ template <bool Greater, typename Element, typename Key, typename KeyOf = identit
         step <<= 1U;
     }
     // keys[lo] is below the limit; the first key that is not lies in (lo, lo + step], or at hi.
-    return first_not_below_in_window( lo, std::min( lo + step, hi ) - lo, [ = ]( std::size_t const at ) noexcept { return below( keys[ at ], limit ); } );
+    auto const window_end{ std::min( lo + step, hi ) };
+    if constexpr ( Tail == gallop_tail::halvings ) {
+        return first_not_below_in_window( lo, window_end - lo, [ = ]( std::size_t const at ) noexcept { return below( keys[ at ], limit ); } );
+    } else {
+        auto const * const found{ std::partition_point( keys + lo + 1, keys + window_end, [ = ]( Element const & element ) noexcept { return below( element, limit ); } ) };
+        return static_cast<std::size_t>( found - keys );
+    }
+}
+
+template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
+[[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward(
+    Element const * const keys, std::size_t const lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
+) noexcept {
+    return gallop_forward_settling<Greater, gallop_tail::halvings>( keys, lo, hi, limit, key_of );
+}
+
+template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
+[[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward_bisecting(
+    Element const * const keys, std::size_t const lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
+) noexcept {
+    return gallop_forward_settling<Greater, gallop_tail::bisection>( keys, lo, hi, limit, key_of );
 }
 
 // Skewed sorted-array intersection: when one array is far smaller than the other
@@ -1880,16 +1905,17 @@ template <typename Run, typename Value>
         index += step;
         step *= 2;
     }
-    return first_not_below_in_window( index - 1, std::min( index + step, size ) - index + 1, [ = ]( std::size_t const at ) noexcept {
-        return static_cast<Value>( runs[ at ].end ) < value;
-    } );
+    auto const * const found{ std::lower_bound( runs + index, runs + std::min( index + step, size ), value, []( auto const & run, Value const limit ) noexcept {
+        return static_cast<Value>( run.end ) < limit;
+    } ) };
+    return static_cast<std::size_t>( found - runs );
 }
 
 // The first index in [`index`, `size`) whose value is above `end` (`size` if none): the gallop of the difference past
 // the values a run covers, out of line for the loop that steps over the first few.
 template <typename Value>
 [[nodiscard]] [[gnu::noinline]] inline std::size_t gallop_past_covered( Value const * const keys, std::size_t const index, std::size_t const size, Value const end ) noexcept {
-    return gallop_forward<true>( keys, index, size, end );
+    return gallop_forward_bisecting<true>( keys, index, size, end );
 }
 
 template <typename Run, typename Value>
@@ -1995,7 +2021,7 @@ template <typename Layout, typename OutVector, typename CowPolicy, typename Keep
                     ++ap;
                 }
             } else if constexpr ( Form != stretch_form::stepped ) {
-                ap = gallop_forward<true>( keys, ap, card, static_cast<low_type>( run.end ) );
+                ap = gallop_forward_bisecting<true>( keys, ap, card, static_cast<low_type>( run.end ) );
             } else {
                 // the values the run covers are stepped over, and past a few of them the rest are galloped over
                 auto const end{ static_cast<low_type>( run.end ) };
@@ -2008,9 +2034,9 @@ template <typename Layout, typename OutVector, typename CowPolicy, typename Keep
                 }
             }
         } else if constexpr ( keep_matches ) {
-            ap = gallop_forward<false>( keys, ap, card, static_cast<low_type>( run.begin ) );
+            ap = gallop_forward_bisecting<false>( keys, ap, card, static_cast<low_type>( run.begin ) );
         } else if constexpr ( Form == stretch_form::whole ) {
-            auto const stretch_end{ gallop_forward<false>( keys, ap, card, static_cast<low_type>( run.begin ) ) };
+            auto const stretch_end{ gallop_forward_bisecting<false>( keys, ap, card, static_cast<low_type>( run.begin ) ) };
             std::copy_n( keys + ap, stretch_end - ap, out + written );
             written += stretch_end - ap;
             ap = stretch_end;
@@ -2288,8 +2314,8 @@ template <typename Layout, typename CowPolicy, bool LongStretches>
                     } while ( in < card && base[ in ] < stretch_end );
                 } else {
                     auto const stretch_end{ keep_matches
-                        ? gallop_forward<true >( base, in, card, static_cast<low_type>( run.end ) )
-                        : gallop_forward<false>( base, in, card, static_cast<low_type>( run.begin ) ) };
+                        ? gallop_forward_bisecting<true >( base, in, card, static_cast<low_type>( run.end ) )
+                        : gallop_forward_bisecting<false>( base, in, card, static_cast<low_type>( run.begin ) ) };
                     std::memmove( base + out, base + in, ( stretch_end - in ) * sizeof( *base ) );
                     out += stretch_end - in;
                     in = stretch_end;
@@ -2299,9 +2325,9 @@ template <typename Layout, typename CowPolicy, bool LongStretches>
                 ++in;
             }
         } else if ( in_run ) {
-            in = gallop_forward<true >( base, in, card, static_cast<low_type>( run.end ) );
+            in = gallop_forward_bisecting<true >( base, in, card, static_cast<low_type>( run.end ) );
         } else {
-            in = gallop_forward<false>( base, in, card, static_cast<low_type>( run.begin ) );
+            in = gallop_forward_bisecting<false>( base, in, card, static_cast<low_type>( run.begin ) );
         }
     }
     finish();

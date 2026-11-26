@@ -40,7 +40,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 // list's current run are crossed at once, so a list with few runs against one with many costs the few.
 template <typename Run>
 [[nodiscard]] [[gnu::always_inline]] inline std::size_t next_run_reaching( Run const * const runs, std::size_t const index, std::size_t const size, std::size_t const limit ) noexcept {
-    return gallop_forward<false>(
+    return gallop_forward_bisecting<false>(
         runs, index + 1U, size, limit,
         run_end_key<std::size_t>{}
     );
@@ -62,7 +62,7 @@ template <typename Layout>
     run<typename Layout::low_type> const * const runs, std::size_t const index, std::size_t const size, std::size_t const limit,
     run<typename Layout::low_type> * const out, run_intersection & result
 ) noexcept {
-    auto const stop{ gallop_forward<false>( runs, index + 1U, size, limit, run_end_key<std::size_t>{} ) };
+    auto const stop{ gallop_forward_bisecting<false>( runs, index + 1U, size, limit, run_end_key<std::size_t>{} ) };
     std::memcpy( out + result.runs, runs + index, ( stop - index ) * sizeof( *runs ) );
     result.runs += stop - index;
     std::size_t covered{ 0 };
