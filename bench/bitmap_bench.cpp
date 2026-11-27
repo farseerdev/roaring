@@ -9234,6 +9234,7 @@ struct band {
     bop op;
     shared_values32 a, b;
     shared_values32 c;                           // the *_after_andnot operations: the operand of the timed intersection
+    std::vector<std::pair<shared_values32, shared_values32>> draws;   // further (a, b) pairs of the same shape; the runs take the pairs in turn, so the branch outcomes of one pair do not repeat run after run
     shared_values32 fill;                        // frsr only: built from these values, then reduced to a by removals, which leaves a bitset holding few values
     bool b_run_shaped{};                         // frsr only: b is run-encoded whatever its size (optimize() keeps a run list only when it is smaller than a bitset, which a list of thousands of runs is not); the reference holds it by its size rule
     shared_values32 b_holes;                     // b is one closed range (d.b holds its first and last value) cut by removing these values one at a time, in both arms, with no optimize pass: a run list that a single removal may split past the size at which an optimize would turn it into a bitset
@@ -9255,10 +9256,61 @@ struct band {
 template <class Arm>
 struct frsr_band_registrar {
     using Bitmap = typename Arm::bitmap;
-    struct state {
+    struct operands {
         Bitmap a, b;
-        std::vector<std::uint32_t> out;
     };
+    struct state {
+        std::vector<operands> pairs;
+        std::size_t turn{};
+        std::vector<std::uint32_t> out;
+        [[nodiscard]] operands & next() noexcept {
+            auto & pair{ pairs[ turn ] };
+            turn = turn + 1 == pairs.size() ? 0 : turn + 1;
+            return pair;
+        }
+    };
+
+    static void fill( operands * const s, band const & d, shared_values32 const & a, shared_values32 const & b ) {
+        if ( d.fill ) {
+            s->a.add_many( *d.fill );
+            values32 surplus;
+            std::ranges::set_difference( *d.fill, *a, std::back_inserter( surplus ) );
+            s->a.remove_many( surplus );
+        } else {
+            s->a.add_many( *a );
+        }
+        if ( d.b_holes ) {
+            s->b.add_closed_range( b->front(), b->back() );
+            s->b.optimize();   // a range is added as words; this is the run it is
+            for ( auto const hole : *d.b_holes ) { std::ignore = s->b.remove( hole ); }
+        } else if ( b ) {
+            s->b.add_many( *b );
+        }
+        if ( d.run_encode_a ) {
+            s->a.optimize();
+        } else {
+            s->a.optimize_keep_bitsets();
+        }
+        if ( d.b_holes ) {
+            // built as it would be: nothing re-decides after a removal
+        } else if ( d.b_optimize ) {
+            s->b.optimize();
+        } else if ( d.b_run_shaped ) {
+            s->b.optimize_run_shaped( 1 );
+        } else {
+            s->b.optimize_keep_bitsets();
+        }
+        if ( d.op == bop::and_after_andnot || d.op == bop::and_inplace_after_andnot ) {
+            if ( d.keeping_runs ) {
+                subtract_keeping_runs( s->a, s->b );
+            } else {
+                s->a -= s->b;
+            }
+            s->b = Bitmap{};
+            s->b.add_many( *d.c );
+            s->b.optimize_keep_bitsets();
+        }
+    }
 
     static void run( band const & d ) {
         Entry e;
@@ -9266,50 +9318,20 @@ struct frsr_band_registrar {
         e.description = "frsr::roaring::bitmap<uint32_t>: " + d.description;
         e.setup       = [d]() -> void * {
             auto * const s = new state;
-            if ( d.fill ) {
-                s->a.add_many( *d.fill );
-                values32 surplus;
-                std::ranges::set_difference( *d.fill, *d.a, std::back_inserter( surplus ) );
-                s->a.remove_many( surplus );
-            } else {
-                s->a.add_many( *d.a );
+            s->pairs = std::vector<operands>( 1 + d.draws.size() );
+            fill( &s->pairs.front(), d, d.a, d.b );
+            std::size_t largest{ d.a->size() };
+            for ( std::size_t i = 0; i < d.draws.size(); ++i ) {
+                fill( &s->pairs[ 1 + i ], d, d.draws[ i ].first, d.draws[ i ].second );
+                largest = std::max( largest, d.draws[ i ].first->size() );
             }
-            if ( d.b_holes ) {
-                s->b.add_closed_range( d.b->front(), d.b->back() );
-                s->b.optimize();   // a range is added as words; this is the run it is
-                for ( auto const hole : *d.b_holes ) { std::ignore = s->b.remove( hole ); }
-            } else if ( d.b ) {
-                s->b.add_many( *d.b );
-            }
-            if ( d.run_encode_a ) {
-                s->a.optimize();
-            } else {
-                s->a.optimize_keep_bitsets();
-            }
-            if ( d.b_holes ) {
-                // built as it would be: nothing re-decides after a removal
-            } else if ( d.b_optimize ) {
-                s->b.optimize();
-            } else if ( d.b_run_shaped ) {
-                s->b.optimize_run_shaped( 1 );
-            } else {
-                s->b.optimize_keep_bitsets();
-            }
-            if ( d.op == bop::and_after_andnot || d.op == bop::and_inplace_after_andnot ) {
-                if ( d.keeping_runs ) {
-                    subtract_keeping_runs( s->a, s->b );
-                } else {
-                    s->a -= s->b;
-                }
-                s->b = Bitmap{};
-                s->b.add_many( *d.c );
-                s->b.optimize_keep_bitsets();
-            }
-            s->out.resize( d.a->size() );
+            s->out.resize( largest );
             return s;
         };
         e.run = [d]( void * sv ) -> int64_t {
-            auto * const s = static_cast<state *>( sv );
+            auto * const all = static_cast<state *>( sv );
+            auto * const s = &all->next();
+            auto & out = all->out;
             std::int64_t checksum = 0;
             for ( std::size_t i = 0; i < d.repeat; ++i ) {
                 switch ( d.op ) {
@@ -9342,7 +9364,7 @@ struct frsr_band_registrar {
                     case bop::or_inplace_repeat: { s->a |= s->b; checksum += static_cast<std::int64_t>( s->a.size() ); break; }
                     case bop::flip:      { Bitmap t{ s->a }; t.flip_closed_range( d.range_first, d.range_last ); checksum += static_cast<std::int64_t>( t.size() ); break; }
                     case bop::copy_only: { Bitmap const t{ s->a }; checksum += static_cast<std::int64_t>( t.size() ); break; }
-                    case bop::to_array:  { checksum += static_cast<std::int64_t>( s->a.to_array_into( s->out ) ); break; }
+                    case bop::to_array:  { checksum += static_cast<std::int64_t>( s->a.to_array_into( out ) ); break; }
                     case bop::back:      { asm volatile( "" ::: "memory" ); checksum += static_cast<std::int64_t>( s->a.back() ); break; }
                     case bop::front:     { asm volatile( "" ::: "memory" ); checksum += static_cast<std::int64_t>( s->a.front() ); break; }
                 }
@@ -9368,10 +9390,42 @@ struct croaring_handle {
 
 template <class Arm>
 struct cpp_band_registrar {
-    struct state {
+    struct operands {
         croaring_handle a, b;
-        std::vector<std::uint32_t> out;
     };
+    struct state {
+        std::vector<operands> pairs;
+        std::size_t turn{};
+        std::vector<std::uint32_t> out;
+        [[nodiscard]] operands & next() noexcept {
+            auto & pair{ pairs[ turn ] };
+            turn = turn + 1 == pairs.size() ? 0 : turn + 1;
+            return pair;
+        }
+    };
+
+    static void fill( operands * const s, band const & d, shared_values32 const & a, shared_values32 const & b ) {
+        s->a.r = Arm::create();
+        s->b.r = Arm::create();
+        roaring_bitmap_add_many( s->a.r, a->size(), a->data() );
+        if ( d.b_holes ) {
+            roaring_bitmap_add_range_closed( s->b.r, b->front(), b->back() );
+            for ( auto const hole : *d.b_holes ) { roaring_bitmap_remove( s->b.r, hole ); }
+        } else if ( b ) {
+            roaring_bitmap_add_many( s->b.r, b->size(), b->data() );
+        }
+        roaring_bitmap_run_optimize( s->a.r );
+        if ( !d.b_holes ) {
+            roaring_bitmap_run_optimize( s->b.r );
+        }
+        if ( d.op == bop::and_after_andnot || d.op == bop::and_inplace_after_andnot ) {
+            roaring_bitmap_andnot_inplace( s->a.r, s->b.r );
+            roaring_bitmap_free( s->b.r );
+            s->b.r = Arm::create();
+            roaring_bitmap_add_many( s->b.r, d.c->size(), d.c->data() );
+            roaring_bitmap_run_optimize( s->b.r );
+        }
+    }
 
     static void run( band const & d ) {
         Entry e;
@@ -9379,31 +9433,20 @@ struct cpp_band_registrar {
         e.description = "CRoaring roaring_bitmap_t counterpart: " + d.description;
         e.setup       = [d]() -> void * {
             auto * const s = new state;
-            s->a.r = Arm::create();
-            s->b.r = Arm::create();
-            roaring_bitmap_add_many( s->a.r, d.a->size(), d.a->data() );
-            if ( d.b_holes ) {
-                roaring_bitmap_add_range_closed( s->b.r, d.b->front(), d.b->back() );
-                for ( auto const hole : *d.b_holes ) { roaring_bitmap_remove( s->b.r, hole ); }
-            } else if ( d.b ) {
-                roaring_bitmap_add_many( s->b.r, d.b->size(), d.b->data() );
+            s->pairs = std::vector<operands>( 1 + d.draws.size() );
+            fill( &s->pairs.front(), d, d.a, d.b );
+            std::size_t largest{ d.a->size() };
+            for ( std::size_t i = 0; i < d.draws.size(); ++i ) {
+                fill( &s->pairs[ 1 + i ], d, d.draws[ i ].first, d.draws[ i ].second );
+                largest = std::max( largest, d.draws[ i ].first->size() );
             }
-            roaring_bitmap_run_optimize( s->a.r );
-            if ( !d.b_holes ) {
-                roaring_bitmap_run_optimize( s->b.r );
-            }
-            if ( d.op == bop::and_after_andnot || d.op == bop::and_inplace_after_andnot ) {
-                roaring_bitmap_andnot_inplace( s->a.r, s->b.r );
-                roaring_bitmap_free( s->b.r );
-                s->b.r = Arm::create();
-                roaring_bitmap_add_many( s->b.r, d.c->size(), d.c->data() );
-                roaring_bitmap_run_optimize( s->b.r );
-            }
-            s->out.resize( d.a->size() );
+            s->out.resize( largest );
             return s;
         };
         e.run = [d]( void * sv ) -> int64_t {
-            auto * const s = static_cast<state *>( sv );
+            auto * const all = static_cast<state *>( sv );
+            auto * const s = &all->next();
+            auto & out = all->out;
             std::int64_t checksum = 0;
             for ( std::size_t i = 0; i < d.repeat; ++i ) {
                 switch ( d.op ) {
@@ -9419,7 +9462,7 @@ struct cpp_band_registrar {
                     case bop::or_inplace_repeat: { roaring_bitmap_or_inplace( s->a.r, s->b.r ); checksum += static_cast<std::int64_t>( roaring_bitmap_get_cardinality( s->a.r ) ); break; }
                     case bop::flip:      { croaring_handle const t{ Arm::copy( s->a.r ) }; roaring_bitmap_flip_inplace_closed( t.r, d.range_first, d.range_last ); checksum += static_cast<std::int64_t>( roaring_bitmap_get_cardinality( t.r ) ); break; }
                     case bop::copy_only: { croaring_handle const t{ Arm::copy( s->a.r ) }; checksum += static_cast<std::int64_t>( roaring_bitmap_get_cardinality( t.r ) ); break; }
-                    case bop::to_array:  { roaring_bitmap_to_uint32_array( s->a.r, s->out.data() ); checksum += static_cast<std::int64_t>( s->out.size() ); break; }
+                    case bop::to_array:  { roaring_bitmap_to_uint32_array( s->a.r, out.data() ); checksum += static_cast<std::int64_t>( out.size() ); break; }
                     case bop::back:      { asm volatile( "" ::: "memory" ); checksum += static_cast<std::int64_t>( roaring_bitmap_maximum( s->a.r ) ); break; }
                     case bop::front:     { asm volatile( "" ::: "memory" ); checksum += static_cast<std::int64_t>( roaring_bitmap_minimum( s->a.r ) ); break; }
                 }
@@ -9741,12 +9784,24 @@ static std::pair<values32, values32> array_pair( std::size_t const size, unsigne
     return { std::move( a ), std::move( b ) };
 }
 
+// Further pairs of the same shape as array_pair( size, overlap_percent, seed ), each from its own seed.
+static std::vector<std::pair<shared_values32, shared_values32>> array_pair_draws( std::size_t const size, unsigned const overlap_percent, std::uint64_t const seed ) {
+    constexpr std::size_t further_pairs = 63;
+    std::vector<std::pair<shared_values32, shared_values32>> draws;
+    for ( std::size_t i = 1; i <= further_pairs; ++i ) {
+        auto [a, b] = array_pair( size, overlap_percent, seed + 0x9E3779B97F4A7C15ULL * i );
+        draws.emplace_back( share( std::move( a ) ), share( std::move( b ) ) );
+    }
+    return draws;
+}
+
 static void register_array_array() {
     for ( std::size_t const size : { std::size_t{ 16 }, std::size_t{ 256 }, std::size_t{ 2000 } } ) {
         for ( unsigned const overlap : { 0U, 50U, 100U } ) {
             auto [a, b] = array_pair( size, overlap, 0xA77A7 + size + overlap );
             auto const sa = share( std::move( a ) );
             auto const sb = share( std::move( b ) );
+            auto const draws = array_pair_draws( size, overlap, 0xA77A7 + size + overlap );
             std::string const shape = "size=" + std::to_string( size ) + "/overlap=" + std::to_string( overlap );
             for ( bool const spare : { false, true } ) {
                 band d;
@@ -9755,6 +9810,7 @@ static void register_array_array() {
                 d.shape = shape;
                 d.a = sa;
                 d.b = sb;
+                d.draws = draws;
                 d.spare_value = ( 3U << 16 ) + 65535;
                 d.inner_reps = 50;
                 d.description = std::string( "a copy of a " ) + std::to_string( size ) + "-value array chunk" +
@@ -9769,6 +9825,7 @@ static void register_array_array() {
             auto [a, b] = array_pair( size, overlap, 0xBEEF + size + overlap );
             auto const sa = share( std::move( a ) );
             auto const sb = share( std::move( b ) );
+            auto const draws = array_pair_draws( size, overlap, 0xBEEF + size + overlap );
             for ( auto const [op, name] : { std::pair{ bop::or_op, "ArrayOr" }, std::pair{ bop::and_op, "ArrayAnd" }, std::pair{ bop::andnot_op, "ArrayAndNot" } } ) {
                 band d;
                 d.op = op;
@@ -9776,6 +9833,7 @@ static void register_array_array() {
                 d.shape = "size=" + std::to_string( size ) + "/overlap=" + std::to_string( overlap );
                 d.a = sa;
                 d.b = sb;
+                d.draws = draws;
                 d.inner_reps = 50;
                 d.description = std::string( "out-of-place " ) + name + " of two " + std::to_string( size ) + "-value array chunks, " + std::to_string( overlap ) + "% shared.";
                 register_band( d );
