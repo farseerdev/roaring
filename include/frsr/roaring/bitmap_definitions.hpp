@@ -503,7 +503,12 @@ FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::union_same_key( detail::chunk_store<layout_type, CowPolicy> & store, handle_type & left_container, handle_type const & right_container, bool const lazy, detail::small_array_values<low_type> & array_union_scratch ) {
     bool const mutate_left{ left_container.payload_is_unshared() };
     if ( left_container.holds_array() && right_container.holds_array() ) {
-        if ( mutate_left ) {
+        auto const left_count { static_cast<std::size_t>( left_container .count() ) };
+        auto const right_count{ static_cast<std::size_t>( right_container.count() ) };
+        // An array that would be moved twice, into a larger payload and then up for the merge, is merged straight
+        // into the new payload instead.
+        bool const grows_and_moves{ mutate_left && detail::inplace_union_moves_held<layout_type>( left_count, right_count ) && left_container.as_array().values.capacity() < left_count + right_count };
+        if ( mutate_left && !grows_and_moves ) {
             detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
             left_container = make_fast_container( std::move( left_container ) );
         } else {
