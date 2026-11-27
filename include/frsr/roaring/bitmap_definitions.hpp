@@ -505,10 +505,8 @@ void FRSR_ROARING_BITMAP::union_same_key( detail::chunk_store<layout_type, CowPo
     if ( left_container.holds_array() && right_container.holds_array() ) {
         auto const left_count { static_cast<std::size_t>( left_container .count() ) };
         auto const right_count{ static_cast<std::size_t>( right_container.count() ) };
-        // An array that would be moved twice, into a larger payload and then up for the merge, is merged straight
-        // into the new payload instead.
-        bool const grows_and_moves{ mutate_left && detail::inplace_union_moves_held<layout_type>( left_count, right_count ) && left_container.as_array().values.capacity() < left_count + right_count };
-        if ( mutate_left && !grows_and_moves ) {
+        bool const into_new_payload{ mutate_left && left_count + right_count >= detail::grown_union_new_payload_min_total && left_container.as_array().values.capacity() < left_count + right_count };
+        if ( mutate_left && !into_new_payload ) {
             detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
             left_container = make_fast_container( std::move( left_container ) );
         } else {
