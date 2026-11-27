@@ -670,16 +670,41 @@ template <typename T>
     auto n{ size };
     while ( n > 1 ) {
         auto const half{ n >> 1 };
-        base0 = ( base0[ half ] < k0 ) ? base0 + half : base0;
-        base1 = ( base1[ half ] < k1 ) ? base1 + half : base1;
-        base2 = ( base2[ half ] < k2 ) ? base2 + half : base2;
-        base3 = ( base3[ half ] < k3 ) ? base3 + half : base3;
+        base0 = select_unpredictable( base0[ half ] < k0, base0 + half, base0 );
+        base1 = select_unpredictable( base1[ half ] < k1, base1 + half, base1 );
+        base2 = select_unpredictable( base2[ half ] < k2, base2 + half, base2 );
+        base3 = select_unpredictable( base3[ half ] < k3, base3 + half, base3 );
         n -= half;
     }
     r0 = static_cast<std::size_t>( base0 - array ) + ( *base0 < k0 );
     r1 = static_cast<std::size_t>( base1 - array ) + ( *base1 < k1 );
     r2 = static_cast<std::size_t>( base2 - array ) + ( *base2 < k2 );
     r3 = static_cast<std::size_t>( base3 - array ) + ( *base3 < k3 );
+}
+
+// The same search for two keys.
+// [croaring-ref] deps/croaring/src/array_util.c:binarySearch2
+template <typename T>
+[[ gnu::hot ]] inline void binary_search_2way(
+    T const * const array, std::size_t const size,
+    T const k0, T const k1,
+    std::size_t & r0, std::size_t & r1
+) noexcept {
+    if ( size == 0 ) {
+        r0 = r1 = 0;
+        return;
+    }
+    auto const * base0{ array };
+    auto const * base1{ array };
+    auto n{ size };
+    while ( n > 1 ) {
+        auto const half{ n >> 1 };
+        base0 = select_unpredictable( base0[ half ] < k0, base0 + half, base0 );
+        base1 = select_unpredictable( base1[ half ] < k1, base1 + half, base1 );
+        n -= half;
+    }
+    r0 = static_cast<std::size_t>( base0 - array ) + ( *base0 < k0 );
+    r1 = static_cast<std::size_t>( base1 - array ) + ( *base1 < k1 );
 }
 
 template <typename T, typename OutVector>
@@ -707,6 +732,18 @@ template <typename T, typename OutVector>
         if ( r3 < window_size && window[ r3 ] == k3 ) { *out++ = k3; }
         idx_l += r3 + ( r3 < window_size && window[ r3 ] == k3 );
         idx_s += 4;
+    }
+    if ( idx_s + 2 <= size_small && idx_l < size_large ) {
+        auto const k0{ small[ idx_s + 0 ] };
+        auto const k1{ small[ idx_s + 1 ] };
+        std::size_t r0, r1;
+        auto const * const window{ large + idx_l };
+        auto const window_size{ size_large - idx_l };
+        binary_search_2way( window, window_size, k0, k1, r0, r1 );
+        if ( r0 < window_size && window[ r0 ] == k0 ) { *out++ = k0; }
+        if ( r1 < window_size && window[ r1 ] == k1 ) { *out++ = k1; }
+        idx_l += r1 + ( r1 < window_size && window[ r1 ] == k1 );
+        idx_s += 2;
     }
     for ( ; idx_s < size_small && idx_l < size_large; ++idx_s ) {
         auto const value{ small[ idx_s ] };
@@ -1477,6 +1514,20 @@ inline constexpr std::size_t decode_array_min_count{ 64 };
 // add's merge), the values above each rhs value moved up as one block when rhs is short against lhs, and the room
 // the values both hold leave unused closed at the end; either side is galloped through the other when it is few.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
+// Whether the in-place union of arrays of these sizes moves the held values up before it merges (the vector merge,
+// which runs forwards only). An array that has to grow for such a union is better merged straight into its new
+// payload, as the reference does.
+// [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
+template <typename Layout>
+[[ nodiscard, gnu::always_inline ]] inline bool inplace_union_moves_held( [[ maybe_unused ]] std::size_t const la, [[ maybe_unused ]] std::size_t const lb ) noexcept {
+#if FRSR_ROARING_X86_V4
+    if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+        return la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4();
+    }
+#endif
+    return false;
+}
+
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[ gnu::hot ]] inline void union_array_array_inplace(
     array_ref<Layout, CowPolicy> lhs,
@@ -1514,20 +1565,6 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     array_cref<Layout, CowPolicy> const lhs,
     array_cref<Layout, CowPolicy> const rhs,
     OutVector & out
-// Whether the in-place union of arrays of these sizes moves the held values up before it merges (the vector merge,
-// which runs forwards only). An array that has to grow for such a union is better merged straight into its new
-// payload, as the reference does.
-// [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
-template <typename Layout>
-[[ nodiscard, gnu::always_inline ]] inline bool inplace_union_moves_held( [[ maybe_unused ]] std::size_t const la, [[ maybe_unused ]] std::size_t const lb ) noexcept {
-#if FRSR_ROARING_X86_V4
-    if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
-        return la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4();
-    }
-#endif
-    return false;
-}
-
 ) {
 #if FRSR_ROARING_X86_V4
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
