@@ -1514,19 +1514,12 @@ inline constexpr std::size_t decode_array_min_count{ 64 };
 // add's merge), the values above each rhs value moved up as one block when rhs is short against lhs, and the room
 // the values both hold leave unused closed at the end; either side is galloped through the other when it is few.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
-// Whether the in-place union of arrays of these sizes moves the held values up before it merges (the vector merge,
-// which runs forwards only). An array that has to grow for such a union is better merged straight into its new
-// payload, as the reference does.
+// From this many values in all, an array without room for the union is merged straight into its new payload, as the
+// reference does, instead of being moved there and merged in place after: the in-place merge moves the held values
+// a second time (up as a block before the vector merge, one by one in the backward one). Smaller pairs measured
+// faster in place.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
-template <typename Layout>
-[[ nodiscard, gnu::always_inline ]] inline bool inplace_union_moves_held( [[ maybe_unused ]] std::size_t const la, [[ maybe_unused ]] std::size_t const lb ) noexcept {
-#if FRSR_ROARING_X86_V4
-    if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
-        return la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4();
-    }
-#endif
-    return false;
-}
+inline constexpr std::size_t grown_union_new_payload_min_total{ 64 };
 
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[ gnu::hot ]] inline void union_array_array_inplace(
@@ -1541,7 +1534,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const la{ lhs.values.size() };
         auto const lb{ rhs.values.size() };
-        if ( inplace_union_moves_held<Layout>( la, lb ) ) {
+        if ( la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4() ) {
             lhs.values.resize_uninitialized( la + lb );
             auto * const a{ lhs.values.data() };
             std::memmove( a + lb, a, la * sizeof( *a ) );
