@@ -1490,7 +1490,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const la{ lhs.values.size() };
         auto const lb{ rhs.values.size() };
-        if ( la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4() ) {
+        if ( inplace_union_moves_held<Layout>( la, lb ) ) {
             lhs.values.resize_uninitialized( la + lb );
             auto * const a{ lhs.values.data() };
             std::memmove( a + lb, a, la * sizeof( *a ) );
@@ -1514,6 +1514,20 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     array_cref<Layout, CowPolicy> const lhs,
     array_cref<Layout, CowPolicy> const rhs,
     OutVector & out
+// Whether the in-place union of arrays of these sizes moves the held values up before it merges (the vector merge,
+// which runs forwards only). An array that has to grow for such a union is better merged straight into its new
+// payload, as the reference does.
+// [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
+template <typename Layout>
+[[ nodiscard, gnu::always_inline ]] inline bool inplace_union_moves_held( [[ maybe_unused ]] std::size_t const la, [[ maybe_unused ]] std::size_t const lb ) noexcept {
+#if FRSR_ROARING_X86_V4
+    if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+        return la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4();
+    }
+#endif
+    return false;
+}
+
 ) {
 #if FRSR_ROARING_X86_V4
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
