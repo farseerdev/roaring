@@ -1253,7 +1253,9 @@ inline __m512i bitonic_sort32( __m512i v ) noexcept {
     return v;
 }
 
-// Merge two ascending 32-lane vectors: lo ← the 32 smallest, hi ← the 32 largest.
+// Merge two ascending 32-lane vectors: lo ← the 32 smallest, hi ← the 32 largest. `b` is the one reversed first: a
+// loop passes the register it carries as `a` and the block it has just loaded as `b`, which keeps the reversal out
+// of the chain from one step to the next.
 FRSR_ROARING_X86_V4_HELPER
 inline void bitonic_merge32( __m512i const a, __m512i const b, __m512i & lo, __m512i & hi ) noexcept {
     alignas( 64 ) static constexpr std::uint16_t revtab[ 32 ]{
@@ -1310,7 +1312,7 @@ inline std::size_t union_sorted_uint16(
         __m512i const v{ _mm512_loadu_si512( take_a ? na : nb ) };
         pa += take_a;
         pb += !take_a;
-        bitonic_merge32( v, vmax, vmin, vmax );
+        bitonic_merge32( vmax, v, vmin, vmax );
         o += emit_unique16( vmin, o, last );
     }
 
@@ -1332,7 +1334,7 @@ inline std::size_t union_sorted_uint16(
         while ( enough && at < block_count && ( none_left || blocks[ W * at ] <= *left ) ) {
             __m512i const v{ _mm512_loadu_si512( blocks + W * at ) };
             ++at;
-            bitonic_merge32( v, vmax, vmin, vmax );
+            bitonic_merge32( vmax, v, vmin, vmax );
             o += emit_unique16( vmin, o, last );
         }
         // The counters stay values the loop above keeps in registers: no reference is taken to either.
