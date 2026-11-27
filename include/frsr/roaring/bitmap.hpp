@@ -310,7 +310,7 @@ public:
 
     // The first cardinality a chunk holds as a bitset, one past the largest array (layout_type::array_max_cardinality);
     // every decision of a container's kind compares against it (a bitset from it, an array below it). For 16-bit lows
-    // it is the byte-parity point (the reference keeps an array there, DEFAULT_MAX_SIZE).
+    // the largest array is the byte-parity point, as the reference has it (DEFAULT_MAX_SIZE).
     static constexpr size_type array_to_bitset_threshold{ layout_type::array_max_cardinality + 1 };
 
     struct container_statistics {

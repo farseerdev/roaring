@@ -3,10 +3,6 @@
 // chunk starts as the same kind), and after the call the bytes must be equal again, and stay so on a second call.
 // The chunks are scattered and run-shaped arrays, dense and run-shaped bitsets, run containers that values were
 // added to after they became runs, and the shapes at each rule's size boundary.
-//
-// One difference is left out by construction: at exactly 4096 values CRoaring holds an array (its array limit is
-// inclusive) where this library holds a bitset (the two serialize to the same 8192 bytes), so no chunk of the
-// generated bitmaps holds exactly 4096 values.
 
 #include <frsr/roaring/bitmap.hpp>
 

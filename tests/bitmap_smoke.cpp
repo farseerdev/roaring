@@ -259,9 +259,9 @@ TEST(FrsrRoaringSmoke, SortedBulkConstructionHonorsAnExplicitBitsetThreshold) {
     EXPECT_EQ( under_threshold.statistics().array_containers, 1U );
 }
 
-// A chunk holds an array below the threshold and a bitset from it (for 16-bit lows the byte-parity point, 4096
+// A chunk holds an array up to the limit and a bitset past it (for 16-bit lows the byte-parity point, 4096
 // values). One rule, whichever operation leaves the chunk there, for every width of key (an 8-bit key's chunk is 256
-// values, with a threshold of 64).
+// values, with a limit of 64).
 template <typename Bitmap>
 class ArrayLimitTyped : public ::testing::Test {};
 using ArrayLimitBitmaps = ::testing::Types<
@@ -277,9 +277,9 @@ TYPED_TEST( ArrayLimitTyped, AChunkAtTheArrayLimitIsAnArrayAndOnePastItABitset )
     constexpr std::size_t limit{ Bitmap::array_to_bitset_threshold - 1U };
     constexpr std::size_t domain{ std::size_t{ std::numeric_limits<key_type>::max() } < 65'535U ? std::size_t{ std::numeric_limits<key_type>::max() } + 1U : 65'536U };
     if constexpr ( domain == 65'536U ) {
-        ASSERT_EQ( limit, 4'095U );
+        ASSERT_EQ( limit, 4'096U );
     } else {
-        ASSERT_EQ( limit, 63U );
+        ASSERT_EQ( limit, 64U );
     }
     constexpr std::size_t surplus_count{ limit / 8U };   // fits between the spaced values below
     // isolated values (every third), so no run form competes

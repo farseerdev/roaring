@@ -1194,23 +1194,6 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
-// Whether two sorted arrays share a value among the first few a stepping merge meets: a cheap sign that they overlap,
-// for a caller that has a right path either way.
-template <typename T>
-[[ nodiscard ]] inline bool share_an_early_value( T const * const a, std::size_t const sa, T const * const b, std::size_t const sb ) noexcept {
-    constexpr std::size_t steps{ 16 };
-    std::size_t i{ 0 }, j{ 0 };
-    for ( std::size_t step{ 0 }; step < steps && i < sa && j < sb; ++step ) {
-        T const x{ a[ i ] }, y{ b[ j ] };
-        if ( x == y ) {
-            return true;
-        }
-        i += ( x < y );
-        j += ( y < x );
-    }
-    return false;
-}
-
 // The tail of a vector merge is a few values against the rest of the longer array. The stepping merge walks the rest
 // as far as the last of the few and copies what follows, so a gallop has something to skip only when that last value
 // lies this many values or more into the rest.
@@ -1450,16 +1433,6 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto const added{ union_sorted_inplace( lhs.values.data(), la, rhs.values.data(), lb ) };
     lhs.values.resize_uninitialized( static_cast<std::uint32_t>( la + added ) );
     lhs.sync_header();
-}
-
-// Whether union_array_array_to_vector has a vector merge for this layout on this machine.
-template <typename Layout>
-[[ nodiscard ]] inline bool has_vector_array_union() noexcept {
-#if FRSR_ROARING_X86_V4
-    return std::is_same_v<typename Layout::low_type, std::uint16_t> && have_x86_v4();
-#else
-    return false;
-#endif
 }
 
 template <typename Layout, typename OutVector, typename CowPolicy = cow_value_semantics>
