@@ -97,8 +97,21 @@ FRSR_ROARING_X86_V4_KERNEL
 
 FRSR_ROARING_X86_V4_KERNEL
 [[nodiscard]] inline std::size_t and_popcount_words_v4( std::uint64_t const * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
-    std::size_t cardinality{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( a[ i ] & b[ i ] ) ); }
+    // Four registers a step, each counted into a sum of its own. Written out: left to the compiler, the plain loop
+    // comes out a register a step from one of them.
+    auto sum0{ _mm512_setzero_si512() };
+    auto sum1{ _mm512_setzero_si512() };
+    auto sum2{ _mm512_setzero_si512() };
+    auto sum3{ _mm512_setzero_si512() };
+    std::size_t i{ 0 };
+    for ( ; i + 32 <= n; i += 32 ) {
+        sum0 = _mm512_add_epi64( sum0, _mm512_popcnt_epi64( _mm512_and_si512( _mm512_loadu_si512( a + i +  0 ), _mm512_loadu_si512( b + i +  0 ) ) ) );
+        sum1 = _mm512_add_epi64( sum1, _mm512_popcnt_epi64( _mm512_and_si512( _mm512_loadu_si512( a + i +  8 ), _mm512_loadu_si512( b + i +  8 ) ) ) );
+        sum2 = _mm512_add_epi64( sum2, _mm512_popcnt_epi64( _mm512_and_si512( _mm512_loadu_si512( a + i + 16 ), _mm512_loadu_si512( b + i + 16 ) ) ) );
+        sum3 = _mm512_add_epi64( sum3, _mm512_popcnt_epi64( _mm512_and_si512( _mm512_loadu_si512( a + i + 24 ), _mm512_loadu_si512( b + i + 24 ) ) ) );
+    }
+    auto cardinality{ static_cast<std::size_t>( _mm512_reduce_add_epi64( _mm512_add_epi64( _mm512_add_epi64( sum0, sum1 ), _mm512_add_epi64( sum2, sum3 ) ) ) ) };
+    for ( ; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( a[ i ] & b[ i ] ) ); }
     return cardinality;
 }
 
