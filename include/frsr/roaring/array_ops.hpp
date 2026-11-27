@@ -368,6 +368,14 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     std::size_t const stb{ ( sb / vl ) * vl };
     std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
 
+    if ( sta != 0 && stb != 0 ) {
+        // The whole blocks one array holds below the other's first value share nothing with it.
+        if ( a[ vl - 1 ] < b[ 0 ] ) {
+            ia = ( static_cast<std::size_t>( std::lower_bound( a, a + sta, b[ 0 ] ) - a ) / vl ) * vl;
+        } else if ( b[ vl - 1 ] < a[ 0 ] ) {
+            ib = ( static_cast<std::size_t>( std::lower_bound( b, b + stb, a[ 0 ] ) - b ) / vl ) * vl;
+        }
+    }
     if ( ia < sta && ib < stb ) {
         uint16x8_t const lane_bits{ 1, 2, 4, 8, 16, 32, 64, 128 };
         uint16x8_t va{ vld1q_u16( a + ia ) };
@@ -417,6 +425,62 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     return count;
 }
 
+// How many values two sorted arrays share: the kernel above with the stores replaced by a count of the matching
+// lanes.
+[[ gnu::hot ]] inline std::size_t intersect_cardinality_array_array_neon(
+    std::uint16_t const * const a, std::size_t const sa,
+    std::uint16_t const * const b, std::size_t const sb
+) noexcept {
+    constexpr std::size_t vl{ 8 };
+    std::size_t const sta{ ( sa / vl ) * vl };
+    std::size_t const stb{ ( sb / vl ) * vl };
+    std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
+
+    if ( sta != 0 && stb != 0 ) {
+        // The whole blocks one array holds below the other's first value share nothing with it.
+        if ( a[ vl - 1 ] < b[ 0 ] ) {
+            ia = ( static_cast<std::size_t>( std::lower_bound( a, a + sta, b[ 0 ] ) - a ) / vl ) * vl;
+        } else if ( b[ vl - 1 ] < a[ 0 ] ) {
+            ib = ( static_cast<std::size_t>( std::lower_bound( b, b + stb, a[ 0 ] ) - b ) / vl ) * vl;
+        }
+    }
+    if ( ia < sta && ib < stb ) {
+        uint16x8_t va{ vld1q_u16( a + ia ) };
+        uint16x8_t vb{ vld1q_u16( b + ib ) };
+        while ( true ) {
+            uint16x8_t m{                vceqq_u16( va, vdupq_laneq_u16( vb, 0 ) )   };
+            m = vorrq_u16( m, vorrq_u16( vceqq_u16( va, vdupq_laneq_u16( vb, 1 ) ),
+                                         vceqq_u16( va, vdupq_laneq_u16( vb, 2 ) ) ) );
+            m = vorrq_u16( m, vorrq_u16( vceqq_u16( va, vdupq_laneq_u16( vb, 3 ) ),
+                                         vceqq_u16( va, vdupq_laneq_u16( vb, 4 ) ) ) );
+            m = vorrq_u16( m, vorrq_u16( vceqq_u16( va, vdupq_laneq_u16( vb, 5 ) ),
+                                         vceqq_u16( va, vdupq_laneq_u16( vb, 6 ) ) ) );
+            m = vorrq_u16( m,            vceqq_u16( va, vdupq_laneq_u16( vb, 7 ) )   );
+            count += vaddvq_u16( vshrq_n_u16( m, 15 ) );
+            std::uint16_t const amax{ a[ ia + vl - 1 ] };
+            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
+            if ( amax <= bmax ) {
+                ia += vl;
+                if ( ia == sta ) { break; }
+                va = vld1q_u16( a + ia );
+            }
+            if ( bmax <= amax ) {
+                ib += vl;
+                if ( ib == stb ) { break; }
+                vb = vld1q_u16( b + ib );
+            }
+        }
+    }
+    while ( ia < sa && ib < sb ) {
+        std::uint16_t const av{ a[ ia ] };
+        std::uint16_t const bv{ b[ ib ] };
+        count += av == bv;
+        ia += av <= bv;
+        ib += bv <= av;
+    }
+    return count;
+}
+
 // In-place NEON intersection — same staged-flush discipline as the SSE4.2
 // in-place kernel above (see intersect_array_array_inplace_sse42): matches are
 // compacted into a 2-vector on-stack buffer and flushed to a[count] only after
@@ -431,6 +495,14 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     std::size_t const stb{ ( sb / vl ) * vl };
     std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
 
+    if ( sta != 0 && stb != 0 ) {
+        // The whole blocks one array holds below the other's first value share nothing with it.
+        if ( a[ vl - 1 ] < b[ 0 ] ) {
+            ia = ( static_cast<std::size_t>( std::lower_bound( a, a + sta, b[ 0 ] ) - a ) / vl ) * vl;
+        } else if ( b[ vl - 1 ] < a[ 0 ] ) {
+            ib = ( static_cast<std::size_t>( std::lower_bound( b, b + stb, a[ 0 ] ) - b ) / vl ) * vl;
+        }
+    }
     if ( ia < sta && ib < stb ) {
         alignas( 16 ) std::uint16_t tmp[ 2 * vl ]{};
         std::size_t tmp_count{ 0 };

@@ -496,6 +496,10 @@ struct interop_engine {
                     return intersect_cardinality_array_array_sse42( left.data(), left.size(), right.data(), right.size() );
                 }
             }
+#elif defined( __ARM_NEON ) && defined( __aarch64__ )
+            if constexpr ( std::is_same_v<low_type, std::uint16_t> ) {
+                return intersect_cardinality_array_array_neon( left.data(), left.size(), right.data(), right.size() );
+            }
 #endif
             auto li{ left.begin() };
             auto ri{ right.begin() };
