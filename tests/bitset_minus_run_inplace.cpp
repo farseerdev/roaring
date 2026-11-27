@@ -24,7 +24,7 @@ using lazy_bitmap   = bitmap<std::uint32_t, default_container_set<std::uint32_t>
 using atomic_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
 
 constexpr std::uint32_t chunk_size { 65'536 };
-constexpr std::uint32_t array_limit{ 4'096 };  // a bitset holds at least this many values
+constexpr std::uint32_t array_limit{ 4'097 };  // a bitset holds at least this many values
 
 struct closed_run {
     std::uint32_t first;
@@ -172,7 +172,7 @@ TYPED_TEST( BitsetMinusRunInPlace, runs_at_both_ends_of_the_domain ) {
 }
 
 TYPED_TEST( BitsetMinusRunInPlace, the_result_size_decides_between_array_and_bitset ) {
-    // The left holds `left_count` even numbers from 10 up; a run over the first `taken` of them leaves 4095, 4096 or 4097 values.
+    // The left holds `left_count` even numbers from 10 up; a run over the first `taken` of them leaves 4096, 4097 or 4098 values.
     constexpr std::uint32_t first{ 10 };
     for ( std::uint32_t const left_count : { array_limit + 1U, array_limit + 2U, array_limit + 3U, array_limit + 1000U } ) {
         for ( std::uint32_t const left_over : { array_limit - 1U, array_limit, array_limit + 1U } ) {

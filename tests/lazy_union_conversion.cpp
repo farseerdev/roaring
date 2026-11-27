@@ -27,7 +27,7 @@ using lazy_bitmap   = bitmap<std::uint32_t, default_container_set<std::uint32_t>
 using atomic_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
 
 constexpr std::uint32_t chunk_size{ 65'536 };
-constexpr std::uint32_t array_limit{ 4'096 };
+constexpr std::uint32_t array_limit{ 4'097 };
 
 using values       = std::vector<std::uint32_t>;
 using closed_ranges = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
