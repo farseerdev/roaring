@@ -175,6 +175,47 @@ TYPED_TEST( OptimizeStorage, RunToSelf ) {
     }
 }
 
+// A run container that single removals have left with too many runs for its values becomes an array: 300 runs of
+// one value, runs around the 32 values a conversion step stores, and a last run that reaches the top of the chunk.
+TYPED_TEST( OptimizeStorage, RunToArrayWithRunsOfAnyLength ) {
+    for ( auto const last_length : { 1U, 20U, 31U, 32U, 33U, 65U } ) {
+        auto values{ runs_of( chunk, 1U, 600U, 0U ) };
+        auto next{ chunk + 1'000U };
+        for ( auto const length : { 31U, 32U, 33U, 65U } ) {
+            for ( auto const value : runs_of( next, 1U, length, 0U ) ) {
+                values.push_back( value );
+            }
+            next += length + 10U;
+        }
+        for ( auto const value : runs_of( 2U * chunk - last_length, 1U, last_length, 0U ) ) {
+            values.push_back( value );
+        }
+        auto source{ make<TypeParam>( values ) };
+        source.optimize_keep_bitsets();
+        ASSERT_EQ( only_kind( source ), kind::run );
+        values_t expected;
+        for ( auto const value : values ) {
+            if ( value < chunk + 600U && ( value - chunk ) % 2U == 1U ) {
+                std::ignore = source.remove( value );
+            } else {
+                expected.push_back( value );
+            }
+        }
+        ASSERT_EQ( only_kind( source ), kind::run ) << "last_length=" << last_length;
+        for ( auto const keep_bitsets : { false, true } ) {
+            auto copy{ source };
+            if ( keep_bitsets ) {
+                copy.optimize_keep_bitsets();
+            } else {
+                copy.optimize();
+            }
+            EXPECT_EQ( only_kind( copy ), kind::array ) << "last_length=" << last_length << " keep_bitsets=" << keep_bitsets;
+            EXPECT_EQ( contents( copy ), expected );
+            EXPECT_EQ( copy.validate(), nullptr );
+        }
+    }
+}
+
 // A handful of values in one run is smaller as runs, however few they are.
 TYPED_TEST( OptimizeStorage, FewValuesInRunsBecomeRuns ) {
     expect_settles<TypeParam>( runs_of( chunk, 1U, 10U, 0U ), kind::array, kind::run );

@@ -229,6 +229,50 @@ template <typename Layout, typename CowPolicy>
     std::unreachable();
 }
 
+#if FRSR_ROARING_X86_V4
+namespace x86_v4 {
+
+// Writes the values of `run_count` runs of 16-bit values to `out`, which holds exactly the `size` values they cover.
+// Each run is stored as whole blocks of 32 consecutive values, of which the next run overwrites those past its
+// end: a run of a few values, the kind that makes a run container worth an array, costs one store and no loop. A
+// block that would reach past the output is stored only as far as the run goes.
+FRSR_ROARING_X86_V4_KERNEL
+inline void values_from_runs_uint16(
+    ::frsr::roaring::run<std::uint16_t> const * const runs, std::size_t const run_count, std::uint16_t * out, std::size_t const size
+) noexcept {
+    alignas( 64 ) static constexpr std::uint16_t lanes[ 32 ]{
+         0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    };
+    constexpr std::size_t W{ 32 };
+    auto const from_zero{ _mm512_load_si512( lanes ) };
+    auto const block{ _mm512_set1_epi16( static_cast<short>( W ) ) };
+    auto const * const end{ out + size };
+    for ( std::size_t index{ 0 }; index < run_count; ++index ) {
+        auto const first{ runs[ index ].begin };
+        auto count{ static_cast<std::size_t>( runs[ index ].end - first ) + 1U };
+        auto values{ _mm512_add_epi16( from_zero, _mm512_set1_epi16( static_cast<short>( first ) ) ) };
+        for ( ; ; ) {
+            if ( static_cast<std::size_t>( end - out ) >= W ) [[ likely ]] {
+                _mm512_storeu_si512( out, values );
+            } else {
+                _mm512_mask_storeu_epi16( out, static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( count ) ) ), values );
+            }
+            if ( count <= W ) [[ likely ]] {
+                break;
+            }
+            out   += W;
+            count -= W;
+            values = _mm512_add_epi16( values, block );
+        }
+        out += count;
+    }
+    assert( out == end );
+}
+
+} // namespace x86_v4
+#endif // FRSR_ROARING_X86_V4
+
 // Extracts every value of an arbitrary container into a fresh sorted array
 // handle (the array analog of the former array_from_bitset / array_from_run).
 template <typename Layout, typename CowPolicy = cow_value_semantics>
@@ -237,6 +281,16 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto array{ result.as_array() };
     resize_uninitialized( array.values, container_size<Layout>( container ) );
     auto * out{ array.values.data() };
+#if FRSR_ROARING_X86_V4
+    if constexpr ( std::same_as<typename Layout::low_type, std::uint16_t> ) {
+        if ( container.holds_run() && have_x86_v4() ) {
+            auto const runs{ container.as_run().runs };
+            x86_v4::values_from_runs_uint16( runs.data(), runs.size(), out, array.values.size() );
+            array.sync_header();
+            return result;
+        }
+    }
+#endif
     if ( container.holds_run() ) {
         // A counted, index-addressed fill per run, which the compiler turns into vector stores. Runs that become an
         // array are mostly a few values long, and for those the vector loop is all set-up: they are stored one by one.
