@@ -216,9 +216,15 @@ alignas( 64 ) inline constexpr std::uint8_t byte_indices[ 64 ]{
     48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
 };
 
-// The low `count` bits set, for a masked store of `count` values (0 to 64 of them).
-[[nodiscard]] inline std::uint64_t low_lanes( unsigned const count ) noexcept {
+// The low `count` bits set, for a masked store of `count` values (0 to 64 of them). BZHI where the tier has it:
+// a shift needs the 64 case told apart, which costs the word decoders a compare and a branch per word.
+[[nodiscard]] FRSR_ROARING_X86_V4_HELPER
+inline std::uint64_t low_lanes( unsigned const count ) noexcept {
+#if FRSR_ROARING_X86_V4_DISPATCH || defined( __BMI2__ )
+    return _bzhi_u64( ~std::uint64_t{ 0 }, count );
+#else
     return count == 64U ? ~std::uint64_t{ 0 } : ( std::uint64_t{ 1 } << count ) - 1U;
+#endif
 }
 
 // Writes the `count` set-bit positions of `word`, plus the 16-bit lanes of `base`, to `out`: VPCOMPRESSB compacts
@@ -305,7 +311,28 @@ inline void extract_setbits_uint16(
     auto const minus_one{ _mm512_set1_epi64( -1 ) };
     auto base{ _mm512_setzero_si512() };
     std::size_t i{ 0 };
-    if ( count >= n + n / 2 ) {
+    if ( count >= 3 * n ) {
+        // From three values a word up nothing is tested but the room left, once for four words: a word without
+        // a value is too rare to pay for a test of every word, and its store has no lane. (At two values a word
+        // the tested form below is still the faster one on values spread evenly.)
+        auto const inc64{ _mm512_set1_epi16( 64 ) };
+        for ( ; i + 4 <= n && static_cast<std::size_t>( end - out ) >= 4 * 64; i += 4 ) {
+            for ( std::size_t j{ 0 }; j < 4; ++j ) {
+                auto const word{ words[ i + j ] };
+                auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
+                decode_word_uint16( word, added, base, indices, out );
+                out += added;
+                base = _mm512_add_epi16( base, inc64 );
+            }
+        }
+        for ( ; i < n && out < end; ++i ) {
+            auto const word{ words[ i ] };
+            auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
+            decode_word_uint16( word, added, base, indices, out );
+            out += added;
+            base = _mm512_add_epi16( base, inc64 );
+        }
+    } else if ( count >= n + n / 2 ) {
         auto const inc64{ _mm512_set1_epi16( 64 ) };
         for ( ; i + 8 <= n && out < end; i += 8 ) {
             auto const group{ _mm512_loadu_si512( words + i ) };
