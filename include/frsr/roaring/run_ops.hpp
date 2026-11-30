@@ -811,8 +811,29 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     constexpr auto run_limit{ bitset_bytes / sizeof( run_type ) };
     auto const & bits{ rhs.words.as_array() };
 
+    // The scan below is cheap over words the bitset holds whole or not at all, and dear over the others, which it
+    // takes bit by bit, twice: once to count the survivors and their runs and once to write them in the form the
+    // counts pick. Where the runs lie over half the words and an eighth of the bitset's words are of that kind
+    // (judged from four stretches of up to 32 words spread over the block: a look at every word would cost a tenth of
+    // the cheap scan), the survivors are written as words at once, as the reference does, and counted there.
+    bool through_words{ false };
+    {
+        std::size_t words_under_runs{ 0 };
+        for ( auto const & current : lhs.runs ) {
+            words_under_runs += ( static_cast<std::size_t>( current.end ) >> 6U ) - ( static_cast<std::size_t>( current.begin ) >> 6U ) + 1U;
+        }
+        if ( words_under_runs >= Layout::word_count / 2 ) {
+            constexpr auto stretch{ std::min<std::size_t>( 32, Layout::word_count / 4 ) };
+            std::size_t partly_held{ 0 };
+            for ( std::size_t quarter{ 0 }; quarter < 4; ++quarter ) {
+                partly_held += partly_set_words( bits.data() + quarter * ( Layout::word_count / 4 ), stretch );
+            }
+            through_words = partly_held * 8 >= 4 * stretch;
+        }
+    }
+
     run_survivor_counter counter{ .run_limit = run_limit };
-    auto const counted{ scan_run_bitset_difference<Layout, CowPolicy>( lhs, bits, counter ) };
+    auto const counted{ !through_words && scan_run_bitset_difference<Layout, CowPolicy>( lhs, bits, counter ) };
     if ( counted && counter.cardinality == 0 ) {
         return handle_type{};
     }
@@ -871,6 +892,13 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto const cardinality{ counted ? counter.cardinality : popcount_words( out, Layout::word_count ) };
     if ( cardinality == 0 ) {
         return handle_type{};
+    }
+    if ( through_words ) {
+        std::span<std::uint64_t const> const words{ out, Layout::word_count };
+        auto const runs{ run_count_from_bitset_words<Layout>( words, run_limit + 1U ) };
+        if ( runs <= run_limit && choose_run_container_kind<Layout>( cardinality, runs, bitset_threshold ) == container_kind::run ) {
+            return run_handle_from_counted_words<Layout, CowPolicy>( words, runs, cardinality );
+        }
     }
     if ( !is_bitset_cardinality<Layout>( cardinality, bitset_threshold ) ) {
         return array_from_bitset<Layout, CowPolicy>( std::as_const( result ).as_bitset(), static_cast<std::uint32_t>( cardinality ) );
