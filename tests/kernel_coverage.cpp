@@ -99,11 +99,113 @@ TEST( KernelCoverage, SortedUnionKernelsMatchReference ) {
         run( detail::union_sorted_uint16_scalar, 0, "scalar" );
 #if FRSR_ROARING_X86_V4
         if ( detail::have_x86_v4() && a.size() >= detail::x86_v4::union_min_side && b.size() >= detail::x86_v4::union_min_side ) {
-            run( detail::x86_v4::union_sorted_uint16, detail::x86_v4::union_store_slack, "avx512" );
+            run( detail::x86_v4::union_sorted_uint16, 0, "avx512" );
         }
 #endif
     }
 }
+
+#if FRSR_ROARING_X86_V4
+// The AVX-512 union over pairs of lengths below and around its 32-value blocks, the domain's top value in neither operand, in
+// either and in both, from values that mostly coincide to values spread wide: into an output of exactly sa + sb
+// values, and in place as the in-place union lays it (the first operand sb values into the output).
+TEST( KernelCoverage, VectorUnionTailsAndTopValue ) {
+    if ( !detail::have_x86_v4() ) {
+        GTEST_SKIP() << "no AVX-512 VBMI2";
+    }
+    std::mt19937_64 rng{ 0x7A11 };
+    constexpr std::size_t guard{ 64 };
+    constexpr std::uint16_t canary{ 0xCAFE };
+    constexpr std::size_t lengths[]{ 1, 5, 20, 31, 32, 33, 47, 63, 64, 65, 95, 96, 97, 128, 130, 200 };
+    auto const draw{ [ & ]( std::size_t const count, bool const top, std::size_t const spread ) {
+        std::set<std::uint16_t> values;
+        if ( top ) {
+            values.insert( 0xFFFFU );
+        }
+        while ( values.size() < count ) {
+            values.insert( static_cast<std::uint16_t>( rng() % ( count * spread ) ) );
+        }
+        return std::vector<std::uint16_t>( values.begin(), values.end() );
+    } };
+    for ( auto const sa : lengths ) {
+        for ( auto const sb : lengths ) {
+            for ( unsigned tops{ 0 }; tops < 4; ++tops ) {
+                for ( std::size_t const spread : { 1U, 3U, 40U } ) {
+                    auto const a{ draw( sa, ( tops & 1U ) != 0, spread ) };
+                    auto const b{ draw( sb, ( tops & 2U ) != 0, spread ) };
+                    std::vector<std::uint16_t> expected;
+                    std::ranges::set_union( a, b, std::back_inserter( expected ) );
+                    SCOPED_TRACE( ::testing::Message() << "sa=" << sa << " sb=" << sb << " tops=" << tops << " spread=" << spread );
+                    for ( bool const in_place : { false, true } ) {
+                        std::vector<std::uint16_t> out( guard + sa + sb + guard, canary );
+                        auto const * first{ a.data() };
+                        if ( in_place ) {
+                            std::ranges::copy( a, out.begin() + guard + sb );
+                            first = out.data() + guard + sb;
+                        }
+                        auto const n{ detail::x86_v4::union_sorted_uint16( first, sa, b.data(), sb, out.data() + guard ) };
+                        ASSERT_EQ( n, expected.size() ) << "in_place=" << in_place;
+                        EXPECT_TRUE( std::equal( expected.begin(), expected.end(), out.begin() + guard ) ) << "in_place=" << in_place;
+                        EXPECT_TRUE( std::all_of( out.begin(), out.begin() + guard, [ & ]( auto const v ) { return v == canary; } ) ) << "wrote before the output";
+                        EXPECT_TRUE( std::all_of( out.begin() + guard + sa + sb, out.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The one-merge union of two short arrays: the same values on both sides, one side the other plus the domain's top
+// value, and unrelated values, into an output of its own and over either operand.
+TEST( KernelCoverage, SmallVectorUnionAlikeAndApart ) {
+    if ( !detail::have_x86_v4() ) {
+        GTEST_SKIP() << "no AVX-512 VBMI2";
+    }
+    std::mt19937_64 rng{ 0x5A11 };
+    constexpr std::size_t guard{ 64 };
+    constexpr std::uint16_t canary{ 0xCAFE };
+    auto const draw{ [ & ]( std::size_t const count, std::uint32_t const below ) {
+        std::set<std::uint16_t> values;
+        while ( values.size() < count ) {
+            values.insert( static_cast<std::uint16_t>( rng() % below ) );
+        }
+        return std::vector<std::uint16_t>( values.begin(), values.end() );
+    } };
+    auto const check{ [ & ]( std::vector<std::uint16_t> const & a, std::vector<std::uint16_t> const & b ) {
+        std::vector<std::uint16_t> expected;
+        std::ranges::set_union( a, b, std::back_inserter( expected ) );
+        // 0: an output of its own, 1: over the first operand, 2: over the second
+        for ( int layout{ 0 }; layout < 3; ++layout ) {
+            std::vector<std::uint16_t> out( guard + a.size() + b.size() + guard, canary );
+            auto * const o{ out.data() + guard };
+            auto const * first { a.data() };
+            auto const * second{ b.data() };
+            if ( layout == 1 ) { std::ranges::copy( a, o ); first  = o; }
+            if ( layout == 2 ) { std::ranges::copy( b, o ); second = o; }
+            auto const n{ detail::x86_v4::union_sorted_uint16_small( first, a.size(), second, b.size(), o ) };
+            ASSERT_EQ( n, expected.size() ) << "layout " << layout << " sa=" << a.size() << " sb=" << b.size();
+            EXPECT_TRUE( std::equal( expected.begin(), expected.end(), o ) ) << "layout " << layout << " sa=" << a.size() << " sb=" << b.size();
+            EXPECT_TRUE( std::all_of( out.begin(), out.begin() + guard, [ & ]( auto const v ) { return v == canary; } ) ) << "wrote before the output";
+            EXPECT_TRUE( std::all_of( out.begin() + guard + a.size() + b.size(), out.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
+        }
+    } };
+    for ( std::size_t size{ 1 }; size <= 32; ++size ) {
+        auto const values{ draw( size, 60'000U ) };
+        check( values, values );
+        if ( size < 32 ) {
+            auto with_top{ values };
+            with_top.push_back( 0xFFFFU );
+            check( values, with_top );
+            check( with_top, values );
+            check( with_top, with_top );
+        }
+        for ( std::size_t other{ 1 }; other <= 32; other += 5 ) {
+            check( values, draw( other, 60'000U ) );
+            check( values, draw( other, 40U ) );
+        }
+    }
+}
+#endif
 
 // The scalar merges, driven directly. Every output is exactly as large as the contract says (a union and a symmetric
 // difference sa + sb, an intersection min(sa, sb), a difference sa) so a write past it is an out-of-bounds write
