@@ -9594,11 +9594,11 @@ static void register_bitset_and_to_array() {
 // The conversion every operation pays when it leaves a bitset of at most 4096 values: the repair of a lazy union
 // (and so every union of many bitmaps), an intersection, a difference, a removal. `card` values laid out uniformly
 // at random over the chunk, at random within its first card * 4 values (clustered), or in runs of 16 at random
-// 16-aligned starts. A run converts 64 distinct containers in turn, so that the branch predictor cannot learn one,
+// 16-aligned starts. A run converts 1024 distinct containers in turn, too many for the branch predictor to learn (it learns 64),
 // and pays for the allocation of each array. Cost per container.
 // [croaring-ref] deps/croaring/microbenchmarks/bitset_to_array_bench.cpp:Decode
 enum class bitset_layout : std::uint8_t { uniform, clustered, runs };
-static constexpr std::size_t kBitsetToArrayInputs = 64;
+static constexpr std::size_t kBitsetToArrayInputs = 1024;
 
 [[nodiscard]] static std::vector<std::uint16_t> bitset_layout_values( std::mt19937_64 & rng, std::size_t const card, bitset_layout const layout ) {
     std::vector<std::uint16_t> values;
@@ -9646,7 +9646,7 @@ struct bitset_to_array_frsr_registrar {
     static void run( std::size_t const card, bitset_layout const layout, char const * const layout_name ) {
         Entry e;
         e.name        = bitset_to_array_name( Arm::label(), card, layout_name );
-        e.description = "frsr::roaring::bitmap<uint32_t>'s bitset-to-array conversion (detail::array_from_bitset) of 64 "
+        e.description = "frsr::roaring::bitmap<uint32_t>'s bitset-to-array conversion (detail::array_from_bitset) of 1024 "
                         "distinct bitset containers of " + std::to_string( card ) + " values each, in turn; cost per container.";
         e.setup = [card, layout]() -> void * {
             auto * const s = new std::vector<Handle>;
@@ -9690,7 +9690,7 @@ struct bitset_to_array_cpp_registrar {
         Entry e;
         e.name        = bitset_to_array_name( Arm::label(), card, layout_name );
         e.description = "CRoaring array_container_from_bitset() (the internal conversion itself, which every public "
-                        "operation that leaves a sparse bitset calls) of 64 distinct bitset containers of " + std::to_string( card ) +
+                        "operation that leaves a sparse bitset calls) of 1024 distinct bitset containers of " + std::to_string( card ) +
                         " values each, in turn; cost per container. "
                         "[croaring-ref] deps/croaring/src/containers/convert.c:array_container_from_bitset";
         e.setup = [card, layout]() -> void * {
