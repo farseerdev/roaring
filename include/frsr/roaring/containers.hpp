@@ -1038,6 +1038,50 @@ template <typename Layout>
     return bytes / sizeof( ::frsr::roaring::run<typename Layout::low_type> ) + 1U;
 }
 
+#if FRSR_ROARING_X86_V4
+namespace x86_v4 {
+
+// Writes the maximal runs of `size` sorted distinct 16-bit values (at least one) to `runs`, which holds exactly as
+// many. A run ends at every value its successor does not follow by one: those pairs are found 32 at a compare, and
+// VPCOMPRESSW packs the ends and the starts they name, which are stored interleaved (an end and the start of the
+// next run lie side by side in the payload). No branch depends on where the runs end.
+FRSR_ROARING_X86_V4_KERNEL
+inline void runs_from_sorted_uint16(
+    std::uint16_t const * const values, std::size_t const size, ::frsr::roaring::run<std::uint16_t> * const runs
+) noexcept {
+    static_assert( sizeof( ::frsr::roaring::run<std::uint16_t> ) == 2 * sizeof( std::uint16_t ) );
+    alignas( 64 ) static constexpr std::uint16_t first_pairs[ 32 ]{
+         0, 32,  1, 33,  2, 34,  3, 35,  4, 36,  5, 37,  6, 38,  7, 39,
+         8, 40,  9, 41, 10, 42, 11, 43, 12, 44, 13, 45, 14, 46, 15, 47
+    };
+    alignas( 64 ) static constexpr std::uint16_t last_pairs[ 32 ]{
+        16, 48, 17, 49, 18, 50, 19, 51, 20, 52, 21, 53, 22, 54, 23, 55,
+        24, 56, 25, 57, 26, 58, 27, 59, 28, 60, 29, 61, 30, 62, 31, 63
+    };
+    auto const one{ _mm512_set1_epi16( 1 ) };
+    std::memcpy( runs, values, sizeof( std::uint16_t ) );
+    // where the end of the run being written goes
+    auto * out{ reinterpret_cast<unsigned char *>( runs ) + sizeof( std::uint16_t ) };
+    for ( std::size_t i{ 0 }; i + 1 < size; i += 32 ) {
+        auto const pairs { static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( std::min<std::size_t>( 32, size - 1 - i ) ) ) ) };
+        auto const ahead { _mm512_maskz_loadu_epi16( pairs, values + i     ) };
+        auto const behind{ _mm512_maskz_loadu_epi16( pairs, values + i + 1 ) };
+        auto const breaks{ _mm512_mask_cmpneq_epi16_mask( pairs, behind, _mm512_add_epi16( ahead, one ) ) };
+        auto const ends  { _mm512_maskz_compress_epi16( breaks, ahead  ) };
+        auto const starts{ _mm512_maskz_compress_epi16( breaks, behind ) };
+        auto const count { static_cast<unsigned>( std::popcount( static_cast<std::uint32_t>( breaks ) ) ) };
+        _mm512_mask_storeu_epi16( out, static_cast<__mmask32>( _bzhi_u32( ~0U, 2 * count ) ), _mm512_permutex2var_epi16( ends, _mm512_load_si512( first_pairs ), starts ) );
+        if ( count > 16 ) [[unlikely]] {
+            _mm512_mask_storeu_epi16( out + 64, static_cast<__mmask32>( _bzhi_u32( ~0U, 2 * count - 32 ) ), _mm512_permutex2var_epi16( ends, _mm512_load_si512( last_pairs ), starts ) );
+        }
+        out += 2 * sizeof( std::uint16_t ) * count;
+    }
+    std::memcpy( out, values + size - 1, sizeof( std::uint16_t ) );
+}
+
+} // namespace x86_v4
+#endif // FRSR_ROARING_X86_V4
+
 // A run handle holding `sorted_values` (distinct, non-empty), which form exactly `run_count` maximal runs: the runs
 // are written straight into a payload of their final size.
 // [croaring-ref] deps/croaring/src/containers/convert.c:convert_run_optimize
@@ -1052,21 +1096,32 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto ref{ result.as_run() };
     ref.runs.resize_uninitialized( static_cast<std::uint32_t>( run_count ) );
     auto * const runs{ ref.runs.data() };
-    auto n{ std::size_t{ 0 } };
-    auto begin{ sorted_values.front() };
-    auto previous{ begin };
-    for ( auto const value : sorted_values.subspan( 1 ) ) {
-        // Distinct sorted values: `previous + 1` wraps only past the last value of the domain, which nothing follows.
-        if ( value != static_cast<low_type>( previous + 1U ) ) {
-            runs[ n ] = { begin, previous };
-            ++n;
-            begin = value;
+    [[ maybe_unused ]] bool written{ false };
+#if FRSR_ROARING_X86_V4
+    if constexpr ( std::same_as<low_type, std::uint16_t> ) {
+        if ( have_x86_v4() ) [[ likely ]] {
+            x86_v4::runs_from_sorted_uint16( sorted_values.data(), sorted_values.size(), runs );
+            written = true;
         }
-        previous = value;
     }
-    runs[ n ] = { begin, previous };
-    ++n;
-    assert( n == run_count );
+#endif
+    if ( !written ) {
+        auto n{ std::size_t{ 0 } };
+        auto begin{ sorted_values.front() };
+        auto previous{ begin };
+        for ( auto const value : sorted_values.subspan( 1 ) ) {
+            // Distinct sorted values: `previous + 1` wraps only past the last value of the domain, which nothing follows.
+            if ( value != static_cast<low_type>( previous + 1U ) ) {
+                runs[ n ] = { begin, previous };
+                ++n;
+                begin = value;
+            }
+            previous = value;
+        }
+        runs[ n ] = { begin, previous };
+        ++n;
+        assert( n == run_count );
+    }
     result.set_cardinality( static_cast<std::uint32_t>( sorted_values.size() ) );
     result.set_endpoints( sorted_values.front(), sorted_values.back() );
     return result;

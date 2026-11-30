@@ -215,6 +215,27 @@ TYPED_TEST( OptimizeStorage, RunsToTheEndOfTheChunk ) {
     expect_settles<TypeParam>( values, kind::bitset, kind::run );
 }
 
+// Arrays whose runs end anywhere against the 32 values a conversion step looks at: a stretch of single values (more
+// run ends in a step than half its values) before runs of lengths around one and two steps, and a last run that
+// reaches the top of the chunk.
+TYPED_TEST( OptimizeStorage, ArrayToRunWithRunEndsAnywhere ) {
+    for ( auto const singles : { 0U, 1U, 15U, 16U, 17U, 31U, 32U, 33U, 40U } ) {
+        for ( auto const length : { 1U, 2U, 30U, 31U, 32U, 33U, 34U, 63U, 64U, 65U, 66U, 200U } ) {
+            values_t values;
+            for ( std::uint32_t single{ 0U }; single < singles; ++single ) {
+                values.push_back( chunk + 2U * single );
+            }
+            for ( auto const value : runs_of( chunk + 2U * singles + 1U, 3U, length, 1U ) ) {
+                values.push_back( value );
+            }
+            for ( auto const value : runs_of( 2U * chunk - 300U, 1U, 300U, 0U ) ) {
+                values.push_back( value );
+            }
+            expect_settles<TypeParam>( values, kind::array, kind::run );
+        }
+    }
+}
+
 // The selective run pass and the full one agree: a chunk the first turned into runs is left alone by the second.
 TYPED_TEST( OptimizeStorage, RunShapedPassThenOptimizeLeavesTheChunk ) {
     auto const values{ runs_of( chunk, 1U, 40U, 0U ) };
