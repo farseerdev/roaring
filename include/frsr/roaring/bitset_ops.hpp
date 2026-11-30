@@ -653,15 +653,14 @@ typedef std::uint32_t setbit_decode_lane_block
     return out;
 }
 
-// Extract a low-cardinality bitset result into an array handle: a retired array handle's payload when one is
-// offered (the reuse contract of intersect_bitset_bitset_to_array), else a fresh one.
+// Writes a bitset's `cardinality` values into `result`, an empty handle or one that holds an array, whose payload
+// is kept where it is large enough.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> array_from_bitset(
+[[ gnu::always_inline ]] inline void fill_array_from_bitset(
     bitset_cref<Layout, CowPolicy> const bitset,
     std::uint32_t const cardinality,
-    container_handle<Layout, CowPolicy> && reuse = {}
+    container_handle<Layout, CowPolicy> & result
 ) {
-    auto result{ reuse.holds_array() ? std::move( reuse ) : container_handle<Layout, CowPolicy>{} };
     auto array{ result.as_array() };
     auto const & words{ bitset.words.as_array() };
     resize_uninitialized( array.values, cardinality );
@@ -671,7 +670,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         if ( have_x86_v4() ) [[likely]] {
             x86_v4::extract_setbits_uint16( words.data(), words.size(), array.values.data(), cardinality );
             array.sync_header();
-            return result;
+            return;
         }
     }
 #endif
@@ -688,6 +687,35 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         }
     }
     array.sync_header();
+}
+
+// The array of a bitset's `cardinality` values, in a payload of its own. The handle is made where it is returned:
+// one taken from an empty argument would be loaded whole right after its fields were stored one by one, a load
+// the stores cannot be forwarded to.
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> array_from_bitset(
+    bitset_cref<Layout, CowPolicy> const bitset,
+    std::uint32_t const cardinality
+) {
+    container_handle<Layout, CowPolicy> result;
+    fill_array_from_bitset<Layout, CowPolicy>( bitset, cardinality, result );
+    return result;
+}
+
+// The same into the payload of `reuse` where that is an array's (a retired array handle's: the reuse contract of
+// intersect_bitset_bitset_to_array). A handle that owns no payload has nothing to offer, and is left alone for the
+// reason above.
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> array_from_bitset(
+    bitset_cref<Layout, CowPolicy> const bitset,
+    std::uint32_t const cardinality,
+    container_handle<Layout, CowPolicy> && reuse
+) {
+    if ( !reuse.holds_array() || !reuse.spilled() ) {
+        return array_from_bitset<Layout, CowPolicy>( bitset, cardinality );
+    }
+    auto result{ std::move( reuse ) };
+    fill_array_from_bitset<Layout, CowPolicy>( bitset, cardinality, result );
     return result;
 }
 
