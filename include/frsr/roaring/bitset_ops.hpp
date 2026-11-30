@@ -287,9 +287,16 @@ inline void extract_setbits_dense_uint16(
     auto const inc64{ _mm512_set1_epi16( 64 ) };
     auto base{ _mm512_setzero_si512() };
     std::size_t i{ 0 };
-    // four words hold 256 values at most: the room left is looked at once for the four
-    for ( ; i + 4 <= n && static_cast<std::size_t>( end - out ) >= 4 * 64; i += 4 ) {
-        for ( std::size_t j{ 0 }; j < 4; ++j ) {
+    // A group of eight words without a value is stepped over: in a block this full such groups come in stretches
+    // (what a subtracted run leaves behind), which a branch predictor follows.
+    auto const inc512{ _mm512_set1_epi16( 512 ) };
+    for ( ; i + 8 <= n && out < end; i += 8 ) {
+        auto const group{ _mm512_loadu_si512( words + i ) };
+        if ( _mm512_test_epi64_mask( group, group ) == 0 ) [[unlikely]] {
+            base = _mm512_add_epi16( base, inc512 );
+            continue;
+        }
+        for ( std::size_t j{ 0 }; j < 8; ++j ) {
             auto const word{ words[ i + j ] };
             auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
             decode_word_uint16( word, added, base, indices, out );
