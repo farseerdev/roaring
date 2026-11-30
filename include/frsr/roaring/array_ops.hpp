@@ -2375,8 +2375,11 @@ template <typename Layout, typename OutVector, typename CowPolicy, typename Keep
                     out[ written++ ] = value;
                     ++ap;
                 }
-            } else if constexpr ( Form != stretch_form::stepped ) {
+            } else if constexpr ( Form == stretch_form::whole ) {
                 ap = gallop_forward_bisecting<true>( keys, ap, card, static_cast<low_type>( run.end ) );
+            } else if constexpr ( Form == stretch_form::per_value ) {
+                // a run covers a value or two here: each is passed as it is met
+                ++ap;
             } else {
                 // the values the run covers are stepped over, and past a few of them the rest are galloped over
                 auto const end{ static_cast<low_type>( run.end ) };
