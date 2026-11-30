@@ -120,6 +120,27 @@ FRSR_ROARING_X86_V4_KERNEL
 
 #endif // FRSR_ROARING_X86_V4
 
+// How many of `n` words are neither empty nor full: compares a register at a time on the AVX-512 tier, elsewhere
+// the plain loop.
+#if FRSR_ROARING_X86_V4
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t partly_set_words_v4( std::uint64_t const * const words, std::size_t const n ) noexcept {
+    std::size_t count{ 0 };
+    for ( std::size_t i{ 0 }; i < n; ++i ) { count += static_cast<std::size_t>( ( words[ i ] != 0 ) & ( words[ i ] != ~std::uint64_t{ 0 } ) ); }
+    return count;
+}
+#endif
+[[nodiscard]] inline std::size_t partly_set_words( std::uint64_t const * const words, std::size_t const n ) noexcept {
+#if FRSR_ROARING_X86_V4
+    if ( have_x86_v4() ) [[likely]] {
+        return partly_set_words_v4( words, n );
+    }
+#endif
+    std::size_t count{ 0 };
+    for ( std::size_t i{ 0 }; i < n; ++i ) { count += static_cast<std::size_t>( ( words[ i ] != 0 ) & ( words[ i ] != ~std::uint64_t{ 0 } ) ); }
+    return count;
+}
+
 // Set-bit count of `n` words: one VPOPCNTQ per register on the AVX-512 tier, elsewhere the plain loop.
 // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_compute_cardinality
 [[nodiscard]] inline std::size_t popcount_words( std::uint64_t const * const words, std::size_t const n ) noexcept {
