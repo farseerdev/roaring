@@ -9273,7 +9273,7 @@ struct band {
     bop op;
     shared_values32 a, b;
     shared_values32 c;                           // the *_after_andnot operations: the operand of the timed intersection
-    std::vector<std::pair<shared_values32, shared_values32>> draws;   // further (a, b) pairs of the same shape; the runs take the pairs in turn, so the branch outcomes of one pair do not repeat run after run
+    std::vector<std::pair<shared_values32, shared_values32>> draws;   // further (a, b) pairs of the same shape; the operations take the pairs in turn, so the branch outcomes of one pair do not repeat run after run
     shared_values32 fill;                        // frsr only: built from these values, then reduced to a by removals, which leaves a bitset holding few values
     bool b_run_shaped{};                         // frsr only: b is run-encoded whatever its size (optimize() keeps a run list only when it is smaller than a bitset, which a list of thousands of runs is not); the reference holds it by its size rule
     shared_values32 b_holes;                     // b is one closed range (d.b holds its first and last value) cut by removing these values one at a time, in both arms, with no optimize pass: a run list that a single removal may split past the size at which an optimize would turn it into a bitset
@@ -9369,10 +9369,11 @@ struct frsr_band_registrar {
         };
         e.run = [d]( void * sv ) -> int64_t {
             auto * const all = static_cast<state *>( sv );
-            auto * const s = &all->next();
             auto & out = all->out;
             std::int64_t checksum = 0;
             for ( std::size_t i = 0; i < d.repeat; ++i ) {
+                // every operation takes the next pair: a pair met again at once is one whose branches are known
+                auto * const s = &all->next();
                 switch ( d.op ) {
                     case bop::and_op:
                     case bop::and_after_andnot: { Bitmap const r{ s->a & s->b }; checksum += static_cast<std::int64_t>( r.size() ); break; }
@@ -9484,10 +9485,11 @@ struct cpp_band_registrar {
         };
         e.run = [d]( void * sv ) -> int64_t {
             auto * const all = static_cast<state *>( sv );
-            auto * const s = &all->next();
             auto & out = all->out;
             std::int64_t checksum = 0;
             for ( std::size_t i = 0; i < d.repeat; ++i ) {
+                // every operation takes the next pair: a pair met again at once is one whose branches are known
+                auto * const s = &all->next();
                 switch ( d.op ) {
                     case bop::and_op:
                     case bop::and_after_andnot: { croaring_handle const r{ roaring_bitmap_and( s->a.r, s->b.r ) };    checksum += static_cast<std::int64_t>( roaring_bitmap_get_cardinality( r.r ) ); break; }
@@ -11485,7 +11487,9 @@ static void register_array_run() {
 // A random array of `keys` values against a run chunk of `runs` runs that cover half of every period, so the
 // array values per run run from far below one to hundreds; and, for the run lists, a few long runs against a list
 // of many short ones inside them, both ways round (the first list has `runs * ratio` runs, run-optimized, the
-// second `runs`, held as runs).
+// second `runs`, held as runs). The array cells take further random arrays of the same size in turn, as many as
+// the array pair bands take pairs (one array's branch outcomes are learned by a predictor), but no more than keep
+// the copies of the run chunk, one to an array, within a quarter of a megabyte.
 static void register_run_density_sweeps() {
     auto const half_covered = [](std::uint32_t const runs) {
         values32 out;
@@ -11499,10 +11503,19 @@ static void register_run_density_sweeps() {
         auto const shared_runs = share( half_covered( runs ) );
         for ( std::uint32_t const keys : { 64U, 256U, 1024U, 4000U } ) {
             std::mt19937_64 rng{ 0xD00D + runs + keys };
-            values32 array;
-            for ( auto const low : random_lows( rng, keys ) ) { array.push_back( ( 3U << 16 ) + low ); }
-            std::ranges::sort( array );
-            array.erase( std::unique( array.begin(), array.end() ), array.end() );
+            auto const random_array = [ & ] {
+                values32 drawn;
+                for ( auto const low : random_lows( rng, keys ) ) { drawn.push_back( ( 3U << 16 ) + low ); }
+                std::ranges::sort( drawn );
+                drawn.erase( std::unique( drawn.begin(), drawn.end() ), drawn.end() );
+                return drawn;
+            };
+            auto const array = random_array();
+            std::vector<std::pair<shared_values32, shared_values32>> draws;
+            auto const arrays = std::min( std::clamp<std::size_t>( 131072 / keys, 64, 4096 ), std::max<std::size_t>( 64, 262144 / ( runs * 4 ) ) );
+            for ( auto further = arrays - 1; further != 0; --further ) {
+                draws.emplace_back( share( random_array() ), shared_runs );
+            }
             for ( auto const [op, name] : { std::pair{ bop::and_op, "ArrayRunDensityAnd" }, std::pair{ bop::and_inplace, "ArrayRunDensityAndInplace" }, std::pair{ bop::andnot_op, "ArrayRunDensityAndNot" } } ) {
                 band d;
                 d.op = op;
@@ -11510,6 +11523,7 @@ static void register_run_density_sweeps() {
                 d.shape = "runs=" + std::to_string( runs ) + "/keys=" + std::to_string( keys );
                 d.a = share( values32{ array } );
                 d.b = shared_runs;
+                d.draws = draws;
                 d.b_run_shaped = true;
                 d.repeat = 200;
                 d.ops_per_run = 200;
