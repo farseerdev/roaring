@@ -9823,9 +9823,11 @@ static std::pair<values32, values32> array_pair( std::size_t const size, unsigne
     return { std::move( a ), std::move( b ) };
 }
 
-// Further pairs of the same shape as array_pair( size, overlap_percent, seed ), each from its own seed.
+// Further pairs of the same shape as array_pair( size, overlap_percent, seed ), each from its own seed: enough of
+// them that a pass over all the pairs takes some hundred thousand data-dependent branches, more than a branch
+// predictor learns (it learns the few thousand of 64 short pairs).
 static std::vector<std::pair<shared_values32, shared_values32>> array_pair_draws( std::size_t const size, unsigned const overlap_percent, std::uint64_t const seed ) {
-    constexpr std::size_t further_pairs = 63;
+    auto const further_pairs = std::clamp<std::size_t>( 131072 / size, 64, 4096 ) - 1;
     std::vector<std::pair<shared_values32, shared_values32>> draws;
     for ( std::size_t i = 1; i <= further_pairs; ++i ) {
         auto [a, b] = array_pair( size, overlap_percent, seed + 0x9E3779B97F4A7C15ULL * i );
