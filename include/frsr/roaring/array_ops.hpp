@@ -1578,6 +1578,9 @@ inline constexpr std::size_t decode_array_min_count{ 64 };
 // faster in place.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
 inline constexpr std::size_t grown_union_new_payload_min_total{ 64 };
+// The scalar in-place union moves the held values up and merges forwards while neither array is more than this many
+// times the length of the other.
+inline constexpr std::size_t inplace_forward_union_max_ratio{ 3 };
 
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[ gnu::hot ]] inline void union_array_array_inplace(
@@ -1613,6 +1616,18 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto const la{ lhs.values.size() };
     auto const lb{ rhs.values.size() };
     lhs.values.resize_uninitialized( la + lb );
+    if ( la + lb >= grown_union_new_payload_min_total && !lengths_apart( inplace_forward_union_max_ratio, la, lb ) ) {
+        // Two arrays of like length take the reference's shape here too: the held values are moved up as one
+        // block and merged forwards into the front (the forward merge writes at or below where it reads them).
+        // The backward merge moves them one by one: on AArch64 two 2000-value arrays merge 2.7 times faster
+        // forwards and a 128-value one into a 256-value one 1.7 times, while from a length ratio of four up the
+        // backward merge, which gallops, is the faster by an eighth.
+        auto * const a{ lhs.values.data() };
+        std::memmove( a + lb, a, la * sizeof( *a ) );
+        lhs.values.resize_uninitialized( static_cast<std::uint32_t>( union_sorted_scalar( static_cast<typename Layout::low_type const *>( a + lb ), la, rhs.values.data(), lb, a ) ) );
+        lhs.sync_header();
+        return;
+    }
     auto const added{ union_sorted_inplace( lhs.values.data(), la, rhs.values.data(), lb ) };
     lhs.values.resize_uninitialized( static_cast<std::uint32_t>( la + added ) );
     lhs.sync_header();
