@@ -4785,21 +4785,40 @@ static void register_run_accum_and(std::size_t repeat) {
 // run_selection_eager only auto-run-encodes via the smallest-serialized-size
 // estimate at container-build time, and a plain array under the
 // array_to_bitset_threshold beats a 1-run encoding on that estimate here).
-// Small operand = kSkewedSmallSize values strided across TWICE the large
+// Small operand = kSkewedSmallSize values drawn across TWICE the large
 // operand's range, so roughly half fall inside (real matches, non-trivial
 // merge work) and half fall outside (misses) — not a degenerate all-hit
-// membership test.
+// membership test. The runs take kSkewedDraws such operands in turn, so the
+// search outcomes of one operand do not repeat run after run.
 // ========================================================================
 
 static constexpr std::size_t kSkewedLargeSize  = 4'000;   // just under the 4096 array/bitset threshold
 static constexpr std::size_t kSkewedSmallSize  = 40;      // ratio = 100, well above the 64 skew gate
 static constexpr int         kSkewedInnerReps  = 5;
+static constexpr std::size_t kSkewedDraws      = 4096;
+
+static std::vector<std::vector<std::uint32_t>> const & skewed_small_draws() {
+    static auto const draws{ [] {
+        std::mt19937_64 rng{ 0x5eed'5ca1'ab1eULL };
+        std::vector<std::vector<std::uint32_t>> result( kSkewedDraws );
+        for ( auto & draw : result ) {
+            while ( draw.size() < kSkewedSmallSize ) {
+                auto const value{ static_cast<std::uint32_t>( rng() % ( 2 * kSkewedLargeSize ) ) };
+                if ( std::ranges::find( draw, value ) == draw.end() ) { draw.push_back( value ); }
+            }
+            std::ranges::sort( draw );
+        }
+        return result;
+    }() };
+    return draws;
+}
 
 template <class Arm>
 struct FrsrSkewedState {
     using TestBitmap32 = typename Arm::bitmap;
     TestBitmap32 large;
-    TestBitmap32 small;
+    std::vector<TestBitmap32> small;
+    std::size_t turn{};
 };
 
 template <class Arm>
@@ -4811,9 +4830,9 @@ struct register_frsr_skewed_intersect_registrar {
         for (std::size_t i = 0; i < kSkewedLargeSize; ++i) {
             std::ignore = s->large.add(static_cast<std::uint32_t>(i));
         }
-        std::size_t const stride = (2 * kSkewedLargeSize) / kSkewedSmallSize;
-        for (std::size_t i = 0; i < kSkewedSmallSize; ++i) {
-            std::ignore = s->small.add(static_cast<std::uint32_t>(i * stride));
+        for (auto const & draw : skewed_small_draws()) {
+            auto & small = s->small.emplace_back();
+            for (auto const value : draw) { std::ignore = small.add(value); }
         }
         return s;
     };
@@ -4833,7 +4852,8 @@ struct register_frsr_skewed_intersect_registrar {
         auto *s = static_cast<FrsrSkewedState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
-            TestBitmap32 r = s->small & s->large;
+            TestBitmap32 r = s->small[s->turn] & s->large;
+            s->turn = s->turn + 1 == s->small.size() ? 0 : s->turn + 1;
             checksum += static_cast<int64_t>(r.size());
         }
         return checksum;
@@ -4851,11 +4871,12 @@ template <class Arm> static void register_frsr_skewed_intersect(std::size_t repe
 template <class Arm>
 struct CppSkewedState {
     roaring_bitmap_t *large{};
-    roaring_bitmap_t *small{};
+    std::vector<roaring_bitmap_t *> small;
+    std::size_t turn{};
 
     ~CppSkewedState() {
         roaring_bitmap_free(large);
-        roaring_bitmap_free(small);
+        for (auto * const bitmap : small) { roaring_bitmap_free(bitmap); }
     }
 };
 
@@ -4865,7 +4886,6 @@ struct register_cpp_skewed_intersect_registrar {
     auto make_state = []() -> void * {
         auto *s = new CppSkewedState<Arm>;
         s->large = Arm::create();
-        s->small = Arm::create();
         // Individual adds, NOT add_range_closed: add_range materializes a RUN
         // container, which routes roaring_bitmap_and through the trivial
         // run∩array path instead of the skewed array∩array kernel this bench
@@ -4875,9 +4895,9 @@ struct register_cpp_skewed_intersect_registrar {
         for (std::size_t i = 0; i < kSkewedLargeSize; ++i) {
             roaring_bitmap_add(s->large, static_cast<std::uint32_t>(i));
         }
-        std::size_t const stride = (2 * kSkewedLargeSize) / kSkewedSmallSize;
-        for (std::size_t i = 0; i < kSkewedSmallSize; ++i) {
-            roaring_bitmap_add(s->small, static_cast<std::uint32_t>(i * stride));
+        for (auto const & draw : skewed_small_draws()) {
+            auto * const small = s->small.emplace_back(Arm::create());
+            for (auto const value : draw) { roaring_bitmap_add(small, value); }
         }
         return s;
     };
@@ -4893,7 +4913,8 @@ struct register_cpp_skewed_intersect_registrar {
         auto *s = static_cast<CppSkewedState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
-            auto *r = roaring_bitmap_and(s->small, s->large);
+            auto *r = roaring_bitmap_and(s->small[s->turn], s->large);
+            s->turn = s->turn + 1 == s->small.size() ? 0 : s->turn + 1;
             checksum += static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
         }
@@ -4928,11 +4949,18 @@ static constexpr std::size_t kMidSkewSmallSize = 600;    // ratio ~2.7, well bel
 static constexpr int         kMidSkewInnerReps = 5;
 
 template <class Arm>
+struct FrsrMidSkewState {
+    using TestBitmap32 = typename Arm::bitmap;
+    TestBitmap32 large;
+    TestBitmap32 small;
+};
+
+template <class Arm>
 struct register_frsr_midskew_intersect_registrar {
     using TestBitmap32 = typename Arm::bitmap;
     static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new FrsrSkewedState<Arm>;
+        auto *s = new FrsrMidSkewState<Arm>;
         for (std::size_t i = 0; i < kMidSkewLargeSize; ++i) {
             std::ignore = s->large.add(static_cast<std::uint32_t>(i * 2));  // strided: array-encoded, not run-friendly
         }
@@ -4942,7 +4970,7 @@ struct register_frsr_midskew_intersect_registrar {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<FrsrSkewedState<Arm> *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<FrsrMidSkewState<Arm> *>(sv); };
 
     Entry e;
     e.name        = fmt_so(Arm::label(), "MidSkewIntersect", repeat, "skew3x");
@@ -4954,7 +4982,7 @@ struct register_frsr_midskew_intersect_registrar {
                      "downstream array-intersect shape.";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<FrsrSkewedState<Arm> *>(sv);
+        auto *s = static_cast<FrsrMidSkewState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             TestBitmap32 r = s->small & s->large;
@@ -4973,10 +5001,21 @@ template <class Arm> static void register_frsr_midskew_intersect(std::size_t rep
 
 #if FRSR_ROARING_HAS_CROARING
 template <class Arm>
+struct CppMidSkewState {
+    roaring_bitmap_t *large{};
+    roaring_bitmap_t *small{};
+
+    ~CppMidSkewState() {
+        roaring_bitmap_free(large);
+        roaring_bitmap_free(small);
+    }
+};
+
+template <class Arm>
 struct register_cpp_midskew_intersect_registrar {
     static void run(std::size_t repeat) {
     auto make_state = []() -> void * {
-        auto *s = new CppSkewedState<Arm>;
+        auto *s = new CppMidSkewState<Arm>;
         s->large = Arm::create();
         s->small = Arm::create();
         for (std::size_t i = 0; i < kMidSkewLargeSize; ++i) {
@@ -4988,7 +5027,7 @@ struct register_cpp_midskew_intersect_registrar {
         }
         return s;
     };
-    auto free_state = [](void *sv) { delete static_cast<CppSkewedState<Arm> *>(sv); };
+    auto free_state = [](void *sv) { delete static_cast<CppMidSkewState<Arm> *>(sv); };
 
     Entry e;
     e.name        = fmt_so(Arm::label(), "MidSkewIntersect", repeat, "skew3x");
@@ -4997,7 +5036,7 @@ struct register_cpp_midskew_intersect_registrar {
                      "intersect_vector16 SIMD kernel).";
     e.setup       = make_state;
     e.run         = [repeat](void *sv) -> int64_t {
-        auto *s = static_cast<CppSkewedState<Arm> *>(sv);
+        auto *s = static_cast<CppMidSkewState<Arm> *>(sv);
         int64_t checksum = 0;
         for (std::size_t i = 0; i < repeat; ++i) {
             auto *r = roaring_bitmap_and(s->small, s->large);
