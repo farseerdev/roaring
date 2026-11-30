@@ -152,10 +152,11 @@ template <set_operation Op, typename V>
 
 #if FRSR_ROARING_X86_V4
 
-// The tier is x86-64-v4 (AVX-512 F/BW/DQ/CD/VL) PLUS VPOPCNTDQ and VBMI2: the
-// vector popcount and the 16-bit compress/expand are where the wins are, and
-// every AVX-512 CPU still in service that matters (Ice Lake+, Zen 4+) has both.
-#define FRSR_ROARING_X86_V4_TARGET "avx512f,avx512bw,avx512dq,avx512cd,avx512vl,avx512vpopcntdq,avx512vbmi2"
+// The tier is x86-64-v4 (AVX-512 F/BW/DQ/CD/VL, with the BMI1 and BMI2 of that
+// level) PLUS VPOPCNTDQ and VBMI2: the vector popcount and the 16-bit
+// compress/expand are where the wins are, and every AVX-512 CPU still in service
+// that matters (Ice Lake+, Zen 4+) has both.
+#define FRSR_ROARING_X86_V4_TARGET "avx512f,avx512bw,avx512dq,avx512cd,avx512vl,avx512vpopcntdq,avx512vbmi2,bmi,bmi2"
 
 #if FRSR_ROARING_X86_V4_DISPATCH
 // Attribute set of a dispatched kernel: compiled for the tier, kept out of line so
@@ -177,7 +178,7 @@ template <set_operation Op, typename V>
         __asm__ volatile ( "xgetbv" : "=a"( xlo ), "=d"( xhi ) : "c"( 0U ) );
         if ( ( xlo & 0xE6U ) != 0xE6U ) { return false; }  // XMM+YMM+opmask+ZMM state enabled by the OS
         __asm__ volatile ( "cpuid" : "=a"( eax ), "=b"( ebx ), "=c"( ecx ), "=d"( edx ) : "a"( 7U ), "c"( 0U ) );
-        constexpr std::uint32_t ebx_need{ ( 1U << 16 ) | ( 1U << 17 ) | ( 1U << 28 ) | ( 1U << 30 ) | ( 1U << 31 ) };  // F, DQ, CD, BW, VL
+        constexpr std::uint32_t ebx_need{ ( 1U << 3 ) | ( 1U << 8 ) | ( 1U << 16 ) | ( 1U << 17 ) | ( 1U << 28 ) | ( 1U << 30 ) | ( 1U << 31 ) };  // BMI1, BMI2, F, DQ, CD, BW, VL
         if ( ( ebx & ebx_need ) != ebx_need ) { return false; }
         constexpr std::uint32_t ecx_need{ ( 1U << 6 ) | ( 1U << 14 ) };  // VBMI2, VPOPCNTDQ
         return ( ecx & ecx_need ) == ecx_need;
