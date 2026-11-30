@@ -1474,8 +1474,11 @@ inline std::size_t union_sorted_uint16(
         auto const * const nb{ b + W * pb };
         bool const take_a{ *na <= *nb };
         __m512i const v{ _mm512_loadu_si512( take_a ? na : nb ) };
-        pa += take_a;
-        pb += !take_a;
+        // A block the two sides hold alike enters once for both: arrays that are much the same (a bitmap united
+        // with a later state of itself) merge in half the steps.
+        bool const alike{ _mm512_cmpneq_epi16_mask( v, _mm512_loadu_si512( take_a ? nb : na ) ) == 0 };
+        pa += take_a | alike;
+        pb += !take_a | alike;
         bitonic_merge32( vmax, v, vmin, vmax );
         o += emit_unique16( vmin, o, last );
     }
