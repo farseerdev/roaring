@@ -156,15 +156,14 @@ TEST( KernelCoverage, VectorUnionTailsAndTopValue ) {
 }
 
 // The VP2INTERSECT difference over pairs of lengths below and around its 16-value blocks, from values that mostly
-// coincide to values spread wide, with the lowest and the highest value of the domain on either side: the output
-// holds sa + 16 values, the slack its whole-vector stores need.
+// coincide to values spread wide, with the lowest and the highest value of the domain on either side: into an
+// output of exactly sa values, and over the left operand itself.
 TEST( KernelCoverage, Vp2DifferenceAcrossBlockEdges ) {
     if ( !detail::have_vp2intersect() ) {
         GTEST_SKIP() << "no AVX-512 VP2INTERSECT";
     }
     std::mt19937_64 rng{ 0xD1FF };
     constexpr std::size_t guard{ 64 };
-    constexpr std::size_t slack{ 16 };
     constexpr std::uint16_t canary{ 0xCAFE };
     constexpr std::size_t lengths[]{ 1, 7, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 100, 300 };
     auto const draw{ [ & ]( std::size_t const count, unsigned const ends, std::size_t const spread ) {
@@ -184,12 +183,19 @@ TEST( KernelCoverage, Vp2DifferenceAcrossBlockEdges ) {
                     auto const b{ draw( sb, ends >> 2U, spread ) };
                     std::vector<std::uint16_t> expected;
                     std::ranges::set_difference( a, b, std::back_inserter( expected ) );
-                    std::vector<std::uint16_t> out( guard + sa + slack + guard, canary );
+                    std::vector<std::uint16_t> out( guard + sa + guard, canary );
                     auto const n{ detail::x86_vp2::difference_sorted_uint16( a.data(), sa, b.data(), sb, out.data() + guard ) };
                     ASSERT_EQ( n, expected.size() ) << "sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread;
                     EXPECT_TRUE( std::equal( expected.begin(), expected.end(), out.begin() + guard ) ) << "sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread;
                     EXPECT_TRUE( std::all_of( out.begin(), out.begin() + guard, [ & ]( auto const v ) { return v == canary; } ) ) << "wrote before the output";
-                    EXPECT_TRUE( std::all_of( out.begin() + guard + sa + slack, out.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
+                    EXPECT_TRUE( std::all_of( out.begin() + guard + sa, out.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
+                    std::vector<std::uint16_t> in_place( guard + sa + guard, canary );
+                    std::ranges::copy( a, in_place.begin() + guard );
+                    auto const m{ detail::x86_vp2::difference_sorted_uint16( in_place.data() + guard, sa, b.data(), sb, in_place.data() + guard ) };
+                    ASSERT_EQ( m, expected.size() ) << "in place, sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread;
+                    EXPECT_TRUE( std::equal( expected.begin(), expected.end(), in_place.begin() + guard ) ) << "in place, sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread;
+                    EXPECT_TRUE( std::all_of( in_place.begin(), in_place.begin() + guard, [ & ]( auto const v ) { return v == canary; } ) ) << "in place, wrote before the operand";
+                    EXPECT_TRUE( std::all_of( in_place.begin() + guard + sa, in_place.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "in place, wrote past the operand";
                 }
             }
         }

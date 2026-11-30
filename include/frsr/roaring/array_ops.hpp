@@ -834,8 +834,9 @@ inline std::size_t intersect_sorted_uint16(
 // values of `a` meets the blocks of `b` one after another and gathers the lanes that find their value there; once
 // no later value of `b` can reach it (its last value is at or below the last of the `b` block) the lanes that
 // found none are stored and the next block is taken. The last block of a side is padded with a value above the
-// 16-bit range, which finds nothing but padding, so there is no scalar tail. `out` needs sa + 16 slots: every
-// store writes a whole 16-lane vector.
+// 16-bit range, which finds nothing but padding, so there is no scalar tail. A whole block of `a` is stored as a
+// whole vector, which ends at or before the end of that block, and a partial one under a mask: `out` needs sa
+// slots and may be `a` itself.
 // [croaring-ref] deps/croaring/src/array_util.c:difference_vector16
 FRSR_ROARING_VP2_KERNEL
 inline std::size_t difference_sorted_uint16(
@@ -859,7 +860,12 @@ inline std::size_t difference_sorted_uint16(
         std::uint16_t const bmax{ b[ std::min( ib + vl, sb ) - 1 ] };
         if ( amax <= bmax ) {
             auto const keep{ static_cast<__mmask16>( ~found & lanes_a ) };
-            _mm256_storeu_si256( reinterpret_cast<__m256i *>( out + count ), _mm512_cvtepi32_epi16( _mm512_maskz_compress_epi32( keep, va ) ) );
+            auto const kept{ _mm512_cvtepi32_epi16( _mm512_maskz_compress_epi32( keep, va ) ) };
+            if ( ia + vl <= sa ) [[ likely ]] {
+                _mm256_storeu_si256( reinterpret_cast<__m256i *>( out + count ), kept );
+            } else {
+                _mm256_mask_storeu_epi16( out + count, lanes_a, kept );
+            }
             count += static_cast<std::size_t>( std::popcount( static_cast<unsigned>( keep ) ) );
             ia    += vl;
             if ( ia >= sa ) {
@@ -880,10 +886,10 @@ inline std::size_t difference_sorted_uint16(
     }
     // `b` is through: the block of `a` it was meeting keeps the lanes that found nothing, and the rest of `a` stays
     auto const keep{ static_cast<__mmask16>( ~found & lanes_a ) };
-    _mm256_storeu_si256( reinterpret_cast<__m256i *>( out + count ), _mm512_cvtepi32_epi16( _mm512_maskz_compress_epi32( keep, va ) ) );
+    _mm256_mask_storeu_epi16( out + count, lanes_a, _mm512_cvtepi32_epi16( _mm512_maskz_compress_epi32( keep, va ) ) );
     count += static_cast<std::size_t>( std::popcount( static_cast<unsigned>( keep ) ) );
     ia    += std::min( sa - ia, vl );
-    std::memcpy( out + count, a + ia, ( sa - ia ) * sizeof( *a ) );
+    std::memmove( out + count, a + ia, ( sa - ia ) * sizeof( *a ) );
     return count + ( sa - ia );
 }
 
@@ -1831,6 +1837,17 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     array_cref<Layout, CowPolicy> const rhs
 ) {
     auto * const a{ lhs.values.data() };
+#if FRSR_ROARING_VP2
+    if constexpr ( kSimdArrayIntersect && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+        auto const sa{ lhs.values.size() };
+        auto const sb{ rhs.values.size() };
+        if ( sa >= x86_vp2::intersect_min_side && sb >= x86_vp2::intersect_min_side && !lengths_apart( kSkewedVectorDifferenceRatio, sa, sb ) && have_vp2intersect() ) {
+            lhs.values.resize_uninitialized( static_cast<std::uint32_t>( x86_vp2::difference_sorted_uint16( a, sa, rhs.values.data(), sb, a ) ) );
+            lhs.sync_header();
+            return;
+        }
+    }
+#endif
     lhs.values.resize_uninitialized( static_cast<std::uint32_t>(
         difference_sorted_scalar( static_cast<typename Layout::low_type const *>( a ), lhs.values.size(), rhs.values.data(), rhs.values.size(), a )
     ) );
@@ -1881,8 +1898,7 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
         auto const sa{ lhs.values.size() };
         auto const sb{ rhs.values.size() };
         if ( sa >= x86_vp2::intersect_min_side && sb >= x86_vp2::intersect_min_side && !lengths_apart( kSkewedVectorDifferenceRatio, sa, sb ) && have_vp2intersect() ) {
-            // +16: every store writes a whole 16-lane vector.
-            resize_uninitialized( out, sa + 16U );
+            resize_uninitialized( out, sa );
             out.resize( static_cast<std::uint32_t>( x86_vp2::difference_sorted_uint16( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) ) );
             return;
         }
