@@ -92,6 +92,24 @@ TYPED_TEST( DifferenceWalk, ChunksTheRightSideDoesNotHoldStayAndTheRestIsKeptAft
     test::expect_difference( test::values_of( { 5 }, 40, 977 ), test::values_of( { 4, 5, 6 }, 40, 977 ), "a single chunk" );
 }
 
+// Long stretches of chunks the right side does not hold, in a table of several hundred: before its first chunk,
+// between its chunks and after the last, with chunks subtracted away before them and without.
+TYPED_TEST( DifferenceWalk, LongStretchesOfUntouchedChunksAreKept ) {
+    using test = DifferenceWalk<TypeParam>;
+    std::vector<std::uint64_t> keys;
+    for ( std::uint64_t key{ 0 }; key < 600; ++key ) {
+        keys.push_back( key * 3 );
+    }
+    auto const left{ test::values_of( keys, 6, 9973 ) };
+    test::expect_difference( left, test::values_of( { 900 }, 3, 9973 ), "one chunk in the middle, partly" );
+    test::expect_difference( left, test::values_of( { 900 }, 6, 9973 ), "one chunk in the middle, all of it" );
+    test::expect_difference( left, test::values_of( { 3, 750, 1797 }, 6, 9973 ), "three chunks far apart, all of them" );
+    test::expect_difference( left, test::values_of( { 0, 1, 2, 899, 901, 1500 }, 6, 9973 ), "chunks the left side lacks between those it holds" );
+    auto partly{ test::values_of( { 6, 1200 }, 2, 9973 ) };
+    partly.merge( test::values_of( { 300, 1794 }, 6, 9973 ) );
+    test::expect_difference( left, partly, "chunks subtracted partly and wholly in turn" );
+}
+
 TYPED_TEST( DifferenceWalk, TheCountStaysExactAcrossChunksOfEveryKind ) {
     using test = DifferenceWalk<TypeParam>;
     // Arrays (a few values), a bitset chunk (dense) and a run chunk (consecutive values).

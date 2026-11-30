@@ -433,6 +433,14 @@ public:
             inner_.keep( from );
         }
 
+        // The entries from `from` up to `to`, which the walk has not looked at, are kept.
+        void keep_until( cursor const from, cursor const to ) {
+            if constexpr ( table_sharing ) {
+                store_->note_write();
+            }
+            inner_.keep_until( from, to );
+        }
+
         // The entries from `from` on, which the walk has not looked at, are kept.
         void keep_rest( cursor const from ) {
             if constexpr ( table_sharing ) {

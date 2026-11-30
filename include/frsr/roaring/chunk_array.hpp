@@ -479,6 +479,18 @@ public:
             ++write_;
         }
 
+        // The entries from `from` up to `to`, which the walk has not looked at, are kept: when nothing before them
+        // was dropped they are already in place.
+        void keep_until( cursor const from, cursor const to ) {
+            if ( write_ == from.index_ ) [[likely]] {
+                write_ = to.index_;
+                return;
+            }
+            for ( auto at{ from }; at.index_ != to.index_; ++at ) {
+                keep( at );
+            }
+        }
+
         // The entries from `from` on, which the walk has not looked at, are kept: when nothing before them was
         // dropped they are already in place.
         void keep_rest( cursor const from ) {
