@@ -681,8 +681,9 @@ template <typename Layout, typename CowPolicy>
 }
 
 // Sets the bits begin..end (inclusive): the end words take a partial mask and the words between are stored whole. A
-// range inside one word, or ending in the next, is the short path: lists of many short runs are the ones whose
-// ranges cost more than their stores.
+// range inside one word is the short path: lists of many short runs are the ones whose ranges cost more than their
+// stores. One or two whole words between the end words (a run of a hundred values has none or one) are set by
+// two stores, to the word after the first and the word before the last, where a call would cost more than they do.
 // [croaring-ref] deps/croaring/include/roaring/bitset_util.h:bitset_set_lenrange
 template <typename Layout>
 [[ gnu::always_inline ]] inline void set_range_in_words(
@@ -698,11 +699,15 @@ template <typename Layout>
         words[ first_word ] |= first_mask & last_mask;
         return;
     }
-    words[ first_word ] |= first_mask;
-    if ( last_word - first_word > 1U ) {
-        std::memset( &words[ first_word + 1U ], 0xFF, ( last_word - first_word - 1U ) * sizeof( std::uint64_t ) );
+    auto const whole{ last_word - first_word - 1U };
+    if ( whole > 2U ) {
+        std::memset( &words[ first_word + 1U ], 0xFF, whole * sizeof( std::uint64_t ) );
+    } else if ( whole != 0 ) {
+        words[ first_word + 1U ] = std::numeric_limits<std::uint64_t>::max();
+        words[ last_word  - 1U ] = std::numeric_limits<std::uint64_t>::max();
     }
-    words[ last_word ] |= last_mask;
+    words[ first_word ] |= first_mask;
+    words[ last_word  ] |= last_mask;
 }
 
 template <typename Layout>
