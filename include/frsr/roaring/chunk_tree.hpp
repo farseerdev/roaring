@@ -568,6 +568,13 @@ public:
             advance();
         }
 
+        // The entries from `from` up to `to`, which the walk has not looked at, are kept.
+        void keep_until( cursor const from, cursor const to ) {
+            for ( auto at{ from }; !( at == to ); ++at ) {
+                keep( at );
+            }
+        }
+
         // The entries from `from` on, which the walk has not looked at, are kept.
         void keep_rest( cursor const from ) {
             for ( auto at{ from }; !( at == tree_->end() ); ++at ) {

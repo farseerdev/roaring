@@ -923,8 +923,11 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
                     rewrite.keep_rest( left );
                     break;
                 }
-                rewrite.keep( left );
-                ++left;
+                // bit_andnot: the chunks below the other side's next key stay as they are, however many they are:
+                // the walk gallops to that key instead of meeting them one by one.
+                auto const next{ chunks_.lower_bound( other.chunks_.key( right ), left ) };
+                rewrite.keep_until( left, next );
+                left = next;
                 continue;
             }
 
