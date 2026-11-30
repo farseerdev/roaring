@@ -6,6 +6,9 @@
 #if defined( __x86_64__ ) || defined( _M_X64 )
 #include <immintrin.h>
 #endif
+#if defined( __ARM_NEON ) && defined( __aarch64__ )
+#include <arm_neon.h>
+#endif
 #include <frsr/roaring/tuning.hpp>
 
 #include <algorithm>
@@ -159,6 +162,32 @@ inline void settle_stale_cardinality( bitset_ref<Layout, CowPolicy> lhs ) noexce
     }
 }
 
+#if defined( __ARM_NEON ) && defined( __aarch64__ )
+// Eight words a step: the byte counts of four registers are added in pairs and widened into two sums of 16-bit
+// lanes. A lane gains at most 32 a step, so the sums are folded into the total before 2000 steps have passed.
+// [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_and_justcard (CROARING_USENEON)
+[[ nodiscard, gnu::hot ]] inline std::size_t and_popcount_words_neon( std::uint64_t const * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
+    constexpr std::size_t words_per_fold{ 8 * 2000 };
+    auto const counted{ [ = ]( std::size_t const at ) noexcept {
+        return vcntq_u8( vreinterpretq_u8_u64( vandq_u64( vld1q_u64( a + at ), vld1q_u64( b + at ) ) ) );
+    } };
+    std::size_t cardinality{ 0 };
+    std::size_t i{ 0 };
+    while ( i + 8 <= n ) {
+        auto const fold_end{ i + std::min( words_per_fold, ( ( n - i ) / 8 ) * 8 ) };
+        auto sum0{ vdupq_n_u16( 0 ) };
+        auto sum1{ vdupq_n_u16( 0 ) };
+        for ( ; i < fold_end; i += 8 ) {
+            sum0 = vpadalq_u8( sum0, vaddq_u8( counted( i + 0 ), counted( i + 2 ) ) );
+            sum1 = vpadalq_u8( sum1, vaddq_u8( counted( i + 4 ), counted( i + 6 ) ) );
+        }
+        cardinality += vaddlvq_u16( sum0 ) + vaddlvq_u16( sum1 );
+    }
+    for ( ; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( a[ i ] & b[ i ] ) ); }
+    return cardinality;
+}
+#endif
+
 // Set-bit count of the AND of two `n`-word blocks, without storing it.
 // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_and_justcard
 [[nodiscard]] inline std::size_t and_popcount_words( std::uint64_t const * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
@@ -167,9 +196,13 @@ inline void settle_stale_cardinality( bitset_ref<Layout, CowPolicy> lhs ) noexce
         return and_popcount_words_v4( a, b, n );
     }
 #endif
+#if defined( __ARM_NEON ) && defined( __aarch64__ )
+    return and_popcount_words_neon( a, b, n );
+#else
     std::size_t cardinality{ 0 };
     for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( a[ i ] & b[ i ] ) ); }
     return cardinality;
+#endif
 }
 
 #if FRSR_ROARING_X86_V4
