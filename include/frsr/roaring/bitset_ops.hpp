@@ -120,6 +120,25 @@ FRSR_ROARING_X86_V4_KERNEL
 
 #endif // FRSR_ROARING_X86_V4
 
+// Whether four words in a row hold no value, or every value: one VPTEST where the build has AVX2 (written out, as
+// a compiler may take the four-word AND compared against all ones for a minimum and compute that in vectors).
+[[ nodiscard, gnu::always_inline ]] inline bool four_words_empty( std::uint64_t const * const words ) noexcept {
+#if defined( __AVX2__ )
+    auto const four{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( words ) ) };
+    return _mm256_testz_si256( four, four ) != 0;
+#else
+    return ( words[ 0 ] | words[ 1 ] | words[ 2 ] | words[ 3 ] ) == 0;
+#endif
+}
+[[ nodiscard, gnu::always_inline ]] inline bool four_words_full( std::uint64_t const * const words ) noexcept {
+#if defined( __AVX2__ )
+    auto const four{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( words ) ) };
+    return _mm256_testc_si256( four, _mm256_set1_epi64x( -1 ) ) != 0;
+#else
+    return ( words[ 0 ] & words[ 1 ] & words[ 2 ] & words[ 3 ] ) == ~std::uint64_t{ 0 };
+#endif
+}
+
 // How many of `n` words are neither empty nor full: compares a register at a time on the AVX-512 tier, elsewhere
 // the plain loop.
 #if FRSR_ROARING_X86_V4
