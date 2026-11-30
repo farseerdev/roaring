@@ -608,11 +608,12 @@ template <typename Layout, typename CowPolicy, typename Sink>
     constexpr auto all { ~std::uint64_t{ 0 } };
     auto pending_index{ none };
     auto pending{ std::uint64_t{ 0 } };
-    auto const flush{ [ & ]() {
+    // both are a few instructions that every word of the scan passes through: never a call
+    auto const flush{ [ & ] [[ gnu::always_inline ]] () {
         auto const index{ std::exchange( pending_index, none ) };
         return index == none || sink.word( index, pending );
     } };
-    auto const put{ [ & ]( std::size_t const index, std::uint64_t const survivors ) {
+    auto const put{ [ & ] [[ gnu::always_inline ]] ( std::size_t const index, std::uint64_t const survivors ) {
         if ( index == pending_index ) {
             pending |= survivors;
             return true;
@@ -650,7 +651,7 @@ template <typename Layout, typename CowPolicy, typename Sink>
             }
             auto end{ index + 1U };
             if ( word == 0 ) {
-                while ( end + 4U <= last_word && ( bits[ end ] | bits[ end + 1U ] | bits[ end + 2U ] | bits[ end + 3U ] ) == 0 ) {
+                while ( end + 4U <= last_word && four_words_empty( bits.data() + end ) ) {
                     end += 4U;
                 }
                 while ( end < last_word && bits[ end ] == 0 ) {
@@ -660,7 +661,7 @@ template <typename Layout, typename CowPolicy, typename Sink>
                     return false;
                 }
             } else {
-                while ( end + 4U <= last_word && ( bits[ end ] & bits[ end + 1U ] & bits[ end + 2U ] & bits[ end + 3U ] ) == all ) {
+                while ( end + 4U <= last_word && four_words_full( bits.data() + end ) ) {
                     end += 4U;
                 }
                 while ( end < last_word && bits[ end ] == all ) {
