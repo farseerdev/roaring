@@ -830,6 +830,63 @@ inline std::size_t intersect_sorted_uint16(
     return count;
 }
 
+// The values of `a` that `b` does not hold, the reference's vector difference at twice its width. A block of 16
+// values of `a` meets the blocks of `b` one after another and gathers the lanes that find their value there; once
+// no later value of `b` can reach it (its last value is at or below the last of the `b` block) the lanes that
+// found none are stored and the next block is taken. The last block of a side is padded with a value above the
+// 16-bit range, which finds nothing but padding, so there is no scalar tail. `out` needs sa + 16 slots: every
+// store writes a whole 16-lane vector.
+// [croaring-ref] deps/croaring/src/array_util.c:difference_vector16
+FRSR_ROARING_VP2_KERNEL
+inline std::size_t difference_sorted_uint16(
+    std::uint16_t const * const a, std::size_t const sa,
+    std::uint16_t const * const b, std::size_t const sb,
+    std::uint16_t       * const out
+) noexcept {
+    constexpr std::size_t vl{ 16 };
+    auto const beyond{ _mm512_set1_epi32( 0x1'0000 ) };
+    std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
+    auto lanes_a{ static_cast<__mmask16>( _bzhi_u32( 0xFFFFU, static_cast<unsigned>( std::min( sa, vl ) ) ) ) };
+    auto lanes_b{ static_cast<__mmask16>( _bzhi_u32( 0xFFFFU, static_cast<unsigned>( std::min( sb, vl ) ) ) ) };
+    __m512i va{ _mm512_mask_cvtepu16_epi32( beyond, lanes_a, _mm256_maskz_loadu_epi16( lanes_a, a ) ) };
+    __m512i vb{ _mm512_mask_cvtepu16_epi32( beyond, lanes_b, _mm256_maskz_loadu_epi16( lanes_b, b ) ) };
+    __mmask16 found{ 0 };
+    while ( true ) {
+        __mmask16 ma, mb;
+        _mm512_2intersect_epi32( va, vb, &ma, &mb );
+        found = static_cast<__mmask16>( found | ma );
+        std::uint16_t const amax{ a[ std::min( ia + vl, sa ) - 1 ] };
+        std::uint16_t const bmax{ b[ std::min( ib + vl, sb ) - 1 ] };
+        if ( amax <= bmax ) {
+            auto const keep{ static_cast<__mmask16>( ~found & lanes_a ) };
+            _mm256_storeu_si256( reinterpret_cast<__m256i *>( out + count ), _mm512_cvtepi32_epi16( _mm512_maskz_compress_epi32( keep, va ) ) );
+            count += static_cast<std::size_t>( std::popcount( static_cast<unsigned>( keep ) ) );
+            ia    += vl;
+            if ( ia >= sa ) {
+                return count;
+            }
+            found   = 0;
+            lanes_a = static_cast<__mmask16>( _bzhi_u32( 0xFFFFU, static_cast<unsigned>( std::min( sa - ia, vl ) ) ) );
+            va      = _mm512_mask_cvtepu16_epi32( beyond, lanes_a, _mm256_maskz_loadu_epi16( lanes_a, a + ia ) );
+        }
+        if ( bmax <= amax ) {
+            ib += vl;
+            if ( ib >= sb ) {
+                break;
+            }
+            lanes_b = static_cast<__mmask16>( _bzhi_u32( 0xFFFFU, static_cast<unsigned>( std::min( sb - ib, vl ) ) ) );
+            vb      = _mm512_mask_cvtepu16_epi32( beyond, lanes_b, _mm256_maskz_loadu_epi16( lanes_b, b + ib ) );
+        }
+    }
+    // `b` is through: the block of `a` it was meeting keeps the lanes that found nothing, and the rest of `a` stays
+    auto const keep{ static_cast<__mmask16>( ~found & lanes_a ) };
+    _mm256_storeu_si256( reinterpret_cast<__m256i *>( out + count ), _mm512_cvtepi32_epi16( _mm512_maskz_compress_epi32( keep, va ) ) );
+    count += static_cast<std::size_t>( std::popcount( static_cast<unsigned>( keep ) ) );
+    ia    += std::min( sa - ia, vl );
+    std::memcpy( out + count, a + ia, ( sa - ia ) * sizeof( *a ) );
+    return count + ( sa - ia );
+}
+
 } // namespace x86_vp2
 #endif // FRSR_ROARING_VP2
 
@@ -1818,6 +1875,19 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     array_cref<Layout, CowPolicy> const rhs,
     OutVector & out
 ) {
+#if FRSR_ROARING_VP2
+    // VP2INTERSECT ahead of SSE4.2 where the CPU has it and both sides fill a 16-lane block.
+    if constexpr ( kSimdArrayIntersect && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+        auto const sa{ lhs.values.size() };
+        auto const sb{ rhs.values.size() };
+        if ( sa >= x86_vp2::intersect_min_side && sb >= x86_vp2::intersect_min_side && !lengths_apart( kSkewedVectorDifferenceRatio, sa, sb ) && have_vp2intersect() ) {
+            // +16: every store writes a whole 16-lane vector.
+            resize_uninitialized( out, sa + 16U );
+            out.resize( static_cast<std::uint32_t>( x86_vp2::difference_sorted_uint16( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) ) );
+            return;
+        }
+    }
+#endif
 #if defined( __SSE4_2__ )
     // Below one vector on either side the kernel is all setup (and the +8 slots are
     // an over-allocation of the whole result), so those pairs take the scalar merge.

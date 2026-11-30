@@ -155,6 +155,47 @@ TEST( KernelCoverage, VectorUnionTailsAndTopValue ) {
     }
 }
 
+// The VP2INTERSECT difference over pairs of lengths below and around its 16-value blocks, from values that mostly
+// coincide to values spread wide, with the lowest and the highest value of the domain on either side: the output
+// holds sa + 16 values, the slack its whole-vector stores need.
+TEST( KernelCoverage, Vp2DifferenceAcrossBlockEdges ) {
+    if ( !detail::have_vp2intersect() ) {
+        GTEST_SKIP() << "no AVX-512 VP2INTERSECT";
+    }
+    std::mt19937_64 rng{ 0xD1FF };
+    constexpr std::size_t guard{ 64 };
+    constexpr std::size_t slack{ 16 };
+    constexpr std::uint16_t canary{ 0xCAFE };
+    constexpr std::size_t lengths[]{ 1, 7, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 100, 300 };
+    auto const draw{ [ & ]( std::size_t const count, unsigned const ends, std::size_t const spread ) {
+        std::set<std::uint16_t> values;
+        if ( ( ends & 1U ) != 0 ) { values.insert( 0U ); }
+        if ( ( ends & 2U ) != 0 && count > 1 ) { values.insert( 0xFFFFU ); }
+        while ( values.size() < count ) {
+            values.insert( static_cast<std::uint16_t>( 1U + rng() % ( count * spread ) ) );
+        }
+        return std::vector<std::uint16_t>( values.begin(), values.end() );
+    } };
+    for ( auto const sa : lengths ) {
+        for ( auto const sb : lengths ) {
+            for ( unsigned ends{ 0 }; ends < 16; ++ends ) {
+                for ( std::size_t const spread : { 1U, 3U, 40U } ) {
+                    auto const a{ draw( sa, ends & 3U, spread ) };
+                    auto const b{ draw( sb, ends >> 2U, spread ) };
+                    std::vector<std::uint16_t> expected;
+                    std::ranges::set_difference( a, b, std::back_inserter( expected ) );
+                    std::vector<std::uint16_t> out( guard + sa + slack + guard, canary );
+                    auto const n{ detail::x86_vp2::difference_sorted_uint16( a.data(), sa, b.data(), sb, out.data() + guard ) };
+                    ASSERT_EQ( n, expected.size() ) << "sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread;
+                    EXPECT_TRUE( std::equal( expected.begin(), expected.end(), out.begin() + guard ) ) << "sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread;
+                    EXPECT_TRUE( std::all_of( out.begin(), out.begin() + guard, [ & ]( auto const v ) { return v == canary; } ) ) << "wrote before the output";
+                    EXPECT_TRUE( std::all_of( out.begin() + guard + sa + slack, out.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
+                }
+            }
+        }
+    }
+}
+
 // The one-merge union of two short arrays: the same values on both sides, one side the other plus the domain's top
 // value, and unrelated values, into an output of its own and over either operand.
 TEST( KernelCoverage, SmallVectorUnionAlikeAndApart ) {
