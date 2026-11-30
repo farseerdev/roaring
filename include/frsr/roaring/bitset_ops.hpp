@@ -294,28 +294,29 @@ inline void extract_setbits_tail_uint16(
     assert( out == end );
 }
 
-// The decoder of a block of two values a word or more: every word is decoded, a word without a value having no
-// lane to store.
-// [croaring-ref] deps/croaring/src/bitset_util.c:bitset_extract_setbits_avx512_uint16
+// Where a run of words of a full block has been decoded to: the next word, the next output slot and the lanes
+// that hold the first value of that word.
+struct dense_decode_state {
+    std::size_t     index;
+    std::uint16_t * out;
+    __m512i         base;
+};
+
+// Decodes the words from `index` up to `last` (a multiple of four further on), four at a step, for as long as
+// `out` has room for the 256 values four words can hold. No word is looked at before it is decoded: in a block of
+// two values a word or more a test of every few words costs more than the empty ones it would save, and where
+// short runs lie scattered it is a branch no predictor follows. The loop is a function of its own: laid out
+// inside its caller, the same instructions have been measured a quarter slower from g++.
 FRSR_ROARING_X86_V4_KERNEL
-inline void extract_setbits_dense_uint16(
-    std::uint64_t const * const words, std::size_t const n, std::uint16_t * out, std::size_t const count
+inline dense_decode_state decode_dense_words(
+    std::uint64_t const * const words, std::size_t i, std::size_t const last,
+    std::uint16_t * out, std::uint16_t const * const end, __m512i base
 ) noexcept {
-    [[ maybe_unused ]] auto const * const end{ out + count };
     auto const indices{ _mm512_load_si512( byte_indices ) };
     auto const inc64{ _mm512_set1_epi16( 64 ) };
-    auto base{ _mm512_setzero_si512() };
-    std::size_t i{ 0 };
-    // A group of eight words without a value is stepped over: in a block this full such groups come in stretches
-    // (what a subtracted run leaves behind), which a branch predictor follows.
-    auto const inc512{ _mm512_set1_epi16( 512 ) };
-    for ( ; i + 8 <= n && out < end; i += 8 ) {
-        auto const group{ _mm512_loadu_si512( words + i ) };
-        if ( _mm512_test_epi64_mask( group, group ) == 0 ) [[unlikely]] {
-            base = _mm512_add_epi16( base, inc512 );
-            continue;
-        }
-        for ( std::size_t j{ 0 }; j < 8; ++j ) {
+    // four words hold 256 values at most: the room left is looked at once for the four
+    for ( ; i + 4 <= last && static_cast<std::size_t>( end - out ) >= 4 * 64; i += 4 ) {
+        for ( std::size_t j{ 0 }; j < 4; ++j ) {
             auto const word{ words[ i + j ] };
             auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
             decode_word_uint16( word, added, base, indices, out );
@@ -323,6 +324,47 @@ inline void extract_setbits_dense_uint16(
             base = _mm512_add_epi16( base, inc64 );
         }
     }
+    return { i, out, base };
+}
+
+// The decoder of a block of two values a word or more. A block that a subtracted run has emptied in long
+// stretches is told apart by its yield: once 64 words in a row have given no value, each further 64 are looked at
+// first (eight loads) and passed over whole while they hold none.
+// [croaring-ref] deps/croaring/src/bitset_util.c:bitset_extract_setbits_avx512_uint16
+FRSR_ROARING_X86_V4_KERNEL
+inline void extract_setbits_dense_uint16(
+    std::uint64_t const * const words, std::size_t const n, std::uint16_t * out, std::size_t const count
+) noexcept {
+    [[ maybe_unused ]] auto const * const end{ out + count };
+    constexpr std::size_t stretch{ 64 };
+    auto const inc_stretch{ _mm512_set1_epi16( static_cast<short>( stretch * 64 ) ) };
+    auto base{ _mm512_setzero_si512() };
+    std::size_t i{ 0 };
+    bool barren{ false };
+    while ( i + stretch <= n ) {
+        if ( barren ) {
+            auto any{ _mm512_loadu_si512( words + i ) };
+            for ( std::size_t j{ 8 }; j < stretch; j += 8 ) {
+                any = _mm512_or_si512( any, _mm512_loadu_si512( words + i + j ) );
+            }
+            if ( _mm512_test_epi64_mask( any, any ) == 0 ) {
+                i   += stretch;
+                base = _mm512_add_epi16( base, inc_stretch );
+                continue;
+            }
+        }
+        auto const decoded{ decode_dense_words( words, i, i + stretch, out, end, base ) };
+        barren = decoded.out == out;
+        out    = decoded.out;
+        base   = decoded.base;
+        if ( decoded.index != i + stretch ) {
+            i = decoded.index;
+            break;
+        }
+        i = decoded.index;
+    }
+    auto const indices{ _mm512_load_si512( byte_indices ) };
+    auto const inc64{ _mm512_set1_epi16( 64 ) };
     for ( ; i < n && out < end; ++i ) {
         auto const word{ words[ i ] };
         auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
