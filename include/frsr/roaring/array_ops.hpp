@@ -1204,9 +1204,15 @@ template <typename T>
 
 #if FRSR_ROARING_X86_V4
 namespace x86_v4 {
+// A side of fewer values than this keeps a pair with a longer side on the scalar merge: a handful of values are
+// merged into a long array in less time than the vector merges take.
+inline constexpr std::size_t union_min_side{ 8 };
 // A pair takes the one-merge union (defined with the vector union below) when neither side is empty or longer than
 // this.
 inline constexpr std::size_t union_small_max_side{ 32 };
+[[ nodiscard ]] constexpr bool union_is_small( std::size_t const sa, std::size_t const sb ) noexcept {
+    return sa - 1U < union_small_max_side && sb - 1U < union_small_max_side;
+}
 FRSR_ROARING_X86_V4_KERNEL
 inline std::size_t union_sorted_uint16_small(
     std::uint16_t const * a, std::size_t sa, std::uint16_t const * b, std::size_t sb, std::uint16_t * out
@@ -1229,7 +1235,7 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
         resize_uninitialized( result, lhs.values.size() + rhs.values.size() );
 #if FRSR_ROARING_X86_V4
         if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
-            if ( lhs.values.size() - 1U < x86_v4::union_small_max_side && rhs.values.size() - 1U < x86_v4::union_small_max_side && have_x86_v4() ) {
+            if ( x86_v4::union_is_small( lhs.values.size(), rhs.values.size() ) && have_x86_v4() ) {
                 result.resize( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( li, lhs.values.size(), ri, rhs.values.size(), result.data() ) ) );
                 return;
             }
@@ -1412,11 +1418,36 @@ inline std::size_t emit_unique16( __m512i const v, std::uint16_t * const out, st
     return static_cast<std::size_t>( std::popcount( static_cast<std::uint32_t>( keep ) ) );
 }
 
+// emit_unique16 for a register that may hold padding: lanes of the highest value are left out (the caller writes
+// that value itself where an operand holds it) and the store is exactly as long as the values kept.
+FRSR_ROARING_X86_V4_HELPER
+inline std::size_t emit_unique16_exact( __m512i const v, std::uint16_t * const out, std::uint16_t & last ) noexcept {
+    alignas( 64 ) static constexpr std::uint16_t shift1[ 32 ]{
+        32,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
+        15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+    };
+    __m512i const prev{ _mm512_permutex2var_epi16( v, _mm512_load_si512( shift1 ), _mm512_set1_epi16( static_cast<short>( last ) ) ) };
+    __mmask32 const keep{ _mm512_mask_cmpneq_epi16_mask( _mm512_cmpneq_epi16_mask( v, prev ), v, _mm512_set1_epi16( -1 ) ) };
+    auto const count{ static_cast<unsigned>( std::popcount( static_cast<std::uint32_t>( keep ) ) ) };
+    _mm512_mask_storeu_epi16( out, static_cast<__mmask32>( _bzhi_u32( ~0U, count ) ), _mm512_maskz_compress_epi16( keep, v ) );
+    last = static_cast<std::uint16_t>( _mm_extract_epi16( _mm512_extracti32x4_epi32( v, 3 ), 7 ) );
+    return count;
+}
+
+// The next block of an operand that has `left` values to go: 32 of them, or all that are left above lanes of the
+// highest value.
+FRSR_ROARING_X86_V4_HELPER
+inline __m512i load_padded_block16( std::uint16_t const * const values, std::size_t const left ) noexcept {
+    return _mm512_mask_loadu_epi16( _mm512_set1_epi16( -1 ), static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( std::min<std::size_t>( left, 32 ) ) ) ), values );
+}
+
 // The union of two sorted arrays of 1 to 32 values each, in one merge with no branch on a value: each side is loaded
 // as a block padded with the highest value, the two blocks are merged, and the values that differ from their
 // predecessor are stored, exactly as many as there are (so `out` needs no slack, and may be `a` or `b`: both are
 // read whole before anything is written). The padding merges into one highest value at the end, which is dropped
-// unless a side really holds it.
+// unless a side really holds it. Two blocks that are alike are not merged: the union is the longer side (the
+// shorter can only lack the highest value), which a bitmap united with one that holds the same few values in a
+// chunk meets chunk after chunk.
 FRSR_ROARING_X86_V4_KERNEL
 inline std::size_t union_sorted_uint16_small(
     std::uint16_t const * const a, std::size_t const sa,
@@ -1427,11 +1458,19 @@ inline std::size_t union_sorted_uint16_small(
         63,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
         15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
     };
-    auto const low{ []( std::size_t const lanes ) noexcept { return static_cast<__mmask32>( ( std::uint64_t{ 1 } << lanes ) - 1U ); } };
     auto const top{ _mm512_set1_epi16( -1 ) };
+    auto const block_a{ _mm512_mask_loadu_epi16( top, static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( sa ) ) ), a ) };
+    auto const block_b{ _mm512_mask_loadu_epi16( top, static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( sb ) ) ), b ) };
+    if ( _mm512_cmpneq_epi16_mask( block_a, block_b ) == 0 ) {
+        auto const longer{ std::max( sa, sb ) };
+        if ( out != ( sa >= sb ? a : b ) ) {
+            _mm512_mask_storeu_epi16( out, static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( longer ) ) ), block_a );
+        }
+        return longer;
+    }
     bool const top_held{ a[ sa - 1 ] == 0xFFFFU || b[ sb - 1 ] == 0xFFFFU };
     __m512i lo, hi;
-    bitonic_merge32( _mm512_mask_loadu_epi16( top, low( sa ), a ), _mm512_mask_loadu_epi16( top, low( sb ), b ), lo, hi );
+    bitonic_merge32( block_a, block_b, lo, hi );
     auto const before{ _mm512_load_si512( predecessors ) };
     // lane 0 of `lo` has no predecessor; that of `hi` follows the last lane of `lo`
     auto keep_lo{ static_cast<__mmask32>( _mm512_cmpneq_epi16_mask( lo, _mm512_permutex2var_epi16( lo, before, lo ) ) | 1U ) };
@@ -1442,8 +1481,8 @@ inline std::size_t union_sorted_uint16_small(
     }
     auto const count_lo{ static_cast<std::size_t>( std::popcount( static_cast<std::uint32_t>( keep_lo ) ) ) };
     auto const count_hi{ static_cast<std::size_t>( std::popcount( static_cast<std::uint32_t>( keep_hi ) ) ) };
-    _mm512_mask_storeu_epi16( out           , low( count_lo ), _mm512_maskz_compress_epi16( keep_lo, lo ) );
-    _mm512_mask_storeu_epi16( out + count_lo, low( count_hi ), _mm512_maskz_compress_epi16( keep_hi, hi ) );
+    _mm512_mask_storeu_epi16( out           , static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( count_lo ) ) ), _mm512_maskz_compress_epi16( keep_lo, lo ) );
+    _mm512_mask_storeu_epi16( out + count_lo, static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( count_hi ) ) ), _mm512_maskz_compress_epi16( keep_hi, hi ) );
     return count_lo + count_hi;
 }
 
@@ -1454,19 +1493,18 @@ inline std::size_t union_sorted_uint16(
     std::uint16_t       * const out
 ) noexcept {
     constexpr std::size_t W{ 32 };
-    // Both sides need a whole block to start the machine; the caller keeps
-    // shorter inputs on the scalar merge.
+    // Neither side is empty. A side's first block enters padded like its last where the side is shorter than a block.
     std::size_t const blocks_a{ sa / W };
     std::size_t const blocks_b{ sb / W };
     std::size_t pa{ 1 };
     std::size_t pb{ 1 };
     auto * o{ out };
     __m512i vmin, vmax;
-    bitonic_merge32( _mm512_loadu_si512( a ), _mm512_loadu_si512( b ), vmin, vmax );
+    bitonic_merge32( load_padded_block16( a, sa ), load_padded_block16( b, sb ), vmin, vmax );
     // Lane 0 of the first block has no predecessor: seed `last` with a value that
     // differs from it so the first value is kept.
     std::uint16_t last{ static_cast<std::uint16_t>( _mm_extract_epi16( _mm512_castsi512_si128( vmin ), 0 ) ^ 1 ) };
-    o += emit_unique16( vmin, o, last );
+    o += emit_unique16_exact( vmin, o, last );
 
     while ( pa < blocks_a && pb < blocks_b ) {
         // Which side advances is essentially unpredictable: select without branching.
@@ -1483,59 +1521,48 @@ inline std::size_t union_sorted_uint16(
         o += emit_unique16( vmin, o, last );
     }
 
-    // One side has no whole block left. The blocks of the other keep entering the machine for as long as the loop
-    // above would have chosen them: while they begin at or below the first value the exhausted side still holds, and
-    // to the end when it holds none. A short side of a block or two would otherwise leave most of the long one to the
-    // scalar merges below.
-    {
-        bool const a_exhausted{ pa == blocks_a };
-        auto const * const blocks{ a_exhausted ? b : a };
-        auto at{ a_exhausted ? pb : pa };
-        std::size_t const block_count{ a_exhausted ? blocks_b : blocks_a };
-        auto const * const left{ a_exhausted ? a + W * pa : b + W * pb };
-        bool const none_left{ ( a_exhausted ? sa - W * pa : sb - W * pb ) == 0 };
-        // When a value left over will stop the blocks, a single one is left to the scalar merges, which take over
-        // there in any case.
-        std::size_t const fewest_blocks{ none_left ? 1U : 2U };
-        bool const enough{ at + fewest_blocks <= block_count && ( none_left || blocks[ W * ( at + fewest_blocks - 1 ) ] <= *left ) };
-        while ( enough && at < block_count && ( none_left || blocks[ W * at ] <= *left ) ) {
-            __m512i const v{ _mm512_loadu_si512( blocks + W * at ) };
-            ++at;
-            bitonic_merge32( vmax, v, vmin, vmax );
-            o += emit_unique16( vmin, o, last );
-        }
-        // The counters stay values the loop above keeps in registers: no reference is taken to either.
-        if ( a_exhausted ) { pb = at; } else { pa = at; }
+    // One side has no whole block left. What remains enters the machine all the same: the last block of a side, where
+    // it is not a whole one, padded with the highest value (the padding sorts above every value, so it stays in the
+    // held-back register to the end), and the stores from here on leave that value out and are exactly as long as
+    // what they hold: a padded register holds fewer values than a block, so a whole store could reach into the
+    // unread part of an operand that lies in the output.
+    std::size_t const total_a{ ( sa + W - 1 ) / W };
+    std::size_t const total_b{ ( sb + W - 1 ) / W };
+    while ( pa < total_a && pb < total_b ) {
+        auto const * const na{ a + W * pa };
+        auto const * const nb{ b + W * pb };
+        bool const take_a{ *na <= *nb };
+        __m512i const v{ load_padded_block16( take_a ? na : nb, take_a ? sa - W * pa : sb - W * pb ) };
+        pa +=  take_a;
+        pb += !take_a;
+        bitonic_merge32( vmax, v, vmin, vmax );
+        o += emit_unique16_exact( vmin, o, last );
     }
 
-    // The ragged tail: the block still held in vmax (which may hold a value twice,
-    // once from each input, so it goes through the dedup emit), at most W−1
-    // leftovers of the exhausted side, and the rest of the other side. Two two-way
-    // merges branch-predict far better than one three-way merge. Every remaining
-    // value is >= last and sorted, so only the first of each scalar input can still
-    // duplicate `last`.
-    alignas( 64 ) std::uint16_t pending[ W ];
-    std::uint16_t pending_last{ last };
-    std::size_t const npending{ emit_unique16( vmax, pending, pending_last ) };
-
-    auto const * rest_short{ a + W * pa };   std::size_t nshort{ sa - W * pa };
-    auto const * rest_long { b + W * pb };   std::size_t nlong { sb - W * pb };
-    if ( pa != blocks_a ) { std::swap( rest_short, rest_long ); std::swap( nshort, nlong ); }
-    if ( nshort > 0 && *rest_short == last ) { ++rest_short; --nshort; }
-    if ( nlong  > 0 && *rest_long  == last ) { ++rest_long;  --nlong;  }
-
-    std::uint16_t merged[ 2 * W ];  // <= W pending + (W−1) leftovers
-    std::size_t const nmerged{ union_sorted_uint16_scalar( pending, npending, rest_short, nshort, merged ) };
-    o += vector_tail_gallops( merged, nmerged, rest_long, nlong )
-        ? union_sorted_scalar( static_cast<std::uint16_t const *>( merged ), nmerged, rest_long, nlong, o )
-        : union_sorted_uint16_scalar( merged, nmerged, rest_long, nlong, o );
+    // One side is through. The other's blocks enter for as long as they begin at or below the highest value taken
+    // in so far; what lies above it is copied behind everything else.
+    bool const a_through{ pa == total_a };
+    auto const * const rest{ a_through ? b : a };
+    std::size_t const rest_size{ a_through ? sb : sa };
+    std::size_t at{ std::min( W * ( a_through ? pb : pa ), rest_size ) };
+    auto highest{ std::max( a[ std::min( W * pa, sa ) - 1 ], b[ std::min( W * pb, sb ) - 1 ] ) };
+    while ( at < rest_size && rest[ at ] <= highest ) {
+        std::size_t const left{ rest_size - at };
+        __m512i const v{ load_padded_block16( rest + at, left ) };
+        highest = std::max( highest, rest[ at + std::min( left, W ) - 1 ] );
+        at += std::min( left, W );
+        bitonic_merge32( vmax, v, vmin, vmax );
+        o += emit_unique16_exact( vmin, o, last );
+    }
+    o += emit_unique16_exact( vmax, o, last );
+    if ( highest == 0xFFFFU ) {
+        *o++ = 0xFFFFU;
+    }
+    std::memmove( o, rest + at, ( rest_size - at ) * sizeof( std::uint16_t ) );
+    o += rest_size - at;
     return static_cast<std::size_t>( o - out );
 }
 
-// Extra output slots the kernel's full-vector stores need past sa + sb.
-inline constexpr std::size_t union_store_slack{ 32 };
-// Below this per-side size the scalar merge is used (no whole 32-lane block).
-inline constexpr std::size_t union_min_side{ 32 };
 
 // Widening decode of an array container into 32-bit values, sixteen per store:
 // a 256-bit load of keys is widened to a full 512-bit block, the chunk base is
@@ -1595,7 +1622,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const la{ lhs.values.size() };
         auto const lb{ rhs.values.size() };
-        if ( la - 1U < x86_v4::union_small_max_side && lb - 1U < x86_v4::union_small_max_side && have_x86_v4() ) {
+        if ( x86_v4::union_is_small( la, lb ) && have_x86_v4() ) {
             lhs.values.resize_uninitialized( la + lb );
             auto * const a{ lhs.values.data() };
             lhs.values.resize_uninitialized( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( a, la, rhs.values.data(), lb, a ) ) );
@@ -1643,13 +1670,13 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const sa{ lhs.values.size() };
         auto const sb{ rhs.values.size() };
-        if ( sa - 1U < x86_v4::union_small_max_side && sb - 1U < x86_v4::union_small_max_side && have_x86_v4() ) {
+        if ( x86_v4::union_is_small( sa, sb ) && have_x86_v4() ) {
             resize_uninitialized( out, sa + sb );
             out.resize( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) ) );
             return;
         }
         if ( sa >= x86_v4::union_min_side && sb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, sa, sb ) && have_x86_v4() ) {
-            resize_uninitialized( out, sa + sb + x86_v4::union_store_slack );
+            resize_uninitialized( out, sa + sb );
             auto const n{ x86_v4::union_sorted_uint16( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) };
             out.resize( static_cast<std::uint32_t>( n ) );
             return;
