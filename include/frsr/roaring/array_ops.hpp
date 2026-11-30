@@ -1202,6 +1202,18 @@ template <typename T>
     return difference_sorted_merge<false>( a, sa, b, sb, out );
 }
 
+#if FRSR_ROARING_X86_V4
+namespace x86_v4 {
+// A pair takes the one-merge union (defined with the vector union below) when neither side is empty or longer than
+// this.
+inline constexpr std::size_t union_small_max_side{ 32 };
+FRSR_ROARING_X86_V4_KERNEL
+inline std::size_t union_sorted_uint16_small(
+    std::uint16_t const * a, std::size_t sa, std::uint16_t const * b, std::size_t sb, std::uint16_t * out
+) noexcept;
+} // namespace x86_v4
+#endif
+
 // OutVector: a small_array_values scratch or a handle's payload_vector (direct write).
 template <typename Layout, typename OutVector, typename CowPolicy = cow_value_semantics>
 [[ gnu::hot ]] inline void combine_array_array_into(
@@ -1215,6 +1227,14 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
 
     if ( op == set_operation::bit_or ) {
         resize_uninitialized( result, lhs.values.size() + rhs.values.size() );
+#if FRSR_ROARING_X86_V4
+        if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+            if ( lhs.values.size() - 1U < x86_v4::union_small_max_side && rhs.values.size() - 1U < x86_v4::union_small_max_side && have_x86_v4() ) {
+                result.resize( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( li, lhs.values.size(), ri, rhs.values.size(), result.data() ) ) );
+                return;
+            }
+        }
+#endif
         result.resize( static_cast<std::uint32_t>( union_sorted_scalar( li, lhs.values.size(), ri, rhs.values.size(), result.data() ) ) );
         return;
     }
@@ -1392,6 +1412,41 @@ inline std::size_t emit_unique16( __m512i const v, std::uint16_t * const out, st
     return static_cast<std::size_t>( std::popcount( static_cast<std::uint32_t>( keep ) ) );
 }
 
+// The union of two sorted arrays of 1 to 32 values each, in one merge with no branch on a value: each side is loaded
+// as a block padded with the highest value, the two blocks are merged, and the values that differ from their
+// predecessor are stored, exactly as many as there are (so `out` needs no slack, and may be `a` or `b`: both are
+// read whole before anything is written). The padding merges into one highest value at the end, which is dropped
+// unless a side really holds it.
+FRSR_ROARING_X86_V4_KERNEL
+inline std::size_t union_sorted_uint16_small(
+    std::uint16_t const * const a, std::size_t const sa,
+    std::uint16_t const * const b, std::size_t const sb,
+    std::uint16_t       * const out
+) noexcept {
+    alignas( 64 ) static constexpr std::uint16_t predecessors[ 32 ]{
+        63,  0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12, 13, 14,
+        15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
+    };
+    auto const low{ []( std::size_t const lanes ) noexcept { return static_cast<__mmask32>( ( std::uint64_t{ 1 } << lanes ) - 1U ); } };
+    auto const top{ _mm512_set1_epi16( -1 ) };
+    bool const top_held{ a[ sa - 1 ] == 0xFFFFU || b[ sb - 1 ] == 0xFFFFU };
+    __m512i lo, hi;
+    bitonic_merge32( _mm512_mask_loadu_epi16( top, low( sa ), a ), _mm512_mask_loadu_epi16( top, low( sb ), b ), lo, hi );
+    auto const before{ _mm512_load_si512( predecessors ) };
+    // lane 0 of `lo` has no predecessor; that of `hi` follows the last lane of `lo`
+    auto keep_lo{ static_cast<__mmask32>( _mm512_cmpneq_epi16_mask( lo, _mm512_permutex2var_epi16( lo, before, lo ) ) | 1U ) };
+    auto keep_hi{ _mm512_cmpneq_epi16_mask( hi, _mm512_permutex2var_epi16( hi, before, lo ) ) };
+    if ( !top_held ) {
+        keep_lo &= _mm512_cmpneq_epi16_mask( lo, top );
+        keep_hi &= _mm512_cmpneq_epi16_mask( hi, top );
+    }
+    auto const count_lo{ static_cast<std::size_t>( std::popcount( static_cast<std::uint32_t>( keep_lo ) ) ) };
+    auto const count_hi{ static_cast<std::size_t>( std::popcount( static_cast<std::uint32_t>( keep_hi ) ) ) };
+    _mm512_mask_storeu_epi16( out           , low( count_lo ), _mm512_maskz_compress_epi16( keep_lo, lo ) );
+    _mm512_mask_storeu_epi16( out + count_lo, low( count_hi ), _mm512_maskz_compress_epi16( keep_hi, hi ) );
+    return count_lo + count_hi;
+}
+
 FRSR_ROARING_X86_V4_KERNEL
 inline std::size_t union_sorted_uint16(
     std::uint16_t const * const a, std::size_t const sa,
@@ -1534,6 +1589,13 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const la{ lhs.values.size() };
         auto const lb{ rhs.values.size() };
+        if ( la - 1U < x86_v4::union_small_max_side && lb - 1U < x86_v4::union_small_max_side && have_x86_v4() ) {
+            lhs.values.resize_uninitialized( la + lb );
+            auto * const a{ lhs.values.data() };
+            lhs.values.resize_uninitialized( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( a, la, rhs.values.data(), lb, a ) ) );
+            lhs.sync_header();
+            return;
+        }
         if ( la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4() ) {
             lhs.values.resize_uninitialized( la + lb );
             auto * const a{ lhs.values.data() };
@@ -1563,6 +1625,11 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const sa{ lhs.values.size() };
         auto const sb{ rhs.values.size() };
+        if ( sa - 1U < x86_v4::union_small_max_side && sb - 1U < x86_v4::union_small_max_side && have_x86_v4() ) {
+            resize_uninitialized( out, sa + sb );
+            out.resize( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) ) );
+            return;
+        }
         if ( sa >= x86_v4::union_min_side && sb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, sa, sb ) && have_x86_v4() ) {
             resize_uninitialized( out, sa + sb + x86_v4::union_store_slack );
             auto const n{ x86_v4::union_sorted_uint16( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) };
