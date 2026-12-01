@@ -2363,6 +2363,13 @@ template <typename Layout, typename OutVector, typename CowPolicy, typename Keep
             return;
         }
         auto const & run{ runs[ run_ix ] };
+        if constexpr ( !keep_matches && Form == stretch_form::per_value ) {
+            // whether the run covers a value is a coin toss here: the value is written and kept only when it is not
+            out[ written ] = value;
+            written += value < static_cast<low_type>( run.begin );
+            ++ap;
+            continue;
+        }
         if ( value >= static_cast<low_type>( run.begin ) ) {
             if constexpr ( keep_matches ) {
                 if constexpr ( Form == stretch_form::whole ) {
