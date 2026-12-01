@@ -1611,10 +1611,10 @@ template <typename Low>
 // contiguous run, which hits one word 64 times in a row. Grouping them into a
 // register-held mask makes that one store per word instead of 64, at the price of
 // a data-dependent inner exit that mispredicts once the groups get short.
-// Measured crossover (2048 values, x86-64-v3): grouped wins from 64 values/word
-// (2.6x) down to ~4 values/word, and loses below 2. 16 keeps the switch inside
-// the region where it clearly wins.
-inline constexpr std::size_t kScatterGroupingSpanRatio{ 16 };
+// Grouped wins from 64 values a word (2.6x at 2048 values) down to 8; at 4 values a
+// word (4096 values spread over a chunk) the groups are short enough that the plain
+// scatter takes 40% fewer instructions and a quarter less time.
+inline constexpr std::size_t kScatterGroupingSpanRatio{ 8 };
 
 // In-place scatter of an array into a bitset: set each array value's bit in
 // lhs.words directly. The mixed-container analog of or_bitset_bitset_inplace_lazy
