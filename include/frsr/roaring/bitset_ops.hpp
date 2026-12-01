@@ -319,6 +319,17 @@ inline void decode_word_uint16( std::uint64_t const word, unsigned const count, 
     }
 }
 
+// The same where `out` has room for 64 values whatever the count: whole stores, which cost less than masked ones,
+// and the lanes past the count are overwritten by the next word or lie in that room.
+FRSR_ROARING_X86_V4_HELPER
+inline void decode_word_into_room_uint16( std::uint64_t const word, unsigned const count, __m512i const base, __m512i const indices, std::uint16_t * const out ) noexcept {
+    __m512i const packed{ _mm512_maskz_compress_epi8( static_cast<__mmask64>( word ), indices ) };
+    _mm512_storeu_si512( out, _mm512_add_epi16( base, _mm512_cvtepu8_epi16( _mm512_castsi512_si256( packed ) ) ) );
+    if ( count > 32U ) {
+        _mm512_storeu_si512( out + 32, _mm512_add_epi16( base, _mm512_cvtepu8_epi16( _mm512_extracti64x4_epi64( packed, 1 ) ) ) );
+    }
+}
+
 // The values a block holds past its whole groups of eight words, one bit at a time.
 inline void extract_setbits_tail_uint16(
     std::uint64_t const * const words, std::size_t i, std::size_t const n, std::uint16_t * out, [[ maybe_unused ]] std::uint16_t const * const end
@@ -356,7 +367,7 @@ inline dense_decode_state decode_dense_words(
         for ( std::size_t j{ 0 }; j < 4; ++j ) {
             auto const word{ words[ i + j ] };
             auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
-            decode_word_uint16( word, added, base, indices, out );
+            decode_word_into_room_uint16( word, added, base, indices, out );
             out += added;
             base = _mm512_add_epi16( base, inc64 );
         }
@@ -432,7 +443,8 @@ inline void extract_setbits_sparse_uint16(
     std::size_t i{ std::min<std::size_t>( 8, whole_groups ) };
     {
         auto base{ _mm512_setzero_si512() };
-        for ( std::size_t j{ 0 }; j < i; ++j ) {
+        // values clustered in the first word or two end the block there
+        for ( std::size_t j{ 0 }; j < i && out < end; ++j ) {
             auto const word{ words[ j ] };
             auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
             decode_word_uint16( word, added, base, indices, out );
