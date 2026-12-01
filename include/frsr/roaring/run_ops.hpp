@@ -649,26 +649,15 @@ template <typename Layout, typename CowPolicy, typename Sink>
                 ++index;
                 continue;
             }
-            auto end{ index + 1U };
             if ( word == 0 ) {
-                while ( end + 4U <= last_word && four_words_empty( bits.data() + end ) ) {
-                    end += 4U;
-                }
-                while ( end < last_word && bits[ end ] == 0 ) {
-                    ++end;
-                }
+                auto const end{ end_of_whole_words<false>( bits.data(), index + 1U, last_word ) };
                 if ( !flush() || !sink.ones( index, end - index ) ) {
                     return false;
                 }
+                index = end;
             } else {
-                while ( end + 4U <= last_word && four_words_full( bits.data() + end ) ) {
-                    end += 4U;
-                }
-                while ( end < last_word && bits[ end ] == all ) {
-                    ++end;
-                }
+                index = end_of_whole_words<true>( bits.data(), index + 1U, last_word );
             }
-            index = end;
         }
         if ( !put( last_word, last_mask & ~bits[ last_word ] ) ) {
             return false;

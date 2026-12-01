@@ -139,6 +139,43 @@ FRSR_ROARING_X86_V4_KERNEL
 #endif
 }
 
+// The index at which the stretch of words equal to `value` that starts at `index` ends (`end` at most).
+#if FRSR_ROARING_X86_V4
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t end_of_equal_words_v4( std::uint64_t const * const words, std::size_t index, std::size_t const end, std::uint64_t const value ) noexcept {
+    auto const lanes{ _mm512_set1_epi64( static_cast<long long>( value ) ) };
+    for ( ; index + 8 <= end; index += 8 ) {
+        auto const differing{ _mm512_cmpneq_epi64_mask( _mm512_loadu_si512( words + index ), lanes ) };
+        if ( differing != 0 ) {
+            return index + static_cast<std::size_t>( std::countr_zero( static_cast<unsigned>( differing ) ) );
+        }
+    }
+    while ( index < end && words[ index ] == value ) {
+        ++index;
+    }
+    return index;
+}
+#endif
+// The same for the empty words (Full == false) or the full ones: four words at a time here, and a stretch that has
+// gone on for eight words is followed a register at a time on the AVX-512 tier.
+template <bool Full>
+[[ nodiscard, gnu::always_inline ]] inline std::size_t end_of_whole_words( std::uint64_t const * const words, std::size_t index, std::size_t const end ) noexcept {
+    constexpr auto value{ Full ? ~std::uint64_t{ 0 } : std::uint64_t{ 0 } };
+    [[maybe_unused]] unsigned steps{ 0 };
+    while ( index + 4U <= end && ( Full ? four_words_full( words + index ) : four_words_empty( words + index ) ) ) {
+        index += 4U;
+#if FRSR_ROARING_X86_V4
+        if ( ++steps == 2U && have_x86_v4() ) {
+            return end_of_equal_words_v4( words, index, end, value );
+        }
+#endif
+    }
+    while ( index < end && words[ index ] == value ) {
+        ++index;
+    }
+    return index;
+}
+
 // How many of `n` words are neither empty nor full: compares a register at a time on the AVX-512 tier, elsewhere
 // the plain loop.
 #if FRSR_ROARING_X86_V4
