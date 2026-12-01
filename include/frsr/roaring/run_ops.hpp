@@ -814,22 +814,34 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 
     // The scan below is cheap over words the bitset holds whole or not at all, and dear over the others, which it
     // takes bit by bit, twice: once to count the survivors and their runs and once to write them in the form the
-    // counts pick. Where the runs lie over half the words and an eighth of the bitset's words are of that kind
-    // (judged from four stretches of up to 32 words spread over the block: a look at every word would cost a tenth of
-    // the cheap scan), the survivors are written as words at once, as the reference does, and counted there.
+    // counts pick. Where the runs lie over an eighth of the words and an eighth of the bitset's words under them are of that
+    // kind (judged from the first words under each run, up to 64 in all: a look at every word would cost a tenth
+    // of the cheap scan), the survivors are written as words at once, as the reference does, and counted there.
     bool through_words{ false };
     {
         std::size_t words_under_runs{ 0 };
         for ( auto const & current : lhs.runs ) {
             words_under_runs += ( static_cast<std::size_t>( current.end ) >> 6U ) - ( static_cast<std::size_t>( current.begin ) >> 6U ) + 1U;
         }
-        if ( words_under_runs >= Layout::word_count / 2 ) {
-            constexpr auto stretch{ std::min<std::size_t>( 32, Layout::word_count / 4 ) };
+        if ( words_under_runs >= Layout::word_count / 8 ) {
+            constexpr std::size_t budget{ std::min<std::size_t>( 64, Layout::word_count / 2 ) };
+            auto const per_run{ std::max<std::size_t>( 16, budget / lhs.runs.size() ) };
+            std::size_t sampled    { 0 };
             std::size_t partly_held{ 0 };
-            for ( std::size_t quarter{ 0 }; quarter < 4; ++quarter ) {
-                partly_held += partly_set_words( bits.data() + quarter * ( Layout::word_count / 4 ), stretch );
+            for ( auto const & current : lhs.runs ) {
+                auto const first_word{ static_cast<std::size_t>( current.begin ) >> 6U };
+                auto const last_word { static_cast<std::size_t>( current.end   ) >> 6U };
+                if ( last_word - first_word < 2U ) {
+                    continue;
+                }
+                auto const taken{ std::min( { last_word - first_word - 1U, per_run, budget - sampled } ) };
+                partly_held += partly_set_words( bits.data() + first_word + 1U, taken );
+                sampled     += taken;
+                if ( sampled == budget ) {
+                    break;
+                }
             }
-            through_words = partly_held * 8 >= 4 * stretch;
+            through_words = sampled >= 16U && partly_held * 8 >= sampled;
         }
     }
 
@@ -896,7 +908,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     }
     if ( through_words ) {
         std::span<std::uint64_t const> const words{ out, Layout::word_count };
-        auto const runs{ run_count_from_bitset_words<Layout>( words, run_limit + 1U ) };
+        // no survivor lies outside the words the runs span
+        auto const span_first{ static_cast<std::size_t>( lhs.runs.front().begin ) >> 6U };
+        auto const span_last { static_cast<std::size_t>( lhs.runs.back ().end   ) >> 6U };
+        auto const runs{ run_count_from_bitset_words<Layout>( words.subspan( span_first, span_last - span_first + 1U ), run_limit + 1U ) };
         if ( runs <= run_limit && choose_run_container_kind<Layout>( cardinality, runs, bitset_threshold ) == container_kind::run ) {
             return run_handle_from_counted_words<Layout, CowPolicy>( words, runs, cardinality );
         }

@@ -401,6 +401,35 @@ template <typename Layout>
     return std::min( run_count, cap );
 }
 
+#if FRSR_ROARING_X86_V4
+// The run starts of `n` words, eight words a step: a word's starts are its bits whose lower neighbour is clear, the
+// neighbour of its lowest bit being the top bit of the word before, which is loaded from one word back. The sum is
+// compared against `cap` every 64 words.
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t run_count_from_words_v4( std::uint64_t const * const words, std::size_t const n, std::size_t const cap ) noexcept {
+    if ( n == 0 ) {
+        return 0;
+    }
+    auto run_count{ static_cast<std::size_t>( std::popcount( words[ 0 ] & ~( words[ 0 ] << 1U ) ) ) };
+    std::size_t i{ 1 };
+    while ( i + 8 <= n && run_count < cap ) {
+        auto const block_end{ i + std::min<std::size_t>( ( n - i ) / 8, 8 ) * 8 };
+        auto sum{ _mm512_setzero_si512() };
+        for ( ; i < block_end; i += 8 ) {
+            auto const word    { _mm512_loadu_si512( words + i ) };
+            auto const previous{ _mm512_loadu_si512( words + i - 1 ) };
+            auto const starts  { _mm512_andnot_si512( _mm512_or_si512( _mm512_slli_epi64( word, 1 ), _mm512_srli_epi64( previous, 63 ) ), word ) };
+            sum = _mm512_add_epi64( sum, _mm512_popcnt_epi64( starts ) );
+        }
+        run_count += static_cast<std::size_t>( _mm512_reduce_add_epi64( sum ) );
+    }
+    for ( ; i < n && run_count < cap; ++i ) {
+        run_count += static_cast<std::size_t>( std::popcount( words[ i ] & ~( ( words[ i ] << 1U ) | ( words[ i - 1 ] >> 63U ) ) ) );
+    }
+    return std::min( run_count, cap );
+}
+#endif
+
 // Counts maximal runs directly from a bitset's words — a run starts at every set
 // bit whose predecessor (across the word boundary too) is clear — so the form
 // decision for a bitset container needs no value materialization at all. Same
@@ -410,6 +439,11 @@ template <typename Layout>
     std::span<std::uint64_t const> const words,
     std::size_t const cap = std::numeric_limits<std::size_t>::max()
 ) noexcept {
+#if FRSR_ROARING_X86_V4
+    if ( have_x86_v4() ) [[likely]] {
+        return run_count_from_words_v4( words.data(), words.size(), cap );
+    }
+#endif
     std::size_t   run_count   { 0 };
     std::uint64_t previous_top{ 0 };  // the previous word's MSB, as bit 0
     for ( auto const word : words ) {
