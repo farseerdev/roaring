@@ -444,7 +444,20 @@ inline void extract_setbits_sparse_uint16(
     std::size_t i{ 0 };
     if ( whole_groups != 0 ) {
         auto const group{ _mm512_loadu_si512( words ) };
-        for ( auto nonzero{ static_cast<unsigned>( _mm512_test_epi64_mask( group, group ) ) }; nonzero != 0; nonzero &= nonzero - 1U ) {
+        auto nonzero{ static_cast<unsigned>( _mm512_test_epi64_mask( group, group ) ) };
+        if ( nonzero == 0xFFU ) {
+            // all eight hold a value: decoded as they stand
+            auto base{ _mm512_setzero_si512() };
+            for ( std::size_t j{ 0 }; j < 8; ++j ) {
+                auto const word{ words[ j ] };
+                auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
+                decode_word_uint16( word, added, base, indices, out );
+                out += added;
+                base = _mm512_add_epi16( base, inc64 );
+            }
+            nonzero = 0;
+        }
+        for ( ; nonzero != 0; nonzero &= nonzero - 1U ) {
             auto const j{ static_cast<unsigned>( std::countr_zero( nonzero ) ) };
             auto const word{ words[ j ] };
             auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
