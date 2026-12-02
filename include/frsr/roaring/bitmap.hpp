@@ -1980,7 +1980,8 @@ private:
     // The run count of a chunk that is not a run container yet but would be one under the bar: its mean run length
     // (cardinality / runs) is at least `min_mean_run_length`; zero for every other chunk. Read-only: an array is
     // scanned in place, a bitset is counted from its words, the count capped at the first value that already fails.
-    [[nodiscard]] static std::size_t run_shaped_run_count( handle_type const & chunk, std::size_t min_mean_run_length ) noexcept;
+    // Inlined into the passes: called once a chunk, and a call of its own costs a twentieth of a pass over arrays.
+    [[nodiscard, gnu::always_inline]] static std::size_t run_shaped_run_count( handle_type const & chunk, std::size_t min_mean_run_length ) noexcept;
     // The one chunk step of both run-shaped passes.
     static void run_encode_if_run_shaped( handle_type & chunk, std::size_t min_mean_run_length ) noexcept( detail::allocation_failure_terminates );
 
