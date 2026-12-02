@@ -81,7 +81,38 @@
 #include <arm_neon.h>
 #endif
 
+// A program built without mimalloc can still run on it (preloaded, or linked in
+// by the host); it is then found by name at run time.
+#if !FRSR_ROARING_HAS_MIMALLOC && !defined( _WIN32 ) && __has_include( <dlfcn.h> )
+#   include <dlfcn.h>
+#   define FRSR_ROARING_FINDS_MIMALLOC 1
+#else
+#   define FRSR_ROARING_FINDS_MIMALLOC 0
+#endif
+
 namespace frsr::roaring::detail {
+
+// The size of the block the allocator hands out for a line-aligned request of
+// this many bytes, where the allocator can be asked; the request itself
+// otherwise. Makes one trial allocation, so callers keep the answer.
+[[nodiscard]] inline std::size_t allocator_block_bytes( std::size_t const bytes ) noexcept {
+#if FRSR_ROARING_HAS_MIMALLOC
+    return mi_good_size( bytes );
+#elif FRSR_ROARING_FINDS_MIMALLOC
+    auto * const good_size{ reinterpret_cast<std::size_t (*)( std::size_t )>( ::dlsym( RTLD_DEFAULT, "mi_good_size"         ) ) };
+    auto * const in_heap  { reinterpret_cast<bool (*)( void const * )      >( ::dlsym( RTLD_DEFAULT, "mi_is_in_heap_region" ) ) };
+    if ( !good_size || !in_heap ) {
+        return bytes;
+    }
+    // mimalloc being present does not mean operator new goes to it.
+    auto * const trial{ ::operator new( bytes, std::align_val_t{ 64 }, std::nothrow ) };
+    auto const from_mimalloc{ trial != nullptr && in_heap( trial ) };
+    ::operator delete( trial, std::align_val_t{ 64 } );
+    return from_mimalloc ? good_size( bytes ) : bytes;
+#else
+    return bytes;
+#endif
+}
 
 #if FRSR_ROARING_HAS_MIMALLOC
 // Container payloads allocate from a DEDICATED per-thread mimalloc heap rather
@@ -675,19 +706,64 @@ private:
     // move whole 64-byte vectors, and a block whose words begin 8 bytes into a
     // line (the refcount word's width) splits every load and store across two
     // lines. The refcount word keeps its place immediately before the payload;
-    // only the allocation's base moves back to the line boundary. The prefix
-    // is a function of the payload size alone, so the free side recomputes it
-    // from the capacity it already knows.
+    // only the allocation's base moves back to the line boundary.
+    //
+    // A size-class allocator places blocks of this size at a regular spacing
+    // (mimalloc: 10240 bytes), so the refcount words of all the word blocks
+    // of a bitmap fall into a few dozen cache sets. A walk that only touches
+    // the refcounts (a copy, a release) of more blocks than those sets hold
+    // then misses the cache on every one. Where the allocator can say how
+    // large the block it hands out really is, the words start a whole number
+    // of lines further into it, a number picked from the block's address, so
+    // the refcount words spread over many more sets. Only bytes the allocator
+    // would leave unused anyway are taken. The first byte of the line before
+    // the words holds that number of lines for the free side.
     static constexpr std::size_t payload_line_bytes{ 64 };
+    static constexpr std::size_t payload_colour_limit{ 16 };
     [[nodiscard]] static constexpr bool line_aligned_payload( std::size_t const bytes ) noexcept {
         return bytes == sizeof( word_array );
     }
+    [[nodiscard]] static constexpr bool coloured_payload( std::size_t const bytes ) noexcept {
+        return line_aligned_payload( bytes ) && rc_prefix_bytes != 0;
+    }
     [[nodiscard]] static constexpr std::size_t payload_prefix_bytes( std::size_t const bytes ) noexcept {
-        return line_aligned_payload( bytes ) && rc_prefix_bytes != 0 ? payload_line_bytes : rc_prefix_bytes;
+        return coloured_payload( bytes ) ? payload_line_bytes : rc_prefix_bytes;
+    }
+    struct word_block_shape {
+        std::size_t bytes;   // the size to ask the allocator for
+        std::size_t colours; // how many starting lines the words may take (a power of two)
+    };
+    [[nodiscard]] static word_block_shape word_block() noexcept {
+        static word_block_shape const shape{ []() noexcept {
+            auto const needed{ payload_line_bytes + sizeof( word_array ) };
+            auto const given { allocator_block_bytes( needed ) };
+            auto const spare { ( given - needed ) / payload_line_bytes };
+            auto const colours{ std::min( std::bit_floor( spare + 1 ), payload_colour_limit ) };
+            return word_block_shape{ colours > 1 ? given : needed, colours };
+        }() };
+        return shape;
+    }
+    [[nodiscard]] static std::size_t payload_colour( std::byte const * const base, std::size_t const colours ) noexcept {
+        auto const line{ reinterpret_cast<std::uintptr_t>( base ) / payload_line_bytes };
+        return static_cast<std::size_t>( ( static_cast<std::uint64_t>( line ) * 0x9E3779B97F4A7C15ULL ) >> 32 ) & ( colours - 1 );
+    }
+    [[nodiscard]] static std::byte * payload_base( void * const data, std::size_t const bytes ) noexcept {
+        auto * base{ static_cast<std::byte *>( data ) - payload_prefix_bytes( bytes ) };
+        if ( coloured_payload( bytes ) ) {
+            base -= std::to_integer<std::size_t>( *base ) * payload_line_bytes;
+        }
+        return base;
     }
 
     [[nodiscard]] static void * allocate_payload( std::size_t const bytes ) {
-        auto const prefix{ payload_prefix_bytes( bytes ) };
+        auto prefix { payload_prefix_bytes( bytes ) };
+        auto total  { prefix + bytes };
+        auto colours{ std::size_t{ 1 } };
+        if ( coloured_payload( bytes ) ) {
+            auto const shape{ word_block() };
+            total   = shape.bytes;
+            colours = shape.colours;
+        }
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
         {
             auto & s{ payload_alloc_stats() };
@@ -702,20 +778,25 @@ private:
         void * raw;
         if ( auto * const heap{ payload_heap() } ) [[likely]] {
             raw = line_aligned_payload( bytes )
-                ? mi_heap_malloc_aligned( heap, prefix + bytes, payload_line_bytes )
-                : mi_heap_malloc        ( heap, prefix + bytes );
+                ? mi_heap_malloc_aligned( heap, total, payload_line_bytes )
+                : mi_heap_malloc        ( heap, total );
             if ( raw == nullptr ) [[unlikely]] { throw std::bad_alloc{}; }
         } else { // mi_heap_new failure fallback: default heap, mi_new OOM semantics
             raw = line_aligned_payload( bytes )
-                ? mi_new_aligned( prefix + bytes, payload_line_bytes )
-                : mi_new        ( prefix + bytes );
+                ? mi_new_aligned( total, payload_line_bytes )
+                : mi_new        ( total );
         }
         auto * const base{ static_cast<std::byte *>( raw ) };
 #else
         auto * const base{ static_cast<std::byte *>( line_aligned_payload( bytes )
-            ? ::operator new( prefix + bytes, std::align_val_t{ payload_line_bytes } )
-            : ::operator new( prefix + bytes ) ) };
+            ? ::operator new( total, std::align_val_t{ payload_line_bytes } )
+            : ::operator new( total ) ) };
 #endif
+        if ( coloured_payload( bytes ) ) {
+            auto const colour{ payload_colour( base, colours ) };
+            prefix += colour * payload_line_bytes;
+            base[ prefix - payload_line_bytes ] = static_cast<std::byte>( colour );
+        }
         auto * const data{ base + prefix };
         if constexpr ( CowPolicy::refcounted ) {
             CowPolicy::rc_construct( data - rc_prefix_bytes );
@@ -725,7 +806,7 @@ private:
 
     // `bytes` must be the size the payload was allocated with (capacity, not count).
     static void free_payload( void * const data, std::size_t const bytes ) noexcept {
-        auto * const base{ static_cast<std::byte *>( data ) - payload_prefix_bytes( bytes ) };
+        auto * const base{ payload_base( data, bytes ) };
 #if FRSR_ROARING_HAS_MIMALLOC
         mi_free( base );
 #else
