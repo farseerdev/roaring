@@ -1626,6 +1626,14 @@ public:
         }
     }
 
+    // sync_header() for a caller that knows the first and the last value without reading them back: a load of a
+    // value a vector store has just written waits for that store.
+    [[ gnu::always_inline ]] void sync_header( low_type const first, low_type const last ) noexcept {
+        assert( !values.empty() && values.front() == first && values.back() == last );
+        handle_->set_cardinality( values.size() );
+        handle_->set_endpoints( first, last );
+    }
+
     payload_vector<Layout, low_type, CowPolicy> values;
 
 private:

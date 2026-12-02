@@ -2540,7 +2540,12 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_array_union_contai
         handle_type result_handle{ store.take_retired( detail::container_kind::array ) };
         auto result_array{ result_handle.as_array() };
         detail::union_array_array_to_vector<layout_type>( lhs, rhs, result_array.values );
-        result_array.sync_header();
+        if ( !lhs.values.empty() && !rhs.values.empty() ) [[likely]] {
+            // The ends of a union are the ends of its sides.
+            result_array.sync_header( std::min( lhs.values.front(), rhs.values.front() ), std::max( lhs.values.back(), rhs.values.back() ) );
+        } else {
+            result_array.sync_header();
+        }
         return result_handle;
     }
     if constexpr ( supports_bitset_container ) {
