@@ -92,9 +92,9 @@
 
 namespace frsr::roaring::detail {
 
-// The size of the block the allocator hands out for a line-aligned request of
-// this many bytes, where the allocator can be asked; the request itself
-// otherwise. Makes one trial allocation, so callers keep the answer.
+// The size of the block the allocator hands out for a request of this many
+// bytes, where the allocator can be asked; the request itself otherwise.
+// Makes one trial allocation, so callers keep the answer.
 [[nodiscard]] inline std::size_t allocator_block_bytes( std::size_t const bytes ) noexcept {
 #if FRSR_ROARING_HAS_MIMALLOC
     return mi_good_size( bytes );
@@ -105,9 +105,9 @@ namespace frsr::roaring::detail {
         return bytes;
     }
     // mimalloc being present does not mean operator new goes to it.
-    auto * const trial{ ::operator new( bytes, std::align_val_t{ 64 }, std::nothrow ) };
+    auto * const trial{ ::operator new( bytes, std::nothrow ) };
     auto const from_mimalloc{ trial != nullptr && in_heap( trial ) };
-    ::operator delete( trial, std::align_val_t{ 64 } );
+    ::operator delete( trial );
     return from_mimalloc ? good_size( bytes ) : bytes;
 #else
     return bytes;
@@ -705,8 +705,15 @@ private:
     // as the reference's roaring_aligned_malloc places them: the word kernels
     // move whole 64-byte vectors, and a block whose words begin 8 bytes into a
     // line (the refcount word's width) splits every load and store across two
-    // lines. The refcount word keeps its place immediately before the payload;
-    // only the allocation's base moves back to the line boundary.
+    // lines. The refcount word keeps its place immediately before the payload.
+    //
+    // A refcounted word block comes from a plain allocation one line larger
+    // than the words, and the words start at the first line boundary that
+    // leaves room for the refcount word: an allocation that asks the
+    // allocator for the alignment costs more than this one does (glibc
+    // over-allocates and trims for it). The two bytes before the refcount
+    // word hold the distance from the allocation's base to the words, for
+    // the free side.
     //
     // A size-class allocator places blocks of this size at a regular spacing
     // (mimalloc: 10240 bytes), so the refcount words of all the word blocks
@@ -716,19 +723,22 @@ private:
     // large the block it hands out really is, the words start a whole number
     // of lines further into it, a number picked from the block's address, so
     // the refcount words spread over many more sets. Only bytes the allocator
-    // would leave unused anyway are taken. The first byte of the line before
-    // the words holds that number of lines for the free side.
+    // would leave unused anyway are taken.
     static constexpr std::size_t payload_line_bytes{ 64 };
     static constexpr std::size_t payload_colour_limit{ 16 };
     [[nodiscard]] static constexpr bool line_aligned_payload( std::size_t const bytes ) noexcept {
         return bytes == sizeof( word_array );
     }
-    [[nodiscard]] static constexpr bool coloured_payload( std::size_t const bytes ) noexcept {
+    // A refcounted word block: placed by allocate_word_block.
+    [[nodiscard]] static constexpr bool placed_payload( std::size_t const bytes ) noexcept {
         return line_aligned_payload( bytes ) && rc_prefix_bytes != 0;
     }
-    [[nodiscard]] static constexpr std::size_t payload_prefix_bytes( std::size_t const bytes ) noexcept {
-        return coloured_payload( bytes ) ? payload_line_bytes : rc_prefix_bytes;
-    }
+    using word_block_offset = std::uint16_t;
+    // What sits between the base of a word block's allocation and its words at the least: the offset and the
+    // refcount word. Allocations are aligned to at least this, so the words start within a line of the base.
+    static constexpr std::size_t word_block_head_bytes{ 16 };
+    static_assert( rc_prefix_bytes + sizeof( word_block_offset ) <= word_block_head_bytes );
+    static_assert( __STDCPP_DEFAULT_NEW_ALIGNMENT__ >= word_block_head_bytes );
     struct word_block_shape {
         std::size_t bytes;   // the size to ask the allocator for
         std::size_t colours; // how many starting lines the words may take (a power of two)
@@ -747,23 +757,42 @@ private:
         auto const line{ reinterpret_cast<std::uintptr_t>( base ) / payload_line_bytes };
         return static_cast<std::size_t>( ( static_cast<std::uint64_t>( line ) * 0x9E3779B97F4A7C15ULL ) >> 32 ) & ( colours - 1 );
     }
-    [[nodiscard]] static std::byte * payload_base( void * const data, std::size_t const bytes ) noexcept {
-        auto * base{ static_cast<std::byte *>( data ) - payload_prefix_bytes( bytes ) };
-        if ( coloured_payload( bytes ) ) {
-            base -= std::to_integer<std::size_t>( *base ) * payload_line_bytes;
+    [[nodiscard]] static std::byte * word_block_offset_slot( std::byte * const data ) noexcept {
+        return data - rc_prefix_bytes - sizeof( word_block_offset );
+    }
+    // Out of line: a call is nothing next to the 8 KB it hands out, and its callers stay small.
+    [[nodiscard, gnu::noinline]] static void * allocate_word_block() {
+        auto const shape{ word_block() };
+#if FRSR_ROARING_HAS_MIMALLOC
+        void * raw;
+        if ( auto * const heap{ payload_heap() } ) [[likely]] {
+            raw = mi_heap_malloc( heap, shape.bytes );
+            if ( raw == nullptr ) [[unlikely]] { throw std::bad_alloc{}; }
+        } else { // mi_heap_new failure fallback: default heap, mi_new OOM semantics
+            raw = mi_new( shape.bytes );
         }
-        return base;
+        auto * const base{ static_cast<std::byte *>( raw ) };
+#else
+        auto * const base{ static_cast<std::byte *>( ::operator new( shape.bytes ) ) };
+#endif
+        auto const address{ reinterpret_cast<std::uintptr_t>( base ) };
+        auto const to_line{ ( ( address + word_block_head_bytes + payload_line_bytes - 1 ) & ~std::uintptr_t{ payload_line_bytes - 1 } ) - address };
+        auto const colour { shape.colours > 1 ? payload_colour( base, shape.colours ) : std::size_t{ 0 } };
+        auto const offset { static_cast<word_block_offset>( to_line + colour * payload_line_bytes ) };
+        auto * const data { base + offset };
+        std::memcpy( word_block_offset_slot( data ), &offset, sizeof( offset ) );
+        if constexpr ( CowPolicy::refcounted ) {
+            CowPolicy::rc_construct( data - rc_prefix_bytes );
+        }
+        return data;
     }
 
     [[nodiscard]] static void * allocate_payload( std::size_t const bytes ) {
-        auto prefix { payload_prefix_bytes( bytes ) };
-        auto total  { prefix + bytes };
-        auto colours{ std::size_t{ 1 } };
-        if ( coloured_payload( bytes ) ) {
-            auto const shape{ word_block() };
-            total   = shape.bytes;
-            colours = shape.colours;
+        if ( placed_payload( bytes ) ) {
+            return allocate_word_block();
         }
+        auto const prefix{ rc_prefix_bytes };
+        auto const total { prefix + bytes };
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
         {
             auto & s{ payload_alloc_stats() };
@@ -792,11 +821,6 @@ private:
             ? ::operator new( total, std::align_val_t{ payload_line_bytes } )
             : ::operator new( total ) ) };
 #endif
-        if ( coloured_payload( bytes ) ) {
-            auto const colour{ payload_colour( base, colours ) };
-            prefix += colour * payload_line_bytes;
-            base[ prefix - payload_line_bytes ] = static_cast<std::byte>( colour );
-        }
         auto * const data{ base + prefix };
         if constexpr ( CowPolicy::refcounted ) {
             CowPolicy::rc_construct( data - rc_prefix_bytes );
@@ -806,7 +830,11 @@ private:
 
     // `bytes` must be the size the payload was allocated with (capacity, not count).
     static void free_payload( void * const data, std::size_t const bytes ) noexcept {
-        auto * const base{ payload_base( data, bytes ) };
+        if ( placed_payload( bytes ) ) {
+            free_word_block( data );
+            return;
+        }
+        auto * const base{ static_cast<std::byte *>( data ) - rc_prefix_bytes };
 #if FRSR_ROARING_HAS_MIMALLOC
         mi_free( base );
 #else
@@ -815,6 +843,17 @@ private:
         } else {
             ::operator delete( base );
         }
+#endif
+    }
+    // Out of line, as allocate_word_block is.
+    [[gnu::noinline]] static void free_word_block( void * const data ) noexcept {
+        auto * const words{ static_cast<std::byte *>( data ) };
+        word_block_offset offset;
+        std::memcpy( &offset, word_block_offset_slot( words ), sizeof( offset ) );
+#if FRSR_ROARING_HAS_MIMALLOC
+        mi_free( words - offset );
+#else
+        ::operator delete( words - offset );
 #endif
     }
     void free_payload( void * const data ) const noexcept {
