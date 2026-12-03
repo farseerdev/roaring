@@ -613,6 +613,28 @@ template <bool Greater, gallop_tail Tail, typename Element, typename Key, typena
     }
     // keys[lo] is below the limit; the first key that is not lies in (lo, lo + step], or at hi.
     auto const window_end{ std::min( lo + step, hi ) };
+#if defined( __AVX2__ )
+    if constexpr ( Tail == gallop_tail::halvings && std::is_same_v<Element, std::uint16_t> && std::is_same_v<Key, std::uint16_t> && std::is_same_v<KeyOf, identity_key> ) {
+        // The window halves down to sixteen keys, and one compare of all sixteen counts those below the limit. The
+        // sixteen keys after keys[lo] have to exist; the few windows at the very end of the array halve all the way.
+        constexpr std::size_t block{ 16 };
+        auto len{ window_end - lo };
+        while ( len > block ) {
+            auto const half{ len >> 1U };
+            lo = select_unpredictable( below( keys[ lo + half ], limit ), lo + half, lo );
+            len -= half;
+        }
+        if ( lo + block < hi ) [[likely]] {
+            auto const window{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( keys + lo + 1 ) ) };
+            auto const bound{ _mm256_set1_epi16( static_cast<short>( limit ) ) };
+            // Two mask bits a key. Greater: set where the key is at or below the limit. Otherwise: set where it is at or above.
+            auto const mask{ static_cast<std::uint32_t>( _mm256_movemask_epi8( _mm256_cmpeq_epi16( Greater ? _mm256_min_epu16( window, bound ) : _mm256_max_epu16( window, bound ), window ) ) ) };
+            auto const below_count{ static_cast<std::size_t>( std::countr_zero( Greater ? ~mask : mask ) ) / 2 };
+            return lo + 1 + below_count;
+        }
+        return first_not_below_in_window( lo, len, [ = ]( std::size_t const at ) noexcept { return below( keys[ at ], limit ); } );
+    } else
+#endif
     if constexpr ( Tail == gallop_tail::halvings ) {
         return first_not_below_in_window( lo, window_end - lo, [ = ]( std::size_t const at ) noexcept { return below( keys[ at ], limit ); } );
     } else {
