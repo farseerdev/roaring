@@ -38,7 +38,45 @@ constexpr bool allocation_counting_enabled{ FRSR_TESTS_COUNT_ALLOCATIONS != 0 };
 std::atomic<std::size_t> g_total_allocations{ 0 };
 std::atomic<std::size_t> g_live_allocations { 0 };
 
+// Blocks a test asks not to be counted: what a std::thread allocates for itself when it is made. The C++ runtime
+// frees part of that when the thread ends, and in some builds (a link-time optimized program on macOS) that free does
+// not come through the operators replaced below, so counting those blocks would leave the count off by one a thread.
+// A block allocated inside an uncounted_scope is remembered here and left out when it is allocated and when it is freed.
+[[maybe_unused]] thread_local unsigned t_uncounted_depth{ 0 }; // only read where allocations are counted
+
+struct uncounted_scope {
+    uncounted_scope() noexcept { ++t_uncounted_depth; }
+    ~uncounted_scope() noexcept { --t_uncounted_depth; }
+    uncounted_scope( uncounted_scope const & ) = delete;
+    uncounted_scope & operator=( uncounted_scope const & ) = delete;
+};
+
 #if FRSR_TESTS_COUNT_ALLOCATIONS
+std::atomic_flag g_uncounted_lock;
+std::atomic<unsigned> g_uncounted_held{ 0 };
+std::array<void *, 64> g_uncounted{};
+
+// Whether `p` was put aside as uncounted (`remember`), or was one and is now forgotten (`!remember`).
+[[nodiscard]] bool uncounted_block( void * const p, bool const remember ) noexcept {
+    if ( !remember && g_uncounted_held.load( std::memory_order_relaxed ) == 0 ) {
+        return false;
+    }
+    while ( g_uncounted_lock.test_and_set( std::memory_order_acquire ) ) {}
+    auto found{ false };
+    for ( auto & slot : g_uncounted ) {
+        if ( slot == ( remember ? nullptr : p ) ) {
+            slot  = remember ? p : nullptr;
+            found = true;
+            break;
+        }
+    }
+    if ( found ) {
+        g_uncounted_held.fetch_add( remember ? 1U : ~0U, std::memory_order_relaxed );
+    }
+    g_uncounted_lock.clear( std::memory_order_release );
+    return found;
+}
+
 [[nodiscard]] void * counted_allocate( std::size_t const size ) {
     if ( auto const hook{ frsr::roaring::kernel_test::alloc_fault::on_allocate } ) {
         hook();
@@ -50,6 +88,12 @@ std::atomic<std::size_t> g_live_allocations { 0 };
     if ( !p ) {
         throw std::bad_alloc{};
     }
+    // A block the C++ runtime freed behind the operators leaves its entry here, and the address is handed out again:
+    // a stale entry must not make the new block's free look uncounted.
+    static_cast<void>( uncounted_block( p, false ) );
+    if ( t_uncounted_depth != 0 && uncounted_block( p, true ) ) {
+        return p;
+    }
     g_total_allocations.fetch_add( 1, std::memory_order_relaxed );
     g_live_allocations .fetch_add( 1, std::memory_order_relaxed );
     return p;
@@ -57,7 +101,9 @@ std::atomic<std::size_t> g_live_allocations { 0 };
 
 void counted_free( void * const p ) noexcept {
     if ( p ) {
-        g_live_allocations.fetch_sub( 1, std::memory_order_relaxed );
+        if ( !uncounted_block( p, false ) ) {
+            g_live_allocations.fetch_sub( 1, std::memory_order_relaxed );
+        }
         std::free( p );
     }
 }
@@ -433,6 +479,7 @@ TEST( AtomicCowThreaded, CopyMutateDestroyRace ) {
         std::vector<std::thread> threads;
         threads.reserve( thread_count );
         for ( unsigned t{ 0 }; t < thread_count; ++t ) {
+            uncounted_scope const thread_bookkeeping;
             threads.emplace_back( [&original, t] {
                 for ( unsigned i{ 0 }; i < iterations; ++i ) {
                     auto copy{ original };
@@ -462,6 +509,7 @@ TEST( AtomicCowThreaded, CopyMergeDestroyRace ) {
         std::vector<std::thread> threads;
         threads.reserve( thread_count );
         for ( unsigned t{ 0 }; t < thread_count; ++t ) {
+            uncounted_scope const thread_bookkeeping;
             threads.emplace_back( [&original, t] {
                 std::array<low_type, 2> const batch{ static_cast<low_type>( 2 + 4 * t ), static_cast<low_type>( 3 + 4 * t ) };
                 for ( unsigned i{ 0 }; i < iterations; ++i ) {
