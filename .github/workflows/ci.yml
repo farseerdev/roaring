@@ -14,7 +14,7 @@ env:
   CROARING_REF: v5.5.5
   # the dependencies the headers include, at the commits the library is developed against
   PSIHA_PINS: >-
-    build=fc1bc9c2bfa157f1eb2537881d124afb039bd20a
+    build=746b26c156d70ba8fef816284fd8a4df8ad13805
     config_ex=a507c71bac7160e5d356a089aa67ada987d180a9
     err=7addb45147ad2dd2f8ea161fec9ed78c28c666ba
     functionoid=01d8f6f01741cea8492de0804efa532726f16cea
@@ -33,14 +33,14 @@ jobs:
         compiler: [ clang-22, gcc-15 ]
         sbo: [ off, on ]
         # compiled: the library holds the bitmap instantiations; header-only: every program instantiates its own;
-        # lto: compiled, with link-time optimization across the library boundary.
+        # no-lto: compiled, with link-time optimization turned off (every Release build otherwise has it, through psi.build).
         mode: [ compiled, header-only ]
         # table sharing (off by default): on, and on with every table counted as shared at the start of each call
         # that may change a bitmap, with assertions on (FRSR_ROARING_TEST_SHARE_EVERY_TABLE).
         sharing: [ off ]
         include:
-          - { compiler: clang-22, sbo: off, mode: lto,      sharing: off }
-          - { compiler: gcc-15,   sbo: off, mode: lto,      sharing: off }
+          - { compiler: clang-22, sbo: off, mode: no-lto,   sharing: off }
+          - { compiler: gcc-15,   sbo: off, mode: no-lto,   sharing: off }
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: on }
           - { compiler: gcc-15,   sbo: on,  mode: compiled, sharing: on }
           - { compiler: clang-22, sbo: on,  mode: compiled, sharing: every-table }
@@ -58,7 +58,8 @@ jobs:
               v="${{ matrix.compiler }}"; v="${v#clang-}"
               curl -fsSL https://apt.llvm.org/llvm.sh -o llvm.sh
               sudo bash llvm.sh "$v"
-              sudo apt-get install -y --no-install-recommends "clang-tools-$v" "lld-$v" || true
+              sudo apt-get install -y --no-install-recommends "clang-tools-$v" "lld-$v"
+              sudo ln -sf "$(command -v ld.lld-$v)" /usr/local/bin/ld.lld
               echo "CC=clang-$v" >> "$GITHUB_ENV"; echo "CXX=clang++-$v" >> "$GITHUB_ENV" ;;
             gcc-*)
               v="${{ matrix.compiler }}"; v="${v#gcc-}"
@@ -95,14 +96,19 @@ jobs:
             git -C "psiha/$name" fetch -q --depth 1 "https://github.com/psiha/$name.git" "$sha"
             git -C "psiha/$name" checkout -q FETCH_HEAD
           done
-          # psi::vm declares this out of line; its compiled library, which defines it, is not part of
-          # this build (serialization is off), so the one definition the headers need is built here. A build
+          # psi::vm declares these out of line; its compiled library, which defines them, is not part of
+          # this build (serialization is off), so the definitions the headers need are built here. A build
           # with assertions on also needs the Boost assertion handlers psi::vm enables.
           cat > psivm_shim.cpp <<'CPP'
           #include <cstdio>
           #include <cstdlib>
+          #include <new>
           #include <stdexcept>
           namespace psi::vm::detail {
+          [[noreturn]] void throw_bad_alloc()
+          {
+              throw std::bad_alloc{};
+          }
           [[noreturn]] void throw_length_error()
           {
               throw std::length_error{ "psi::vm: requested size exceeds the allocator's addressable byte range" };
@@ -130,14 +136,14 @@ jobs:
           mode_args=""
           case "${{ matrix.mode }}" in
             header-only) mode_args="-DFRSR_ROARING_HEADER_ONLY=ON" ;;
-            lto)         mode_args="-DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON"
-                         case "${{ matrix.compiler }}" in clang-*) mode_args="$mode_args -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld" ;; esac ;;
+            no-lto)      mode_args="-DFRSR_ROARING_NO_LTO=ON" ;;
           esac
+          build_type=Release
           case "${{ matrix.sharing }}" in
             on)          mode_args="$mode_args -DFRSR_ROARING_TABLE_SHARING=1" ;;
-            every-table) mode_args="$mode_args -DFRSR_ROARING_TABLE_SHARING=1 -DFRSR_ROARING_TEST_SHARE_EVERY_TABLE=ON -DCMAKE_CXX_FLAGS_RELEASE=-O2" ;;
+            every-table) mode_args="$mode_args -DFRSR_ROARING_TABLE_SHARING=1 -DFRSR_ROARING_TEST_SHARE_EVERY_TABLE=ON"; build_type=DevRelease ;; # DevRelease keeps assertions on (Release defines NDEBUG)
           esac
-          cmake -S roaring -B build -G Ninja -DCMAKE_BUILD_TYPE=Release $mode_args \
+          cmake -S roaring -B build -G Ninja -DCMAKE_BUILD_TYPE=$build_type $mode_args \
             -DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
             -DBoost_ROOT="$PWD/boost" "-DCMAKE_CXX_FLAGS=$flags" \
             "-DCMAKE_CXX_STANDARD_LIBRARIES=$PWD/psivm_shim.o" \
