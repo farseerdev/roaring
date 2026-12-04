@@ -444,15 +444,28 @@ template <typename Layout>
         return run_count_from_words_v4( words.data(), words.size(), cap );
     }
 #endif
-    std::size_t   run_count   { 0 };
-    std::uint64_t previous_top{ 0 };  // the previous word's MSB, as bit 0
-    for ( auto const word : words ) {
-        auto const starts{ word & ~( ( word << 1U ) | previous_top ) };
-        run_count += static_cast<std::size_t>( std::popcount( starts ) );
-        if ( run_count >= cap ) { return cap; }
-        previous_top = word >> 63U;
+    // Eight words a step, the top bit of the word before read from the words themselves, so no word waits for the
+    // one before it and the step compiles to vector code; the sum is compared against `cap` once a step.
+    auto const n{ words.size() };
+    if ( n == 0 ) {
+        return 0;
     }
-    return run_count;
+    auto const starts_of{ [ &words ]( std::size_t const i ) noexcept {
+        return static_cast<std::size_t>( std::popcount( words[ i ] & ~( ( words[ i ] << 1U ) | ( words[ i - 1 ] >> 63U ) ) ) );
+    } };
+    auto run_count{ static_cast<std::size_t>( std::popcount( words[ 0 ] & ~( words[ 0 ] << 1U ) ) ) };
+    std::size_t i{ 1 };
+    for ( ; i + 8 <= n && run_count < cap; i += 8 ) {
+        std::size_t sum{ 0 };
+        for ( std::size_t j{ 0 }; j < 8; ++j ) {
+            sum += starts_of( i + j );
+        }
+        run_count += sum;
+    }
+    for ( ; i < n && run_count < cap; ++i ) {
+        run_count += starts_of( i );
+    }
+    return std::min( run_count, cap );
 }
 
 // Builds a bitset handle by scattering the given sorted values.
