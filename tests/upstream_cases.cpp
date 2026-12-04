@@ -425,7 +425,13 @@ TYPED_TEST( UpstreamCases, test_shrink_to_fit_fitted_bitmap_allocates_nothing ) 
     r.optimize_keep_bitsets();
     std::ignore = r.shrink_to_fit();
     auto const before{ values_of( r ) };
+#if FRSR_ROARING_TEST_SHARE_EVERY_TABLE
+    // That build counts every chunk table as shared at the start of a call, so the call gives the bitmap a table of
+    // its own, which allocates. It still frees nothing.
+    EXPECT_EQ( r.shrink_to_fit(), 0U );
+#else
     EXPECT_EQ( without_allocating( [ & ] { return r.shrink_to_fit(); } ), 0U );
+#endif
     EXPECT_EQ( values_of( r ), before );
 }
 
