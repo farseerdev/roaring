@@ -760,8 +760,33 @@ private:
     [[nodiscard]] static std::byte * word_block_offset_slot( std::byte * const data ) noexcept {
         return data - rc_prefix_bytes - sizeof( word_block_offset );
     }
+    // The word block a thread freed last waits here for its next one. An operation that makes a bitset and drops
+    // it, or drops one and makes another, then goes round the allocator, whose path for a block of this size is
+    // long, and the block it gets back is still in the cache. One block a thread is all that is held; it is freed
+    // when the thread ends, and a block freed after that goes straight to the allocator.
+    struct spare_word_block {
+        void * words{ nullptr };
+        bool   gone { false };
+        ~spare_word_block() noexcept {
+            if ( words != nullptr ) {
+                release_word_block( std::exchange( words, nullptr ) );
+            }
+            gone = true;
+        }
+    };
+    [[nodiscard]] static spare_word_block & spare_block() noexcept {
+        static thread_local spare_word_block spare;
+        return spare;
+    }
     // Out of line: a call is nothing next to the 8 KB it hands out, and its callers stay small.
     [[nodiscard, gnu::noinline]] static void * allocate_word_block() {
+        if ( auto & spare{ spare_block() }; spare.words != nullptr ) {
+            auto * const data{ static_cast<std::byte *>( std::exchange( spare.words, nullptr ) ) };
+            if constexpr ( CowPolicy::refcounted ) {
+                CowPolicy::rc_construct( data - rc_prefix_bytes );
+            }
+            return data;
+        }
         auto const shape{ word_block() };
 #if FRSR_ROARING_HAS_MIMALLOC
         void * raw;
@@ -847,6 +872,13 @@ private:
     }
     // Out of line, as allocate_word_block is.
     [[gnu::noinline]] static void free_word_block( void * const data ) noexcept {
+        if ( auto & spare{ spare_block() }; spare.words == nullptr && !spare.gone ) {
+            spare.words = data;
+            return;
+        }
+        release_word_block( data );
+    }
+    static void release_word_block( void * const data ) noexcept {
         auto * const words{ static_cast<std::byte *>( data ) };
         word_block_offset offset;
         std::memcpy( &offset, word_block_offset_slot( words ), sizeof( offset ) );
