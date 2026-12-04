@@ -485,7 +485,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 }
 
 // Builds a bitset handle holding the union of two non-empty arrays by scattering both straight into the
-// words, counting the bits the second adds as it goes: no merged intermediate. The caller owns the decision
+// words and counting the words once both are in: no merged intermediate. The caller owns the decision
 // that the union is worth a bitset (its size bound is at or above the array limit) and demotes the result to an
 // array when the count lands below it.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_union
@@ -509,13 +509,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         words[ static_cast<std::size_t>( value ) >> 6U ] |= std::uint64_t{ 1 } << ( static_cast<unsigned>( value ) & 63U );
     } };
     for ( auto const value : lhs.values ) { set_bit( value ); }
-    auto cardinality{ lhs.values.size() };
-    for ( auto const value : rhs.values ) {
-        auto & word{ words[ static_cast<std::size_t>( value ) >> 6U ] };
-        auto const mask{ std::uint64_t{ 1 } << ( static_cast<unsigned>( value ) & 63U ) };
-        cardinality += ( word & mask ) == 0;
-        word |= mask;
-    }
+    for ( auto const value : rhs.values ) { set_bit( value ); }
+    // Counted over the words afterwards: a count kept while scattering costs more for every value than this pass.
+    auto cardinality{ std::size_t{ 0 } };
+    for ( auto const word : words ) { cardinality += static_cast<std::size_t>( std::popcount( word ) ); }
     result.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
     result.set_endpoints( std::min( lhs.values.front(), rhs.values.front() ), std::max( lhs.values.back(), rhs.values.back() ) );
     return result;
