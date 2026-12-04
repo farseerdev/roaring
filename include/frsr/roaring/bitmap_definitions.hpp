@@ -242,7 +242,21 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_sorted_many( std::s
     auto group{ sorted_values.begin() };
     while ( group != end ) {
         auto const chunk{ layout_type::chunk_key( *group ) };
-        auto const group_end{ std::find_if( group, end, [ chunk ]( key_type const value ) { return layout_type::chunk_key( value ) != chunk; } ) };
+        // The end of the chunk's values, looked for sixteen values at a time: whether any of the sixteen lies in
+        // another chunk takes no branch a value, and compiles to vector compares. The walk finishes the last ones.
+        constexpr std::size_t stride{ 16 };
+        auto walk{ group };
+        while ( static_cast<std::size_t>( end - walk ) >= stride ) {
+            auto other{ decltype( chunk ){ 0 } };
+            for ( std::size_t i{ 0 }; i < stride; ++i ) {
+                other |= static_cast<decltype( chunk )>( layout_type::chunk_key( walk[ i ] ) ^ chunk );
+            }
+            if ( other != 0 ) {
+                break;
+            }
+            walk += stride;
+        }
+        auto const group_end{ std::find_if( walk, end, [ chunk ]( key_type const value ) { return layout_type::chunk_key( value ) != chunk; } ) };
         auto container{ make_policy_container_from_sorted_keys( { group, group_end }, bitset_threshold ) };
         auto const count{ static_cast<size_type>( container.cardinality() ) };
         chunks_.push_back( chunk, std::move( container ) );   // counted once it is in: an append that fails adds nothing
