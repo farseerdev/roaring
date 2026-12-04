@@ -141,7 +141,8 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::statistics() const noex
 
 FRSR_ROARING_BITMAP_TEMPLATE
 FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::back() const noexcept -> key_type {
-    if ( empty() ) {
+    // A chunk is never empty, so the chunk table answers this; it is also what the next line reads.
+    if ( chunks_.empty() ) {
         return {};
     }
     auto const last{ chunks_.prev( chunks_.end() ) };
