@@ -235,8 +235,37 @@ These markers preserve review and porting context without claiming direct file m
 
 ## Build
 
+As the top-level project, the library is built through the psi.build CMake modules of the
+[psiha](https://github.com/psiha/build) repository, the same way the project it was written for builds its own code.
+Clone `psiha/build` next to this checkout as `../psiha/build` (the headers of `psiha/vm`, `psiha/config_ex`, `psiha/err`
+and `psiha/std_fix` are expected under `../psiha/` as well, and CRoaring under `../croaring` for the comparison target).
+
 ```bash
-cmake -S . -B build -G Ninja -DFRSR_ROARING_BUILD_TESTS=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFRSR_ROARING_BUILD_TESTS=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+The configurations are `Debug`, `Release` and `DevRelease` (Release with assertions on and debug information).
+On Windows use clang-cl (`-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`); `cl.exe` is not supported.
+
+What the top-level build sets, for the library, the tests, the benchmarks and the CRoaring comparison target alike:
+
+- the linker: lld with Clang, the default linker with GCC; unused sections are dropped and identical functions merged;
+- `-std=gnu++2c`, hidden symbol visibility, and psi.build's warning set;
+- `-O3` with the vectorizers in Release and DevRelease, and `-fno-rtti` in Release;
+- link-time optimization in Release and DevRelease: full on non-Windows Release, thin elsewhere; with GCC `-flto` with fat
+  objects. `-DFRSR_ROARING_NO_LTO=ON` turns it off, and CRoaring follows;
+- the target CPU on x86-64, `-march=skylake -mtune=znver5`, which covers the AVX2 and popcount instructions the headers
+  choose their kernels by; elsewhere the compiler's default;
+- the allocation policy `PSI_MALLOC_OVERCOMMIT_POLICY=Disabled`: a failed allocation throws `std::bad_alloc`, which the tests rely
+  on. `Full` (allocation assumed not to fail) makes the operations that allocate `noexcept` and a failed allocation end the
+  program; the tests that make allocations fail on purpose do not run under it;
+- CRoaring without its exceptions interface and with link-time optimization on.
+
+Fast-math is left off (the Jaccard index of two empty bitmaps is NaN, and the tests check it), and so is
+`-fno-threadsafe-statics` (the library has function-local statics that need the compiler's thread-safe initialisation).
+
+`-DFRSR_ROARING_USE_PSI_BUILD=OFF` configures without psi.build and with the toolchain's own defaults. When another project
+adds this one with `add_subdirectory`, psi.build is not included again and no global option is set: the parent's settings
+apply, and `frsr::roaring` only requires `-mavx2 -mpopcnt` of its consumers, as the headers select their kernels by them.

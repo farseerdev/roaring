@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.27...4.2)
 
+# When this is the top-level project the configurations are the ones psi.build (see below) defines.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(CMAKE_CONFIGURATION_TYPES Debug Release DevRelease)
+endif()
+
 project(frsr_roaring LANGUAGES C CXX)
 
 set(FRSR_ROARING_BUILD_TESTS_DEFAULT OFF)
@@ -26,6 +31,139 @@ else()
     option(FRSR_ROARING_USE_PSI_VM "Use psi::vm containers (small_vector / heap_vector) in frsr::roaring" OFF)
 endif()
 
+# Build settings.
+#
+# As the top-level project the library is built the way the rama project is: through the psi.build CMake modules of
+# the psiha repository (the sibling ../psiha, as for the psi::vm headers), which set the compiler and linker
+# (lld with Clang, the default linker with GCC), section garbage collection and identical code folding, hidden
+# visibility, -std=gnu++2c, and the Debug / Release / DevRelease configurations. On top of that, Release and
+# DevRelease get -O3 with the vectorizers, link-time optimization (full on non-Windows Release, thin elsewhere; GCC
+# gets -flto with fat objects) and, for Release, no RTTI (the sources use none). The same settings reach the tests,
+# the benchmarks and the CRoaring comparison arm, so every measured arm is built on equal terms.
+#
+# Deliberately not applied, although the rama project applies both:
+#  - fast-math: the library returns NaN for the Jaccard index of two empty bitmaps and the tests check it. Apart from
+#    that the library is integer code, so fast-math would only risk that answer.
+#  - -fno-threadsafe-statics: the library has function-local statics whose first-use initialisation can race between
+#    threads (for example the word block pool of the bitset containers), and it relies on the compiler guarding them.
+#
+# As a subproject (add_subdirectory from another project) none of this runs: the parent's settings apply.
+set(FRSR_ROARING_PSI_BUILD_DEFAULT OFF)
+if(PROJECT_IS_TOP_LEVEL)
+    set(FRSR_ROARING_PSI_BUILD_DEFAULT ON)
+endif()
+option(FRSR_ROARING_USE_PSI_BUILD "Build through the psi.build modules of ../psiha (top-level project only)" ${FRSR_ROARING_PSI_BUILD_DEFAULT})
+option(FRSR_ROARING_NO_LTO "Turn link-time optimization off (to bisect a problem)" OFF)
+set(_frsr_psiha_root "${PROJECT_SOURCE_DIR}/../psiha")
+set(_frsr_psi_build OFF)
+set(_frsr_march_set OFF)
+
+# Whether the C++ compiler targets x86-64, decided by compiling a check rather than from
+# CMAKE_SYSTEM_PROCESSOR, which names the host or system and not the compiler's target.
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+#if !( defined( __x86_64__ ) || defined( _M_X64 ) )
+#error not x86-64
+#endif
+int main() { return 0; }" FRSR_ROARING_X64)
+
+if(FRSR_ROARING_USE_PSI_BUILD)
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        message(FATAL_ERROR "FRSR_ROARING_USE_PSI_BUILD sets global build options and is for the top-level project only; a parent project's settings apply to frsr::roaring.")
+    endif()
+    if(NOT EXISTS "${_frsr_psiha_root}/build/build_options.cmake")
+        message(FATAL_ERROR "frsr::roaring: ${_frsr_psiha_root}/build/build_options.cmake not found. Place the psiha repository's build module at ../psiha/build (see the README), or configure with -DFRSR_ROARING_USE_PSI_BUILD=OFF.")
+    endif()
+    set(_frsr_psi_build ON)
+
+    # A Clang link goes through lld; GCC's link-time optimization produces GCC's own IR, which lld cannot read.
+    if(APPLE OR CMAKE_SYSTEM_NAME MATCHES "Linux")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            set(PSI_USE_LINKER "lld" CACHE STRING "Linker to use")
+        elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(PSI_USE_LINKER "default" CACHE STRING "Linker to use" FORCE)
+        endif()
+    endif()
+    if(CMAKE_SYSTEM_NAME MATCHES "Linux")
+        # the library the consumers link against (and the one Clang uses on a Linux machine with GCC installed)
+        set(PSI_CPP_LIBRARY "stdc++" CACHE STRING "C++ library used")
+    endif()
+    # The allocation policy psi.build derives PSI_MALLOC_OVERCOMMIT and PSI_NOEXCEPT_EXCEPT_BADALLOC from. The rama
+    # project assumes allocation does not fail (Full), which makes the allocating operations noexcept and a failed
+    # allocation end the program. The tests of this library make allocations fail on purpose and expect std::bad_alloc,
+    # which only the other policies allow, so Disabled is chosen (the setting the file-mapped serialization build has
+    # always had); pass -DPSI_MALLOC_OVERCOMMIT_POLICY=Full to build the other behaviour.
+    set(PSI_MALLOC_OVERCOMMIT_POLICY Disabled CACHE STRING "Assumed OS policy/implementation WRT memory allocation overcommit")
+
+    include(${_frsr_psiha_root}/build/build_options.cmake)
+    include(${_frsr_psiha_root}/build/disable_warnings.cmake)
+
+    if(WIN32)
+        # psi.build gives DevRelease the debug C runtime; keep it on the release runtime like the other configurations.
+        PSI_remove_compile_options_for_config(DevRelease -MDd -D_DEBUG)
+        PSI_add_compile_options(DevRelease -MD)
+    endif()
+
+    if(NOT FRSR_ROARING_NO_LTO)
+        if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        else()
+            # CMake's own switch makes GCC emit objects without native code, which fails without the linker plugin on
+            # the compile line. -flto with fat objects keeps both halves, so any GNU ld links them.
+            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE OFF)
+            set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_DEVRELEASE OFF)
+            PSI_add_compile_options(Release    -ffat-lto-objects)
+            PSI_add_compile_options(DevRelease -ffat-lto-objects)
+        endif()
+        PSI_add_link_options   (Release    ${PSI_linker_LTO})
+        PSI_add_link_options   (DevRelease ${PSI_linker_LTO})
+        PSI_add_compile_options(Release    ${PSI_compiler_LTO})
+        PSI_add_compile_options(DevRelease ${PSI_compiler_LTO})
+        # Release gets full link-time optimization, except with the Windows toolchain, where thin is used.
+        if(NOT WIN32)
+            PSI_add_compile_options(Release -flto)
+            PSI_add_link_options   (Release -flto)
+        endif()
+        if(APPLE)
+            PSI_add_compile_options(DevRelease -flto)
+            PSI_add_link_options   (DevRelease -flto)
+        endif()
+    endif()
+
+    PSI_add_compile_options(Release    ${PSI_compiler_optimize_for_speed} ${PSI_compiler_rtti_off})
+    PSI_add_compile_options(DevRelease ${PSI_compiler_optimize_for_speed})
+
+    # The target CPUs: the highest instruction level every machine the library is built for runs, tuned for a current
+    # server core. Naming the architecture covers the instruction sets the headers select kernels by, so they are not
+    # added again below.
+    if(FRSR_ROARING_X64)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            add_compile_options(/clang:-march=skylake /EHsc)
+            set(_frsr_march_set ON)
+        elseif(CMAKE_SYSTEM_NAME MATCHES "Linux")
+            add_compile_options(-march=skylake -mtune=znver5)
+            set(_frsr_march_set ON)
+        elseif(APPLE)
+            add_compile_options(-march=skylake)
+            set(_frsr_march_set ON)
+        endif()
+    endif()
+    if(WIN32)
+        add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX)
+    endif()
+endif()
+
+# The language standard: psi.build sets gnu++2c for every target; outside of it each target asks for C++26 itself.
+function(frsr_roaring_cxx_standard target)
+    if(NOT _frsr_psi_build)
+        set_target_properties(${target} PROPERTIES
+            CXX_STANDARD 26
+            CXX_STANDARD_REQUIRED ON
+            CXX_EXTENSIONS OFF
+        )
+    endif()
+endfunction()
+
 if(FRSR_ROARING_ADD_LOCAL_CROARING_TARGET AND NOT TARGET roaring)
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/../croaring/CMakeLists.txt")
         message(FATAL_ERROR "FRSR_ROARING_ADD_LOCAL_CROARING_TARGET=ON requires ../croaring with CMakeLists.txt")
@@ -35,8 +173,22 @@ if(FRSR_ROARING_ADD_LOCAL_CROARING_TARGET AND NOT TARGET roaring)
     # configured later (or by a superproject) would otherwise take effect on a reconfigure.
     block()
         set(BUILD_SHARED_LIBS OFF)
+        if(_frsr_psi_build)
+            # Configured as the rama project configures it (no exceptions interface, link-time optimization on,
+            # no tests of its own), so the comparison arm gets the same compiler options as the library.
+            set(ROARING_EXCEPTIONS    OFF)
+            set(ROARING_BUILD_LTO     ON)
+            set(ENABLE_ROARING_TESTS  OFF)
+            set(ROARING_USE_CPM       OFF)
+            if(FRSR_ROARING_NO_LTO)
+                set(ROARING_BUILD_LTO OFF)
+            endif()
+        endif()
         add_subdirectory("${PROJECT_SOURCE_DIR}/../croaring" "${PROJECT_BINARY_DIR}/croaring")
     endblock()
+    if(_frsr_psi_build)
+        psi_silence_all_warnings_on_targets(roaring)
+    endif()
 endif()
 
 if(FRSR_ROARING_HEADER_ONLY)
@@ -160,7 +312,7 @@ if(FRSR_ROARING_USE_PSI_VM)
     if(_boost_include_dir)
         message(STATUS "frsr::roaring: psi::vm support enabled (Boost @ ${_boost_include_dir})")
 
-        set(_psiha_root "${PROJECT_SOURCE_DIR}/../psiha")
+        set(_psiha_root "${_frsr_psiha_root}")
         target_include_directories(frsr_roaring
             ${_frsr_scope}
                 ${_psiha_root}/vm/include
@@ -218,21 +370,8 @@ if(FRSR_ROARING_USE_PSI_VM)
 endif()
 
 if(NOT FRSR_ROARING_HEADER_ONLY)
-    set_target_properties(frsr_roaring PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring)
 endif()
-
-# Whether the C++ compiler targets x86-64, decided by compiling a check rather than from
-# CMAKE_SYSTEM_PROCESSOR, which names the host or system and not the compiler's target.
-include(CheckCXXSourceCompiles)
-check_cxx_source_compiles("
-#if !( defined( __x86_64__ ) || defined( _M_X64 ) )
-#error not x86-64
-#endif
-int main() { return 0; }" FRSR_ROARING_X64)
 
 # The headers carry most of the implementation, including kernels whose bodies
 # are selected by the instruction-set macros (__SSE4_2__, __AVX2__, ...). Every
@@ -243,7 +382,8 @@ int main() { return 0; }" FRSR_ROARING_X64)
 # copy. The options that decide those #if paths are thus a usage requirement: PUBLIC,
 # and in every configuration, so the tests and benchmarks built in any configuration
 # compile the same kernels as the library. Only additive feature options are used
-# (no -march/-mtune), so a consumer's own target selection is not overridden.
+# (no -march/-mtune), so a consumer's own target selection is not overridden. The top-level build names the target
+# CPU itself (above), which covers these, so it does not add them.
 # The kernels are written in gnu vector extensions and dispatched through
 # per-function target attributes, which Microsoft's compiler provides no form of,
 # so it cannot compile these headers at all. Say that here rather than through a
@@ -252,7 +392,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     message(FATAL_ERROR "frsr::roaring needs Clang, clang-cl or GCC. Microsoft's cl.exe is not supported.")
 endif()
 
-if(FRSR_ROARING_X64)
+if(FRSR_ROARING_X64 AND NOT _frsr_march_set)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         target_compile_options(frsr_roaring ${_frsr_scope} "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-mavx2;/clang:-mpopcnt>")
     elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -260,11 +400,11 @@ if(FRSR_ROARING_X64)
     endif()
 endif()
 
-# The optimization level only affects the library's own object code. Link-time optimization is not
-# chosen here: the library honours CMAKE_INTERPROCEDURAL_OPTIMIZATION / INTERPROCEDURAL_OPTIMIZATION like
-# any other target, so the archiver and the plugin come from the toolchain.
-if(FRSR_ROARING_HEADER_ONLY)
-    # nothing is compiled
+# Outside the top-level build the optimization level only affects the library's own object code, and link-time
+# optimization is not chosen here: the library honours CMAKE_INTERPROCEDURAL_OPTIMIZATION /
+# INTERPROCEDURAL_OPTIMIZATION like any other target, so the archiver and the plugin come from the toolchain.
+if(FRSR_ROARING_HEADER_ONLY OR _frsr_psi_build)
+    # nothing is compiled, or the settings above apply to every target
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(frsr_roaring PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/O2>")
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -298,6 +438,9 @@ if(FRSR_ROARING_BUILD_TESTS)
         set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
         set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
         FetchContent_MakeAvailable(googletest)
+        if(_frsr_psi_build)
+            psi_silence_all_warnings_on_targets(gtest gtest_main)
+        endif()
     endif()
 
     add_executable(frsr_roaring_tests
@@ -343,11 +486,7 @@ if(FRSR_ROARING_BUILD_TESTS)
     frsr_roaring_see_definitions(frsr_roaring_tests)
     # data files the reference's test suite shares with the Java and Go implementations
     target_compile_definitions(frsr_roaring_tests PRIVATE FRSR_ROARING_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-    set_target_properties(frsr_roaring_tests PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_tests)
 
     include(GoogleTest)
     gtest_discover_tests(frsr_roaring_tests)
@@ -362,11 +501,7 @@ if(FRSR_ROARING_BUILD_TESTS)
             frsr_roaring
             GTest::gtest_main
     )
-    set_target_properties(frsr_roaring_consumer_tests PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_consumer_tests)
     gtest_discover_tests(frsr_roaring_consumer_tests)
 
     # The exception specifications under an allocation policy in which a failed allocation cannot be observed as an
@@ -375,11 +510,7 @@ if(FRSR_ROARING_BUILD_TESTS)
     add_library(frsr_roaring_noexcept_policy_nothrow OBJECT tests/noexcept_policy_nothrow.cpp)
     target_link_libraries(frsr_roaring_noexcept_policy_nothrow PRIVATE frsr_roaring)
     frsr_roaring_see_definitions(frsr_roaring_noexcept_policy_nothrow)
-    set_target_properties(frsr_roaring_noexcept_policy_nothrow PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_noexcept_policy_nothrow)
     add_dependencies(frsr_roaring_tests frsr_roaring_noexcept_policy_nothrow)
 
     if(FRSR_ROARING_BUILD_CROARING_CROSSCHECK AND TARGET roaring)
@@ -405,11 +536,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         )
         frsr_roaring_see_definitions(frsr_roaring_croaring_crosscheck)
         target_compile_definitions(frsr_roaring_croaring_crosscheck PRIVATE FRSR_ROARING_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
-        set_target_properties(frsr_roaring_croaring_crosscheck PROPERTIES
-            CXX_STANDARD 26
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-        )
+        frsr_roaring_cxx_standard(frsr_roaring_croaring_crosscheck)
         gtest_discover_tests(frsr_roaring_croaring_crosscheck)
     endif()
 endif()
@@ -419,11 +546,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
         bench/bitmap_bench.cpp
     )
     target_link_libraries(frsr_roaring_bench PRIVATE frsr_roaring)
-    set_target_properties(frsr_roaring_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
@@ -433,11 +556,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
         bench/wide_key_bench.cpp
     )
     target_link_libraries(frsr_roaring_wide_key_bench PRIVATE frsr_roaring)
-    set_target_properties(frsr_roaring_wide_key_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_wide_key_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_wide_key_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_wide_key_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
@@ -448,11 +567,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
     )
     target_link_libraries(frsr_roaring_interop_bench PRIVATE frsr_roaring)
     frsr_roaring_see_definitions(frsr_roaring_interop_bench)
-    set_target_properties(frsr_roaring_interop_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_interop_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_interop_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_interop_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
@@ -463,11 +578,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
     )
     target_link_libraries(frsr_roaring_view_bench PRIVATE frsr_roaring)
     frsr_roaring_see_definitions(frsr_roaring_view_bench)
-    set_target_properties(frsr_roaring_view_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_view_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_view_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_view_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
@@ -478,11 +589,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
     )
     target_link_libraries(frsr_roaring_rank_bench PRIVATE frsr_roaring)
     frsr_roaring_see_definitions(frsr_roaring_rank_bench)
-    set_target_properties(frsr_roaring_rank_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_rank_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_rank_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_rank_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
@@ -493,11 +600,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
     )
     find_package(Threads REQUIRED)
     target_link_libraries(frsr_roaring_view_contention_bench PRIVATE frsr_roaring Threads::Threads)
-    set_target_properties(frsr_roaring_view_contention_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_view_contention_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_view_contention_bench PRIVATE roaring)
         target_compile_definitions(frsr_roaring_view_contention_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
@@ -508,22 +611,14 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
             bench/symmetric_difference_bench.cpp
         )
         target_link_libraries(frsr_roaring_symmetric_difference_bench PRIVATE frsr_roaring roaring)
-        set_target_properties(frsr_roaring_symmetric_difference_bench PROPERTIES
-            CXX_STANDARD 26
-            CXX_STANDARD_REQUIRED ON
-            CXX_EXTENSIONS OFF
-        )
+        frsr_roaring_cxx_standard(frsr_roaring_symmetric_difference_bench)
     endif()
 
     add_executable(frsr_roaring_chunk_table_bench
         bench/chunk_table_bench.cpp
     )
     target_link_libraries(frsr_roaring_chunk_table_bench PRIVATE frsr_roaring)
-    set_target_properties(frsr_roaring_chunk_table_bench PROPERTIES
-        CXX_STANDARD 26
-        CXX_STANDARD_REQUIRED ON
-        CXX_EXTENSIONS OFF
-    )
+    frsr_roaring_cxx_standard(frsr_roaring_chunk_table_bench)
 endif()
 
 # Report-only tests: they always pass and print what they find.
@@ -579,16 +674,19 @@ if(FRSR_ROARING_ENABLE_VM_VECTOR_SERIALIZATION)
         ${_psiha_root}/std_fix/include
     )
     target_include_directories(psi_vm SYSTEM PUBLIC ${_boost_include_dir})
-    # Exceptions are enabled in this build ⇒ the macro expands to nothing
-    # (psiha/build/build_options.cmake is the reference for these).
-    target_compile_definitions(psi_vm PUBLIC
-        PSI_NOEXCEPT_EXCEPT_BADALLOC=
-        PSI_OVERCOMMIT_Disabled=0
-        PSI_OVERCOMMIT_Partial=1
-        PSI_OVERCOMMIT_Full=2
-        PSI_MALLOC_OVERCOMMIT=PSI_OVERCOMMIT_Disabled
-    )
-    if(WIN32)
+    if(NOT _frsr_psi_build)
+        # Exceptions are enabled in this build ⇒ the macro expands to nothing
+        # (psiha/build/build_options.cmake is the reference for these). The top-level build gets the
+        # same policy from psi.build, for every target.
+        target_compile_definitions(psi_vm PUBLIC
+            PSI_NOEXCEPT_EXCEPT_BADALLOC=
+            PSI_OVERCOMMIT_Disabled=0
+            PSI_OVERCOMMIT_Partial=1
+            PSI_OVERCOMMIT_Full=2
+            PSI_MALLOC_OVERCOMMIT=PSI_OVERCOMMIT_Disabled
+        )
+    endif()
+    if(WIN32 AND NOT _frsr_psi_build)
         target_compile_definitions(psi_vm PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     endif()
     target_link_libraries(frsr_roaring ${_frsr_scope} psi_vm)
