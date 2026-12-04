@@ -394,9 +394,14 @@ template <typename Layout>
     for ( auto index{ std::size_t{ 1 } }; index < size && run_count < cap; ) {
         auto const block{ std::min( cap - run_count, max_block ) };
         auto const block_end{ std::min( index + block, size ) };
+        // A block's count fits sixteen bits (max_block), and is kept that narrow: the compiler then counts in lanes
+        // as wide as the values, sixteen to a 256-bit register, where a count as wide as size_t gets four.
+        static_assert( max_block <= std::numeric_limits<std::uint16_t>::max() );
+        std::uint16_t starts{ 0 };
         for ( ; index < block_end; ++index ) {
-            run_count += static_cast<std::size_t>( values[ index ] != static_cast<low_type>( values[ index - 1U ] + 1U ) );
+            starts = static_cast<std::uint16_t>( starts + ( values[ index ] != static_cast<low_type>( values[ index - 1U ] + 1U ) ) );
         }
+        run_count += starts;
     }
     return std::min( run_count, cap );
 }
