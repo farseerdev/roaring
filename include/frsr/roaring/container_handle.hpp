@@ -61,6 +61,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <concepts>
 #include <cstddef>
@@ -744,14 +745,21 @@ private:
         std::size_t colours; // how many starting lines the words may take (a power of two)
     };
     [[nodiscard]] static word_block_shape word_block() noexcept {
-        static word_block_shape const shape{ []() noexcept {
+        // Kept as one word, the colours in its low byte: a thread sees either nothing yet, and works the shape
+        // out for itself, or all of it. A local static of two fields would rely on the build guarding its
+        // initialisation, and a build may turn those guards off.
+        static std::atomic<std::size_t> packed{ 0 };
+        static_assert( payload_colour_limit < 256 );
+        auto shape{ packed.load( std::memory_order_relaxed ) };
+        if ( shape == 0 ) [[unlikely]] {
             auto const needed{ payload_line_bytes + sizeof( word_array ) };
             auto const given { allocator_block_bytes( needed ) };
             auto const spare { ( given - needed ) / payload_line_bytes };
             auto const colours{ std::min( std::bit_floor( spare + 1 ), payload_colour_limit ) };
-            return word_block_shape{ colours > 1 ? given : needed, colours };
-        }() };
-        return shape;
+            shape = ( ( colours > 1 ? given : needed ) << 8U ) | colours;
+            packed.store( shape, std::memory_order_relaxed );
+        }
+        return word_block_shape{ shape >> 8U, shape & 0xFFU };
     }
     [[nodiscard]] static std::size_t payload_colour( std::byte const * const base, std::size_t const colours ) noexcept {
         auto const line{ reinterpret_cast<std::uintptr_t>( base ) / payload_line_bytes };
