@@ -4,9 +4,8 @@
 // lookups and updates, the iterators, size queries, and the templates that adapt a caller's range or operand).
 // The bodies of the set operations, conversions, merges, range updates, optimization and serialization are in
 // bitmap_definitions.hpp, compiled once into the frsr_roaring library for the bitmaps declared extern at the end
-// of this file. Defining FRSR_ROARING_HEADER_ONLY instead brings them into every translation unit, and
-// FRSR_ROARING_WITH_DEFINITIONS (or including bitmap_definitions.hpp) lets a program instantiate a bitmap the
-// library does not hold. See the README, "Compiled library and header-only mode".
+// of this file. FRSR_ROARING_WITH_DEFINITIONS (or including bitmap_definitions.hpp) lets a program instantiate a
+// bitmap the library does not hold. See the README, "Compiled library".
 
 #include <frsr/roaring/allocation_policy.hpp>
 #include <frsr/roaring/container_layout.hpp>
@@ -2847,11 +2846,9 @@ private:
 } // namespace frsr::roaring
 
 
-#if defined( FRSR_ROARING_HEADER_ONLY ) || defined( FRSR_ROARING_WITH_DEFINITIONS )
+#if defined( FRSR_ROARING_WITH_DEFINITIONS )
 #   include <frsr/roaring/bitmap_definitions.hpp>
 #endif
-
-#ifndef FRSR_ROARING_HEADER_ONLY
 
 // The bitmaps the library holds compiled: every key width, copy-on-write policy and run selection policy
 // over the default container set. A program that instantiates any other bitmap (another container set or
@@ -2880,5 +2877,3 @@ FRSR_ROARING_EXTERN_BITMAP_COW( std::uint64_t )
 #undef FRSR_ROARING_EXTERN_BITMAP
 
 #include <frsr/roaring/library_configuration.hpp>
-
-#endif // FRSR_ROARING_HEADER_ONLY

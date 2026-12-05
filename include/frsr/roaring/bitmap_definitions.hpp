@@ -2,8 +2,8 @@
 
 // Out-of-class definitions of the bitmap members that are too large to inline into a caller. They are
 // compiled once, into the library, for the instantiations bitmap.hpp declares extern; a program that
-// instantiates any other bitmap, or that builds header-only, includes this header (bitmap.hpp does it itself
-// under FRSR_ROARING_HEADER_ONLY or FRSR_ROARING_WITH_DEFINITIONS).
+// instantiates any other bitmap includes this header (bitmap.hpp does it itself under
+// FRSR_ROARING_WITH_DEFINITIONS).
 
 #include <frsr/roaring/bitmap.hpp>
 #include <frsr/roaring/bitset_ops.hpp>
@@ -18,19 +18,10 @@
     template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy> \
         requires detail::valid_container_set<Key, ContainerSet>
 
-// Out of class a definition is not inline unless said so, and inline is exactly what a header-only program wants
-// back for the members that were defined in the class; in the compiled mode it would make every program instantiate
-// them in spite of the extern declarations.
-#ifdef FRSR_ROARING_HEADER_ONLY
-#   define FRSR_ROARING_DEFINITION_INLINE inline
-#else
-#   define FRSR_ROARING_DEFINITION_INLINE
-#endif
-
 namespace frsr::roaring {
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::byte_size() const noexcept -> size_type {
+auto FRSR_ROARING_BITMAP::byte_size() const noexcept -> size_type {
     auto total{ chunks_.entry_bytes() };
     for ( auto const & slot : chunks_.slots() ) {
         total += detail::container_byte_size( slot );
@@ -39,7 +30,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::byte_size() const noexc
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::data_byte_size() const noexcept -> size_type {
+auto FRSR_ROARING_BITMAP::data_byte_size() const noexcept -> size_type {
     auto total{ chunks_.size() * chunk_descriptor_bytes };
     for ( auto const & slot : chunks_.slots() ) {
         total += detail::container_byte_size( slot );
@@ -48,7 +39,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::data_byte_size() const 
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::estimated_data_byte_size() const noexcept -> size_type {
+auto FRSR_ROARING_BITMAP::estimated_data_byte_size() const noexcept -> size_type {
     if constexpr ( chunk_store_type::wide ) {
         return data_byte_size();
     } else {
@@ -66,7 +57,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::estimated_data_byte_siz
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE char const * FRSR_ROARING_BITMAP::validate( bool const canonical_kinds ) const noexcept {
+char const * FRSR_ROARING_BITMAP::validate( bool const canonical_kinds ) const noexcept {
     if ( auto const * const problem{ chunks_.validate() } ) {
         return problem;
     }
@@ -125,7 +116,7 @@ FRSR_ROARING_DEFINITION_INLINE char const * FRSR_ROARING_BITMAP::validate( bool 
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::statistics() const noexcept -> container_statistics {
+auto FRSR_ROARING_BITMAP::statistics() const noexcept -> container_statistics {
     container_statistics result;
     for ( auto const & slot : chunks_.slots() ) {
         if ( slot.holds_array() ) {
@@ -140,7 +131,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::statistics() const noex
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::back() const noexcept -> key_type {
+auto FRSR_ROARING_BITMAP::back() const noexcept -> key_type {
     // A chunk is never empty, so the chunk table answers this; it is also what the next line reads.
     if ( chunks_.empty() ) {
         return {};
@@ -150,7 +141,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::back() const noexcept -
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::intersects( bitmap const & other ) const noexcept {
+bool FRSR_ROARING_BITMAP::intersects( bitmap const & other ) const noexcept {
 
     auto left { chunks_.begin() };
     auto right{ other.chunks_.begin() };
@@ -173,7 +164,7 @@ FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::intersects( bitmap cons
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_many_sorted( std::span<key_type const> const sorted_values ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::add_many_sorted( std::span<key_type const> const sorted_values ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -194,7 +185,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_many_sorted( std::s
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::remove_many_sorted( std::span<key_type const> const sorted_values ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::remove_many_sorted( std::span<key_type const> const sorted_values ) noexcept( detail::allocation_failure_terminates ) {
     assert( std::ranges::is_sorted( sorted_values ) );
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
@@ -220,7 +211,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::remove_many_sorted( std
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_sorted_many( std::span<key_type const> const sorted_values, std::uint16_t const bitset_threshold ) {
+void FRSR_ROARING_BITMAP::add_sorted_many( std::span<key_type const> const sorted_values, std::uint16_t const bitset_threshold ) {
     FRSR_ROARING_WRITE_SCOPE;
     if ( sorted_values.empty() ) {
         return;
@@ -266,25 +257,25 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_sorted_many( std::s
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::add_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     apply_closed_range_operation( begin_value, end_value, detail::range_operation::add );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::remove_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::remove_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     apply_closed_range_operation( begin_value, end_value, detail::range_operation::remove );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::flip_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::flip_closed_range( key_type const begin_value, key_type const end_value ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     apply_closed_range_operation( begin_value, end_value, detail::range_operation::flip );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::to_array_into( std::span<key_type> const out ) const {
+std::size_t FRSR_ROARING_BITMAP::to_array_into( std::span<key_type> const out ) const {
     // Values come out in order, so the chunks must be in order first: a wide
     // chunk key defers the sort until a path needs it, and this is such a path.
     assert( out.size() >= size_ );
@@ -297,7 +288,7 @@ FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::to_array_into( s
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::to_vector() const -> detail::heap_vector<key_type> {
+auto FRSR_ROARING_BITMAP::to_vector() const -> detail::heap_vector<key_type> {
     detail::heap_vector<key_type> result;
     detail::resize_uninitialized( result, static_cast<std::uint32_t>( size_ ) );
     auto const written{ to_array_into( { result.data(), result.size() } ) };
@@ -307,7 +298,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::to_vector() const -> de
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     if ( this == &other ) {
         scratch = *this;
@@ -404,18 +395,18 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::union_into( bitmap cons
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::difference_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     difference_into_as<detail::difference_form::reference>( other, scratch );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into_keeping_runs( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::difference_into_keeping_runs( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     difference_into_as<detail::difference_form::keep_runs>( other, scratch );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <detail::difference_form Form>
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     assert( &scratch != this && &scratch != &other );
     if ( this == &other ) {
@@ -605,7 +596,7 @@ void FRSR_ROARING_BITMAP::union_same_key( detail::chunk_store<layout_type, CowPo
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <bool Lazy>
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::union_few( bitmap const & other ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::union_few( bitmap const & other ) -> bitmap & {
     if constexpr ( table_sharing ) {
         unshare();
     }
@@ -651,7 +642,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::union_few( bitmap const
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <bool Lazy>
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::union_merge( bitmap const & other ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::union_merge( bitmap const & other ) -> bitmap & {
     if constexpr ( table_sharing ) {
         unshare();
     }
@@ -783,7 +774,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::union_merge( bitmap con
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::repair_cardinality() noexcept( !table_sharing || detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::repair_cardinality() noexcept( !table_sharing || detail::allocation_failure_terminates ) {
     // Only a lazy fold leaves counts to repair; a copy taken in the middle of one shares the table, which the repair then
     // makes this bitmap's own (that allocates, so this may fail as any change of the bitmap may).
     if constexpr ( table_sharing ) {
@@ -797,7 +788,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::repair_cardinality() no
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::settle_bitset_cardinality( handle_type & slot ) noexcept {
+void FRSR_ROARING_BITMAP::settle_bitset_cardinality( handle_type & slot ) noexcept {
     if ( slot.holds_bitset() && !slot.cardinality_valid() ) {
         auto bitset{ slot.as_bitset() };
         auto const & words{ bitset.words.as_array() };
@@ -808,7 +799,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::settle_bitset_cardinali
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <detail::set_operation Op, bool InPlace, detail::difference_form Form>
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) -> bitmap & {
     constexpr auto op      { Op };
     constexpr auto in_place{ InPlace };
     assert( in_place == ( out == nullptr ) );
@@ -1370,7 +1361,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine( bitmap const &
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conversion const conversion ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conversion const conversion ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold that starts from a copy shares its table until a union adds something.
     if constexpr ( table_sharing ) {
@@ -1527,7 +1518,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_finish() noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_or_finish() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold none of whose steps changed a shared table leaves it as it was: there is nothing to finish.
     if constexpr ( table_sharing ) {
@@ -1542,7 +1533,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_finish() noexce
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_finish_keep_bitsets() noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_or_finish_keep_bitsets() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold none of whose steps changed a shared table leaves it as it was: there is nothing to finish.
     if constexpr ( table_sharing ) {
@@ -1557,7 +1548,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_finish_keep_bit
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold none of whose steps changed a shared table leaves it as it was: there is nothing to finish.
     if constexpr ( table_sharing ) {
@@ -1591,7 +1582,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_or_repair_after_la
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::or_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::or_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     for ( auto const other : others ) {
         if ( other != nullptr ) {
@@ -1602,7 +1593,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::or_many_in_place( std::
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::or_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::or_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     std::ranges::sort( others, []( bitmap const * const lhs, bitmap const * const rhs ) {
         return lhs->data_byte_size() > rhs->data_byte_size();
@@ -1611,12 +1602,12 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::or_many_sorted_in_place
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::or_many_heap_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::or_many_heap_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
     or_many_sorted_in_place( others );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_result_for_policy( handle_type container ) -> handle_type {
+auto FRSR_ROARING_BITMAP::xor_result_for_policy( handle_type container ) -> handle_type {
     if constexpr ( uses_default_container_set ) {
         return container;
     } else {
@@ -1625,12 +1616,12 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_result_for_policy( 
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_containers_for_policy( handle_type const & lhs, handle_type const & rhs ) -> handle_type {
+auto FRSR_ROARING_BITMAP::xor_containers_for_policy( handle_type const & lhs, handle_type const & rhs ) -> handle_type {
     return xor_result_for_policy( detail::xor_containers<layout_type, CowPolicy>( lhs, rhs, array_to_bitset_threshold ) );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::settle_xor_bitset( handle_type && container, detail::chunk_store<layout_type, CowPolicy> & store ) -> handle_type {
+auto FRSR_ROARING_BITMAP::settle_xor_bitset( handle_type && container, detail::chunk_store<layout_type, CowPolicy> & store ) -> handle_type {
     return detail::settle_xor_bitset<layout_type, CowPolicy>(
         std::move( container ), array_to_bitset_threshold, [ &store ]( handle_type && vacated ) noexcept {
             store.try_retire( std::move( vacated ) );
@@ -1638,7 +1629,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::settle_xor_bitset( hand
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_pair( detail::chunk_store<layout_type, CowPolicy> & store, handle_type const & lhs, handle_type const & rhs ) -> handle_type {
+auto FRSR_ROARING_BITMAP::xor_pair( detail::chunk_store<layout_type, CowPolicy> & store, handle_type const & lhs, handle_type const & rhs ) -> handle_type {
     if ( lhs.holds_array() && rhs.holds_array() ) {
         return xor_result_for_policy( detail::xor_array_array<layout_type, CowPolicy>( lhs.as_array(), rhs.as_array(), array_to_bitset_threshold ) );
     }
@@ -1666,7 +1657,7 @@ void FRSR_ROARING_BITMAP::xor_same_key( detail::chunk_store<layout_type, CowPoli
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::xor_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::xor_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     scratch.clear_keep_capacity();
     if ( this == &other ) {
@@ -1709,7 +1700,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::xor_into( bitmap const 
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_merge( bitmap const & other ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::xor_merge( bitmap const & other ) -> bitmap & {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -1810,7 +1801,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_merge( bitmap const
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_xor_intermediate( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_xor_intermediate( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     if constexpr ( table_sharing ) {
         if ( this == &other || shares_storage_with( other ) ) {
@@ -1857,7 +1848,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_xor_intermediate( 
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::lazy_xor_same_key( detail::chunk_store<layout_type, CowPolicy> & store, handle_type & left_container, handle_type const & right_container ) {
+void FRSR_ROARING_BITMAP::lazy_xor_same_key( detail::chunk_store<layout_type, CowPolicy> & store, handle_type & left_container, handle_type const & right_container ) {
     if ( left_container.holds_array() && right_container.holds_array() &&
          left_container.count() + right_container.count() > detail::lazy_xor_array_bound ) {
         left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>(
@@ -1884,7 +1875,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::lazy_xor_same_key( deta
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_xor_repair_after_lazy() noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_xor_repair_after_lazy() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold none of whose steps changed a shared table leaves it as it was: there is nothing to finish.
     if constexpr ( table_sharing ) {
@@ -1908,7 +1899,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::bulk_xor_repair_after_l
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::xor_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::xor_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     try {
         for ( auto const other : others ) {
@@ -1924,14 +1915,14 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::xor_many_in_place( std:
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::xor_many( std::span<bitmap const * const> const operands ) noexcept( detail::allocation_failure_terminates ) -> bitmap {
+auto FRSR_ROARING_BITMAP::xor_many( std::span<bitmap const * const> const operands ) noexcept( detail::allocation_failure_terminates ) -> bitmap {
     bitmap result;
     result.xor_many_in_place( operands );
     return result;
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::and_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::and_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     std::ranges::sort( others, []( bitmap const * const lhs, bitmap const * const rhs ) {
         return lhs->data_byte_size() < rhs->data_byte_size();
@@ -1947,7 +1938,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::and_many_sorted_in_plac
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_cardinality( std::span<bitmap const * const> const operands ) -> size_type {
+auto FRSR_ROARING_BITMAP::and_many_cardinality( std::span<bitmap const * const> const operands ) -> size_type {
     and_many_scratch scratch;
     size_type total{ 0 };
     and_many_walk( operands, [ & ]( chunk_type const, std::span<handle_type const * const> const ordered ) {
@@ -1969,7 +1960,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_cardinality( s
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::and_many_intersects( std::span<bitmap const * const> const operands ) {
+bool FRSR_ROARING_BITMAP::and_many_intersects( std::span<bitmap const * const> const operands ) {
     and_many_scratch scratch;
     bool found{ false };
     and_many_walk( operands, [ & ]( chunk_type const, std::span<handle_type const * const> const ordered ) {
@@ -1988,7 +1979,7 @@ FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::and_many_intersects( st
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::and_many_intersects( std::span<bitmap const * const> const operands, bitmap const & other ) {
+bool FRSR_ROARING_BITMAP::and_many_intersects( std::span<bitmap const * const> const operands, bitmap const & other ) {
     and_many_buffer<bitmap const *> all{ operands.size() + 1 };
     std::size_t count{ 0 };
     for ( auto const * const operand : operands ) {
@@ -1999,7 +1990,7 @@ FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::and_many_intersects( st
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::intersect_into( typed_view<bitmap> const view, bitmap & out ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::intersect_into( typed_view<bitmap> const view, bitmap & out ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     assert( &out != this && &out != &view.get() );
     if ( &view.get() == this ) {
@@ -2013,7 +2004,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::intersect_into( typed_v
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into( typed_view<bitmap> const view, bitmap & out ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::difference_into( typed_view<bitmap> const view, bitmap & out ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     assert( &out != this && &out != &view.get() );
     detail::store_source source{ view.get().chunks_ };
@@ -2021,14 +2012,14 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::difference_into( typed_
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many( std::span<bitmap const * const> const operands ) -> bitmap {
+auto FRSR_ROARING_BITMAP::and_many( std::span<bitmap const * const> const operands ) -> bitmap {
     bitmap result;
     and_many_into( operands, result );
     return result;
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::and_many_into( std::span<bitmap const * const> const operands, bitmap & result ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::and_many_into( std::span<bitmap const * const> const operands, bitmap & result ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     assert( std::ranges::none_of( operands, [ &result ]( bitmap const * const operand ) { return operand == &result; } ) && "the result is none of the operands" );
     result.clear_keep_capacity();
@@ -2059,7 +2050,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::and_many_into( std::spa
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::borrowed_copy( typed_view<bitmap> const view ) noexcept( detail::allocation_failure_terminates ) -> bitmap {
+auto FRSR_ROARING_BITMAP::borrowed_copy( typed_view<bitmap> const view ) noexcept( detail::allocation_failure_terminates ) -> bitmap {
     FRSR_ROARING_WRITE_SCOPE;
     bitmap result;
     auto const & source{ view.get().chunks_ };
@@ -2074,7 +2065,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::borrowed_copy( typed_vi
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::and_many_seed_bitset( and_many_scratch & scratch, handle_type const & source ) {
+void FRSR_ROARING_BITMAP::and_many_seed_bitset( and_many_scratch & scratch, handle_type const & source ) {
     auto & acc{ scratch.bitset_acc };
     if ( !acc.holds_bitset() ) {
         acc = handle_type::make_bitset_uninitialized();
@@ -2086,7 +2077,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::and_many_seed_bitset( a
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_count_pair( handle_type const & acc, handle_type const & last, and_many_scratch & scratch ) -> size_type {
+auto FRSR_ROARING_BITMAP::and_many_count_pair( handle_type const & acc, handle_type const & last, and_many_scratch & scratch ) -> size_type {
     if ( !( acc.holds_array() && last.holds_array() ) ) {
         return static_cast<size_type>( detail::container_intersect_cardinality<layout_type, CowPolicy>( acc, last ) );
     }
@@ -2096,7 +2087,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_count_pair( ha
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_chunk( std::span<handle_type const * const> const ordered, and_many_scratch & scratch, bool & owned ) -> handle_type const * {
+auto FRSR_ROARING_BITMAP::and_chunk( std::span<handle_type const * const> const ordered, and_many_scratch & scratch, bool & owned ) -> handle_type const * {
     owned = false;
     if ( ordered.size() == 1 ) {
         return ordered[ 0 ];
@@ -2165,7 +2156,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_chunk( std::span<ha
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_run_step( handle_type const & run, handle_type const & other, and_many_scratch & scratch ) -> handle_type * {
+auto FRSR_ROARING_BITMAP::and_many_run_step( handle_type const & run, handle_type const & other, and_many_scratch & scratch ) -> handle_type * {
     switch ( other.kind() ) {
         case detail::container_kind::run: {
             auto & alt{ scratch.run_alt };
@@ -2196,7 +2187,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_run_step( hand
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_settle_run( handle_type * const acc, and_many_scratch & scratch ) -> handle_type * {
+auto FRSR_ROARING_BITMAP::and_many_settle_run( handle_type * const acc, and_many_scratch & scratch ) -> handle_type * {
     auto const cardinality{ static_cast<std::size_t>( acc->cardinality() ) };
     auto const run_bytes  { acc->as_run().runs.size() * sizeof( typename detail::run_container<layout_type>::run ) };
     auto const array_bytes{ cardinality * sizeof( low_type ) };
@@ -2208,7 +2199,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_settle_run( ha
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_expand_run( handle_type const & run, and_many_scratch & scratch ) -> handle_type * {
+auto FRSR_ROARING_BITMAP::and_many_expand_run( handle_type const & run, and_many_scratch & scratch ) -> handle_type * {
     auto const runs{ run.as_run() };
     if ( run.cardinality() < array_to_bitset_threshold ) {
         auto target{ scratch.array_acc.as_array() };
@@ -2237,7 +2228,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_many_expand_run( ha
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::shrink_to_fit() noexcept( detail::allocation_failure_terminates ) {
+std::size_t FRSR_ROARING_BITMAP::shrink_to_fit() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A shared table frees nothing while a co-owner holds it: the call is skipped.
     if constexpr ( table_sharing ) {
@@ -2254,7 +2245,7 @@ FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::shrink_to_fit() 
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::promote_large_arrays( std::uint16_t const threshold ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::promote_large_arrays( std::uint16_t const threshold ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     if constexpr ( table_sharing ) {
         if ( unchanged_while_shared( [ this, threshold ] {
@@ -2278,7 +2269,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::promote_large_arrays( s
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize() noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::optimize() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2301,7 +2292,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize() noexcept( de
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_keep_bitsets() noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::optimize_keep_bitsets() noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2340,7 +2331,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_keep_bitsets()
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::run_shaped_run_count( handle_type const & chunk, std::size_t const min_mean_run_length ) noexcept {
+std::size_t FRSR_ROARING_BITMAP::run_shaped_run_count( handle_type const & chunk, std::size_t const min_mean_run_length ) noexcept {
     assert( min_mean_run_length != 0 );
     if ( chunk.holds_run() ) {
         return 0;
@@ -2367,7 +2358,7 @@ FRSR_ROARING_DEFINITION_INLINE std::size_t FRSR_ROARING_BITMAP::run_shaped_run_c
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::run_encode_if_run_shaped( handle_type & chunk, std::size_t const min_mean_run_length ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::run_encode_if_run_shaped( handle_type & chunk, std::size_t const min_mean_run_length ) noexcept( detail::allocation_failure_terminates ) {
     auto const run_count{ run_shaped_run_count( chunk, min_mean_run_length ) };
     if ( run_count == 0 ) {
         return;
@@ -2386,7 +2377,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::run_encode_if_run_shape
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_run_shaped( std::size_t const min_mean_run_length ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::optimize_run_shaped( std::size_t const min_mean_run_length ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2408,7 +2399,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_run_shaped( st
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_run_shaped( std::size_t const min_mean_run_length, touched_chunks const & touched ) const noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::optimize_run_shaped( std::size_t const min_mean_run_length, touched_chunks const & touched ) const noexcept( detail::allocation_failure_terminates ) {
     // A bitmap that is published is not in the middle of a lazy fold, and a const call cannot end one.
     assert( !counts_deferred() );
     if constexpr ( table_sharing ) {
@@ -2451,14 +2442,14 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_run_shaped( st
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::push( chunk_type const chunk ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::touched_chunks::push( chunk_type const chunk ) noexcept( detail::allocation_failure_terminates ) {
     if ( chunks_.empty() || chunks_.back() != chunk ) {
         chunks_.push_back( chunk );
     }
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::merge( std::size_t const old_size ) noexcept {
+void FRSR_ROARING_BITMAP::touched_chunks::merge( std::size_t const old_size ) noexcept {
     // Keys landing above the previous last one (the common case) are already in place. Equal ones were not appended.
     if ( old_size == 0 || old_size == chunks_.size() || chunks_[ old_size - 1 ] < chunks_[ old_size ] ) {
         return;
@@ -2470,7 +2461,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::merge( 
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <typename Append>
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::append_and_merge( Append const & append ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::touched_chunks::append_and_merge( Append const & append ) noexcept( detail::allocation_failure_terminates ) {
     auto const old_size{ chunks_.size() };
     try {
         append();
@@ -2483,7 +2474,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::append_
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::add_values( std::span<key_type const> const sorted_values ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::touched_chunks::add_values( std::span<key_type const> const sorted_values ) noexcept( detail::allocation_failure_terminates ) {
     assert( std::ranges::is_sorted( sorted_values ) );
     append_and_merge( [ & ] {
         auto const n{ sorted_values.size() };
@@ -2498,7 +2489,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::add_val
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::add_range( key_type const first, key_type const last ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::touched_chunks::add_range( key_type const first, key_type const last ) noexcept( detail::allocation_failure_terminates ) {
     assert( first <= last );
     append_and_merge( [ & ] {
         auto const last_chunk{ layout_type::chunk_key( last ) };
@@ -2513,7 +2504,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::add_ran
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::add_chunks_of( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::touched_chunks::add_chunks_of( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) {
     append_and_merge( [ & ] {
         for ( auto at{ other.chunks_.begin() }; at != other.chunks_.end(); ++at ) {
             push( other.chunks_.key( at ) );
@@ -2522,12 +2513,12 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::touched_chunks::add_chu
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::optimize_for_speed( std::uint16_t const threshold ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::optimize_for_speed( std::uint16_t const threshold ) noexcept( detail::allocation_failure_terminates ) {
     promote_large_arrays( threshold );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_fast_container_from_scratch_reusing( detail::chunk_store<layout_type, CowPolicy> & store, detail::small_array_values<low_type> const & values ) -> handle_type {
+auto FRSR_ROARING_BITMAP::make_fast_container_from_scratch_reusing( detail::chunk_store<layout_type, CowPolicy> & store, detail::small_array_values<low_type> const & values ) -> handle_type {
     if constexpr ( supports_bitset_container ) {
         if ( values.size() >= array_to_bitset_threshold ) {
             return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>(
@@ -2550,7 +2541,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_fast_container_fro
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_array_union_container_reusing( detail::chunk_store<layout_type, CowPolicy> & store, detail::array_cref<layout_type, CowPolicy> const lhs, detail::array_cref<layout_type, CowPolicy> const rhs, detail::small_array_values<low_type> & scratch ) -> handle_type {
+auto FRSR_ROARING_BITMAP::make_array_union_container_reusing( detail::chunk_store<layout_type, CowPolicy> & store, detail::array_cref<layout_type, CowPolicy> const lhs, detail::array_cref<layout_type, CowPolicy> const rhs, detail::small_array_values<low_type> & scratch ) -> handle_type {
     if ( lhs.values.size() + rhs.values.size() < array_to_bitset_threshold ) {
         handle_type result_handle{ store.take_retired( detail::container_kind::array ) };
         auto result_array{ result_handle.as_array() };
@@ -2575,7 +2566,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_array_union_contai
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_container_from_words_for_policy( detail::word_array<layout_type> const & words ) -> handle_type {
+auto FRSR_ROARING_BITMAP::make_container_from_words_for_policy( detail::word_array<layout_type> const & words ) -> handle_type {
     auto container{ detail::make_container_from_words<layout_type, CowPolicy, RunSelectionPolicy>(
         words,
         array_to_bitset_threshold
@@ -2589,7 +2580,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::make_container_from_wor
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <detail::difference_form Form>
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine_containers_for_policy( handle_type const & lhs, handle_type const & rhs, detail::set_operation const op ) -> handle_type {
+auto FRSR_ROARING_BITMAP::combine_containers_for_policy( handle_type const & lhs, handle_type const & rhs, detail::set_operation const op ) -> handle_type {
     auto container{ detail::combine_containers<layout_type, CowPolicy, RunSelectionPolicy, Form>(
         lhs,
         rhs,
@@ -2604,7 +2595,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine_containers_for_
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine_bitset_bitset_for_policy( detail::bitset_cref<layout_type, CowPolicy> const lhs, detail::bitset_cref<layout_type, CowPolicy> const rhs, detail::set_operation const op, handle_type && reuse ) -> handle_type {
+auto FRSR_ROARING_BITMAP::combine_bitset_bitset_for_policy( detail::bitset_cref<layout_type, CowPolicy> const lhs, detail::bitset_cref<layout_type, CowPolicy> const rhs, detail::set_operation const op, handle_type && reuse ) -> handle_type {
     auto container{ detail::combine_bitset_bitset<layout_type, CowPolicy>( lhs, rhs, op, std::move( reuse ) ) };
     if constexpr ( uses_default_container_set ) {
         return container;
@@ -2614,7 +2605,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::combine_bitset_bitset_f
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::intersect_run_bitset_for_policy( detail::run_cref<layout_type, CowPolicy> const runs, detail::bitset_cref<layout_type, CowPolicy> const bitset, handle_type && reuse ) -> handle_type {
+auto FRSR_ROARING_BITMAP::intersect_run_bitset_for_policy( detail::run_cref<layout_type, CowPolicy> const runs, detail::bitset_cref<layout_type, CowPolicy> const bitset, handle_type && reuse ) -> handle_type {
     auto container{ detail::intersect_run_bitset<layout_type, CowPolicy>( runs, bitset, std::move( reuse ) ) };
     if constexpr ( uses_default_container_set ) {
         return container;
@@ -2624,7 +2615,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::intersect_run_bitset_fo
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::apply_closed_range_operation( key_type const begin_value, key_type const end_value, detail::range_operation const operation ) {
+void FRSR_ROARING_BITMAP::apply_closed_range_operation( key_type const begin_value, key_type const end_value, detail::range_operation const operation ) {
     settle_counts();
     if ( begin_value > end_value ) {
         return;
@@ -2659,7 +2650,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::apply_closed_range_oper
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::apply_chunk_range_operation( chunk_type const chunk, low_type const low_begin, low_type const low_end, detail::range_operation const operation ) {
+void FRSR_ROARING_BITMAP::apply_chunk_range_operation( chunk_type const chunk, low_type const low_begin, low_type const low_end, detail::range_operation const operation ) {
     auto at{ chunks_.lower_bound( chunk ) };
     if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
         if ( operation == detail::range_operation::remove ) { return; }
@@ -2687,7 +2678,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::apply_chunk_range_opera
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_many_unsorted( std::span<key_type const> const values ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::add_many_unsorted( std::span<key_type const> const values ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     if constexpr ( table_sharing ) {
         if ( unchanged_while_shared( [ this, values ] { return holds_all( values ); } ) ) {
@@ -2711,7 +2702,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::add_many_unsorted( std:
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::remove_many_unsorted( std::span<key_type const> const values ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::remove_many_unsorted( std::span<key_type const> const values ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     if constexpr ( table_sharing ) {
         if ( unchanged_while_shared( [ this, values ] { return !holds_any( values ); } ) ) {
@@ -2728,7 +2719,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::remove_many_unsorted( s
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator|=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::operator|=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2748,7 +2739,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator|=( bitmap cons
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator&=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::operator&=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2763,18 +2754,18 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator&=( bitmap cons
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::operator-=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::operator-=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
     return subtract_as<detail::difference_form::reference>( other );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::subtract_keeping_runs( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::subtract_keeping_runs( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
     return subtract_as<detail::difference_form::keep_runs>( other );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
 template <detail::difference_form Form>
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::subtract_as( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
+auto FRSR_ROARING_BITMAP::subtract_as( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) -> bitmap & {
     FRSR_ROARING_WRITE_SCOPE;
     settle_counts();
     if constexpr ( table_sharing ) {
@@ -2798,17 +2789,17 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::subtract_as( bitmap con
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::and_cardinality( bitmap const & other ) const -> size_type {
+auto FRSR_ROARING_BITMAP::and_cardinality( bitmap const & other ) const -> size_type {
     return detail::interop_engine<bitmap>::and_cardinality( *this, other );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::is_subset_of( bitmap const & other ) const {
+bool FRSR_ROARING_BITMAP::is_subset_of( bitmap const & other ) const {
     return detail::interop_engine<bitmap>::is_subset_of( *this, other );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::interop_mutate( detail::interop_op const op, detail::operand_view const & operand ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::interop_mutate( detail::interop_op const op, detail::operand_view const & operand ) noexcept( detail::allocation_failure_terminates ) {
     using engine = detail::interop_engine<bitmap>;
     detail::with_operand<bitmap>( operand, [ & ]( auto const & concrete ) {
         switch ( op ) {
@@ -2822,7 +2813,7 @@ FRSR_ROARING_DEFINITION_INLINE void FRSR_ROARING_BITMAP::interop_mutate( detail:
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::interop_count( detail::interop_op const op, detail::operand_view const & operand ) const -> size_type {
+auto FRSR_ROARING_BITMAP::interop_count( detail::interop_op const op, detail::operand_view const & operand ) const -> size_type {
     using engine = detail::interop_engine<bitmap>;
     return detail::with_operand<bitmap>( operand, [ & ]( auto const & concrete ) -> size_type {
         return op == detail::interop_op::and_cardinality ? engine::and_cardinality( *this, concrete ) : engine::xor_cardinality( *this, concrete );
@@ -2830,7 +2821,7 @@ FRSR_ROARING_DEFINITION_INLINE auto FRSR_ROARING_BITMAP::interop_count( detail::
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::interop_test( detail::interop_op const op, detail::operand_view const & operand ) const {
+bool FRSR_ROARING_BITMAP::interop_test( detail::interop_op const op, detail::operand_view const & operand ) const {
     using engine = detail::interop_engine<bitmap>;
     return detail::with_operand<bitmap>( operand, [ & ]( auto const & concrete ) -> bool {
         switch ( op ) {
@@ -2846,5 +2837,4 @@ FRSR_ROARING_DEFINITION_INLINE bool FRSR_ROARING_BITMAP::interop_test( detail::i
 } // namespace frsr::roaring
 
 #undef FRSR_ROARING_BITMAP_TEMPLATE
-#undef FRSR_ROARING_DEFINITION_INLINE
 #undef FRSR_ROARING_BITMAP
