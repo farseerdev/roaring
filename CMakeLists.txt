@@ -12,11 +12,6 @@ if(PROJECT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
     set(FRSR_ROARING_BUILD_TESTS_DEFAULT ON)
 endif()
 
-# Header-only: no library is built or linked; every translation unit that includes a header
-# instantiates the bitmap members it uses (the pre-library behaviour). Off (the default) builds
-# the static library that holds the instantiations bitmap.hpp declares extern, so consumers compile only
-# declarations and the hot inline paths.
-option(FRSR_ROARING_HEADER_ONLY "Use frsr::roaring as a header-only library (no compiled instantiations)" OFF)
 option(FRSR_ROARING_BUILD_TESTS "Build frsr::roaring tests" ${FRSR_ROARING_BUILD_TESTS_DEFAULT})
 option(FRSR_ROARING_BUILD_BENCHMARKS "Build frsr::roaring benchmark executable" ${FRSR_ROARING_BUILD_TESTS_DEFAULT})
 option(FRSR_ROARING_FETCH_GTEST "Fetch GoogleTest when needed" ON)
@@ -191,34 +186,28 @@ if(FRSR_ROARING_ADD_LOCAL_CROARING_TARGET AND NOT TARGET roaring)
     endif()
 endif()
 
-if(FRSR_ROARING_HEADER_ONLY)
-    add_library(frsr_roaring INTERFACE)
-    set(_frsr_scope INTERFACE)
-    target_compile_definitions(frsr_roaring INTERFACE FRSR_ROARING_HEADER_ONLY=1)
-else()
-    add_library(frsr_roaring STATIC
-        src/library_configuration.cpp
-        src/bitmap_u16_value_eager.cpp
-        src/bitmap_u16_value_lazy.cpp
-        src/bitmap_u16_atomic_eager.cpp
-        src/bitmap_u16_atomic_lazy.cpp
-        src/bitmap_u16_unsync_eager.cpp
-        src/bitmap_u16_unsync_lazy.cpp
-        src/bitmap_u32_value_eager.cpp
-        src/bitmap_u32_value_lazy.cpp
-        src/bitmap_u32_atomic_eager.cpp
-        src/bitmap_u32_atomic_lazy.cpp
-        src/bitmap_u32_unsync_eager.cpp
-        src/bitmap_u32_unsync_lazy.cpp
-        src/bitmap_u64_value_eager.cpp
-        src/bitmap_u64_value_lazy.cpp
-        src/bitmap_u64_atomic_eager.cpp
-        src/bitmap_u64_atomic_lazy.cpp
-        src/bitmap_u64_unsync_eager.cpp
-        src/bitmap_u64_unsync_lazy.cpp
-    )
-    set(_frsr_scope PUBLIC)
-endif()
+add_library(frsr_roaring STATIC
+    src/library_configuration.cpp
+    src/bitmap_u16_value_eager.cpp
+    src/bitmap_u16_value_lazy.cpp
+    src/bitmap_u16_atomic_eager.cpp
+    src/bitmap_u16_atomic_lazy.cpp
+    src/bitmap_u16_unsync_eager.cpp
+    src/bitmap_u16_unsync_lazy.cpp
+    src/bitmap_u32_value_eager.cpp
+    src/bitmap_u32_value_lazy.cpp
+    src/bitmap_u32_atomic_eager.cpp
+    src/bitmap_u32_atomic_lazy.cpp
+    src/bitmap_u32_unsync_eager.cpp
+    src/bitmap_u32_unsync_lazy.cpp
+    src/bitmap_u64_value_eager.cpp
+    src/bitmap_u64_value_lazy.cpp
+    src/bitmap_u64_atomic_eager.cpp
+    src/bitmap_u64_atomic_lazy.cpp
+    src/bitmap_u64_unsync_eager.cpp
+    src/bitmap_u64_unsync_lazy.cpp
+)
+set(_frsr_scope PUBLIC)
 add_library(frsr::roaring ALIAS frsr_roaring)
 
 # A test build: every chunk table that copies could share counts as shared at the start of every call that may
@@ -369,9 +358,7 @@ if(FRSR_ROARING_USE_PSI_VM)
     endif()
 endif()
 
-if(NOT FRSR_ROARING_HEADER_ONLY)
-    frsr_roaring_cxx_standard(frsr_roaring)
-endif()
+frsr_roaring_cxx_standard(frsr_roaring)
 
 # The headers carry most of the implementation, including kernels whose bodies
 # are selected by the instruction-set macros (__SSE4_2__, __AVX2__, ...). Every
@@ -403,8 +390,8 @@ endif()
 # Outside the top-level build the optimization level only affects the library's own object code, and link-time
 # optimization is not chosen here: the library honours CMAKE_INTERPROCEDURAL_OPTIMIZATION /
 # INTERPROCEDURAL_OPTIMIZATION like any other target, so the archiver and the plugin come from the toolchain.
-if(FRSR_ROARING_HEADER_ONLY OR _frsr_psi_build)
-    # nothing is compiled, or the settings above apply to every target
+if(_frsr_psi_build)
+    # the settings above apply to every target
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     target_compile_options(frsr_roaring PRIVATE "$<$<NOT:$<CONFIG:Debug>>:/O2>")
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -415,9 +402,7 @@ endif()
 # policies), so they see the member definitions as well. The instantiations the library holds are still
 # declared extern and called, not compiled again.
 function(frsr_roaring_see_definitions target)
-    if(NOT FRSR_ROARING_HEADER_ONLY)
-        target_compile_definitions(${target} PRIVATE FRSR_ROARING_WITH_DEFINITIONS=1)
-    endif()
+    target_compile_definitions(${target} PRIVATE FRSR_ROARING_WITH_DEFINITIONS=1)
 endfunction()
 
 if(FRSR_ROARING_BUILD_TESTS)
@@ -491,8 +476,8 @@ if(FRSR_ROARING_BUILD_TESTS)
     include(GoogleTest)
     gtest_discover_tests(frsr_roaring_tests)
 
-    # A program that sees only the declarations: it must link against the compiled instantiations (or, header-only,
-    # instantiate them itself) and give the same answers.
+    # A program that sees only the declarations: it must link against the compiled instantiations
+    # and give the same answers.
     add_executable(frsr_roaring_consumer_tests
         tests/compiled_consumer.cpp
     )
@@ -640,9 +625,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         set(_frsr_roaring_nm "${FRSR_ROARING_LLVM_NM}")
     endif()
     set(_frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring_tests>")
-    if(NOT FRSR_ROARING_HEADER_ONLY)
-        list(PREPEND _frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring>")
-    endif()
+    list(PREPEND _frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring>")
     if(TARGET frsr_roaring_croaring_crosscheck)
         list(APPEND _frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring_croaring_crosscheck>")
     endif()
