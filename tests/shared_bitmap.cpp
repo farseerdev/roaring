@@ -3,6 +3,7 @@
 // was; threads copy, read, change and drop handles that share a bitmap. Every copy-on-write policy, 32- and 64-bit
 // keys, and (through tests/table_sharing_matrix.sh) chunk-table sharing off and on.
 
+#include "bitmap_definitions.hpp"
 #include "allocation_fault.hpp"
 
 #include <frsr/roaring/shared_bitmap.hpp>

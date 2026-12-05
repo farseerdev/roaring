@@ -10,7 +10,7 @@
 // bitwise identical to the Model-1 (value-semantics) bitmap running the
 // same operation sequence.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

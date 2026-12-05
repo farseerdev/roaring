@@ -10,7 +10,7 @@
 //
 //   frsr_roaring_view_bench [--filter text] [--rounds n] [--min-time-ms ms]
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <algorithm>
 #include <chrono>

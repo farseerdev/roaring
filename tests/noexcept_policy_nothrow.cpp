@@ -3,6 +3,7 @@
 // operations be noexcept at no cost. Not linked into a test binary: a different policy changes the exception
 // specifications of the very same templates, so it must not share an executable with the default one.
 #define FRSR_ROARING_NOEXCEPT_EXCEPT_BADALLOC noexcept
+#include "bitmap_definitions.hpp"
 #include "noexcept_checks.hpp"
 
 static_assert( frsr::roaring::noexcept_checks::terminates );

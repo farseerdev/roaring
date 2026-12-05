@@ -9,7 +9,7 @@
 // the result is an array, above it a bitset that falls back to an array when it ends up small), and
 // `subtract_keeping_runs` keeps the runs while they are the smallest form.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/container_ops.hpp>
 
 #include <gtest/gtest.h>

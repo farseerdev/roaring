@@ -6,7 +6,7 @@
 
 #define FRSR_ROARING_DEFINES_LIBRARY_CONFIGURATION 1
 #include <frsr/roaring/bitmap.hpp>
-#include <frsr/roaring/bitmap_definitions.hpp>
+#include "bitmap_definitions.hpp"
 
 #define FRSR_ROARING_INSTANTIATE( KEY, COW, RUN_SELECTION ) \
     template class frsr::roaring::bitmap< \

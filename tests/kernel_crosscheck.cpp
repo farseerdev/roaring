@@ -3,6 +3,7 @@
 // sets must be equal. Container kinds are not compared (each library picks its
 // own); the std:: oracle tests live in kernel_coverage.cpp.
 
+#include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
 #include <roaring/roaring.h>

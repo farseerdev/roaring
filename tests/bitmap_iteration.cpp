@@ -3,7 +3,7 @@
 // last value of a chunk, and a bitset whose values all sit in one word. The iterator walks a container with a cursor of
 // its own, so the steps at the ends of the containers (the last value of a run, of an array, of a word) are what is checked.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

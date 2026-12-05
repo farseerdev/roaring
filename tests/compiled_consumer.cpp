@@ -1,5 +1,5 @@
 // A program that includes only <frsr/roaring/bitmap.hpp>, never the member definitions: every call below must
-// resolve to the library's compiled instantiations (or, in header-only mode, to the same code instantiated here).
+// resolve to the library's compiled instantiations.
 // The results are checked against a std::set oracle.
 
 #include <frsr/roaring/bitmap.hpp>
@@ -16,10 +16,6 @@
 #include <span>
 #include <utility>
 #include <vector>
-
-#ifdef FRSR_ROARING_WITH_DEFINITIONS
-#   error "this program must see only the declarations"
-#endif
 
 namespace {
 

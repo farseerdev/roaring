@@ -1,4 +1,4 @@
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/run_container.hpp>
 
 #include "allocation_fault.hpp"

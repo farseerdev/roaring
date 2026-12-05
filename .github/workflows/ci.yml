@@ -32,9 +32,9 @@ jobs:
       matrix:
         compiler: [ clang-22, gcc-15 ]
         sbo: [ off, on ]
-        # compiled: the library holds the bitmap instantiations; header-only: every program instantiates its own;
+        # compiled: the library holds the bitmap instantiations;
         # no-lto: compiled, with link-time optimization turned off (every Release build otherwise has it, through psi.build).
-        mode: [ compiled, header-only ]
+        mode: [ compiled ]
         # table sharing (off by default): on, and on with every table counted as shared at the start of each call
         # that may change a bitmap, with assertions on (FRSR_ROARING_TEST_SHARE_EVERY_TABLE).
         sharing: [ off ]
@@ -135,7 +135,6 @@ jobs:
           flags=""; [ "${{ matrix.sbo }}" = off ] && flags="-DFRSR_ROARING_NO_SBO=1"
           mode_args=""
           case "${{ matrix.mode }}" in
-            header-only) mode_args="-DFRSR_ROARING_HEADER_ONLY=ON" ;;
             no-lto)      mode_args="-DFRSR_ROARING_NO_LTO=ON" ;;
           esac
           build_type=Release

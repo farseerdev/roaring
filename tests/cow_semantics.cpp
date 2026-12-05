@@ -13,6 +13,7 @@
 //
 // The same operators carry the allocation-failure injection of allocation_fault.hpp.
 
+#include "bitmap_definitions.hpp"
 #include "allocation_fault.hpp"
 
 #include <frsr/roaring/container_handle.hpp>

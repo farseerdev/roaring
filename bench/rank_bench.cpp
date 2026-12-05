@@ -18,6 +18,7 @@
 //
 //   frsr_roaring_rank_bench [--rounds n] [--sizes a,b,c] [--ratios x,y,z]
 
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/ranked_view.hpp>
 
 #include <algorithm>

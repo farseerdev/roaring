@@ -4,7 +4,7 @@
 // reference runs the same tests with copy-on-write off and on). The tests carry the names of the upstream ones
 // (tests/toplevel_unit.c and tests/cpp_unit.cpp) and their data.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

@@ -2,6 +2,7 @@
 // shared-payload forms, the form a result settles in, chunk tables that gain and lose chunks, the N-way fold and
 // the cardinality-only form, against std:: oracles. The CRoaring comparison is in symmetric_difference_crosscheck.cpp.
 
+#include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 #include "allocation_fault.hpp"
 

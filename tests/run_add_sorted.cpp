@@ -3,6 +3,7 @@
 // optimization, per the build). Contents, cardinality, endpoints and the run normal form (sorted,
 // non-adjacent, non-overlapping) are all checked after each batch.
 
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/container_handle.hpp>
 
 #include <gtest/gtest.h>

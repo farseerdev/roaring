@@ -1,6 +1,7 @@
 // The ranked frozen image against CRoaring: roaring_bitmap_rank (inclusive: ids <= x), roaring_bitmap_get_index and
 // roaring_bitmap_select answer the same questions as count_below, index_of and select.
 
+#include "bitmap_definitions.hpp"
 #include "ranked_view_support.hpp"
 
 #include <roaring/roaring.h>

@@ -3,7 +3,7 @@
 // chunks and beyond), the same operation is applied through every entry point, and the value sets must be equal.
 // The shape each result takes is pinned in andnot_keeps_runs.cpp.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <roaring/roaring.h>
 

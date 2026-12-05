@@ -3,7 +3,7 @@
 // the bytes both write, the input both accept or reject, and their answers on the same data, with std::set as the
 // judge where they could differ. run_optimize() is optimize_keep_bitsets() here, rank( x ) the cardinality of [0, x].
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 #include <roaring/roaring64.h>

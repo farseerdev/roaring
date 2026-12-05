@@ -2,6 +2,7 @@
 // roaring64 counterparts, on bitmaps fed the same values. Contents are compared; the form a result settles in
 // is checked against the library's own rules in symmetric_difference.cpp.
 
+#include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
 #include <roaring/roaring.h>

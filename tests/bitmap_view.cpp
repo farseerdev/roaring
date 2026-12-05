@@ -2,6 +2,7 @@
 // instantiations, exercised through non-template consumers, with query parity
 // against the concrete calls.
 
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/bitmap_view.hpp>
 
 #include <gtest/gtest.h>

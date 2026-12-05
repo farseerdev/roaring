@@ -3,7 +3,7 @@
 // gives for the same operands: no container when nothing is left, an array below the array limit, otherwise the
 // bitset. A payload that another bitmap shares is cloned or replaced, never written.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

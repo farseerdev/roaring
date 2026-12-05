@@ -2,7 +2,7 @@
 // frsr writes what CRoaring reads and the other way round, byte for byte where
 // the container kinds agree, and malformed input is rejected rather than trusted.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 #include <roaring/roaring.h>
