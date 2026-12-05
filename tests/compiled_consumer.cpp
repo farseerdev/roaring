@@ -8,8 +8,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
+#include <deque>
 #include <cstdint>
 #include <iterator>
+#include <list>
+#include <memory>
 #include <limits>
 #include <random>
 #include <set>
@@ -209,6 +213,71 @@ TEST( CompiledConsumer, AtomicLazyBitmap32 ) {
 TEST( CompiledConsumer, UnsynchronizedBitmap32 ) {
     exercise<frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>,
                                    frsr::roaring::detail::cow_unsynchronized_refcount>>();
+}
+
+// Operands the library holds no compiled form for are applied by the interop engine, whose walks are templates that
+// bitmap.hpp makes available; everything they call below the operand is in the library.
+template <typename Operand>
+void check_foreign_operand( std::set<std::uint32_t> const & members, Operand const & operand, char const * const tag ) {
+    using Bitmap = frsr::roaring::bitmap<std::uint32_t>;
+    std::mt19937_64 rng{ 17 };
+    std::set<std::uint32_t> const own_set{ [ & ] {
+        auto const keys{ random_keys<std::uint32_t>( rng, 12'000, 400'000U ) };
+        return std::set<std::uint32_t>{ keys.begin(), keys.end() };
+    }() };
+    auto const keys_of_set{ []( auto const & set ) { return std::vector<std::uint32_t>( set.begin(), set.end() ); } };
+    Bitmap const base{ keys_of_set( own_set ) };
+
+    std::set<std::uint32_t> oracle;
+    auto const reset{ [ & ] { oracle.clear(); } };
+
+    { Bitmap b{ base }; b.or_with( operand );  reset(); std::ranges::set_union( own_set, members, std::inserter( oracle, oracle.end() ) );
+      EXPECT_EQ( keys_of( b ), keys_of_set( oracle ) ) << tag << " or"; }
+    { Bitmap b{ base }; b.and_with( operand ); reset(); std::ranges::set_intersection( own_set, members, std::inserter( oracle, oracle.end() ) );
+      EXPECT_EQ( keys_of( b ), keys_of_set( oracle ) ) << tag << " and"; }
+    { Bitmap b{ base }; b.andnot_with( operand ); reset(); std::ranges::set_difference( own_set, members, std::inserter( oracle, oracle.end() ) );
+      EXPECT_EQ( keys_of( b ), keys_of_set( oracle ) ) << tag << " andnot"; }
+    { Bitmap b{ base }; b.xor_with( operand ); reset(); std::ranges::set_symmetric_difference( own_set, members, std::inserter( oracle, oracle.end() ) );
+      EXPECT_EQ( keys_of( b ), keys_of_set( oracle ) ) << tag << " xor"; }
+
+    std::vector<std::uint32_t> common;
+    std::ranges::set_intersection( own_set, members, std::back_inserter( common ) );
+    EXPECT_EQ( base.and_cardinality( operand ), common.size() ) << tag;
+    EXPECT_EQ( base.intersects( operand ), !common.empty() ) << tag;
+    EXPECT_FALSE( base.equals( operand ) ) << tag;
+    Bitmap const same{ keys_of_set( members ) };
+    EXPECT_TRUE( same.equals( operand ) ) << tag;
+    EXPECT_TRUE( same.is_subset_of( operand ) ) << tag;
+    EXPECT_TRUE( same.is_superset_of( operand ) ) << tag;
+    EXPECT_EQ( base.is_superset_of( operand ), std::ranges::includes( own_set, members ) ) << tag;
+}
+
+TEST( CompiledConsumer, BitsetOperand ) {
+    std::mt19937_64 rng{ 3 };
+    auto bits{ std::make_unique<std::bitset<300'000>>() };
+    std::set<std::uint32_t> members;
+    for ( auto const key : random_keys<std::uint32_t>( rng, 9'000, 300'000U ) ) { bits->set( key ); members.insert( key ); }
+    check_foreign_operand( members, *bits, "std::bitset" );
+    std::bitset<64> small{ 0xA5A5'0000'FF00'1234ULL };
+    std::set<std::uint32_t> small_members;
+    for ( std::uint32_t i{ 0 }; i < 64; ++i ) { if ( small.test( i ) ) { small_members.insert( i ); } }
+    check_foreign_operand( small_members, small, "small std::bitset" );
+}
+
+TEST( CompiledConsumer, ForeignRangeOperand ) {
+    std::mt19937_64 rng{ 4 };
+    auto const keys{ random_keys<std::uint32_t>( rng, 15'000, 500'000U ) };
+    std::set<std::uint32_t> const members{ keys.begin(), keys.end() };
+    // a range that is not contiguous, unsorted and with repeats
+    std::list<std::uint32_t> const listed{ keys.begin(), keys.end() };
+    check_foreign_operand( members, listed, "std::list" );
+    // sorted, in another integer type
+    std::deque<std::uint64_t> const wide{ members.begin(), members.end() };
+    check_foreign_operand( members, wide, "std::deque<uint64_t>" );
+    // few keys: probed one by one
+    std::set<std::uint32_t> const few{ keys.begin(), keys.begin() + 40 };
+    std::list<std::uint32_t> const few_listed{ keys.begin(), keys.begin() + 40 };
+    check_foreign_operand( few, few_listed, "short std::list" );
 }
 
 } // namespace

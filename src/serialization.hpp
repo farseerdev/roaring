@@ -1,6 +1,6 @@
 #pragma once
 
-// Out-of-line definitions of frsr::roaring::bitmap's serialization members.
+// Definitions of frsr::roaring::bitmap's serialization members.
 // Three formats: the standard Roaring portable format (portable_serialize /
 // portable_deserialize, container-level and interoperable with CRoaring), the
 // add()-replay format (serialize_to_vm_vector / deserialize_from_vm_vector) and
@@ -10,8 +10,7 @@
 // frozen_container_kind, frozen_view), the magic constants and the payload-layout
 // helpers stay declared in the bitmap class; only the function bodies live here.
 //
-// Includes bitmap.hpp so it is self-contained; the include cycle is broken by
-// #pragma once (bitmap.hpp pulls this in after the class is complete).
+// Internal to the library: bitmap_definitions.hpp includes it. It includes bitmap.hpp so it is self-contained.
 
 #include <frsr/roaring/bitmap.hpp>
 #include <frsr/roaring/containers.hpp>

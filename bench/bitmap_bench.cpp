@@ -1,4 +1,4 @@
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/ranked_view.hpp>
 #include <frsr/roaring/shared_bitmap.hpp>
 

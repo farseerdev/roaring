@@ -10,7 +10,7 @@
 // `subtract_keeping_runs` keeps the runs while they are the smallest form.
 
 #include "bitmap_definitions.hpp"
-#include <frsr/roaring/container_ops.hpp>
+#include "container_ops.hpp"
 
 #include <gtest/gtest.h>
 

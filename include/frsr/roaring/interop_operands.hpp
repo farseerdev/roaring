@@ -16,7 +16,7 @@
 // owning a copy. A piece is only ever the right-hand operand of a const kernel or of a combine that builds its
 // result in fresh storage, so no handle that aliases the operand is ever stored in a bitmap.
 
-#include <frsr/roaring/bitset_ops.hpp>
+#include <frsr/roaring/popcount_words.hpp>
 #include <frsr/roaring/container_handle.hpp>
 #include <frsr/roaring/run.hpp>
 #include <frsr/roaring/run_container.hpp>
@@ -356,7 +356,7 @@ struct complement_intervals {
 // (of any word width: the bits are read as bytes), and a contiguous run of keys of the bitmap's key type,
 // declared sorted or not. Any other operand (a std::bitset, a dynamic bit-set, a key range that is not
 // contiguous or holds another integer type, a bit string reached through based_bits) still goes through the
-// engine itself, which needs the internal src/bitmap_definitions.hpp when the bitmap is compiled in the library.
+// engine itself, whose walks the calling program instantiates and which calls the library for the containers.
 
 enum class interop_op : std::uint8_t {
     and_with, or_with, andnot_with, xor_with,

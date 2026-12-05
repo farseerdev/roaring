@@ -2,6 +2,7 @@
 
 #include <frsr/roaring/containers.hpp>
 #include <frsr/roaring/hw_info.hpp>
+#include <frsr/roaring/popcount_words.hpp>
 
 #if defined( __x86_64__ ) || defined( _M_X64 )
 #include <immintrin.h>
@@ -78,13 +79,6 @@ FRSR_ROARING_X86_V4_KERNEL
 FRSR_ROARING_X86_V4_KERNEL
 inline void or_words_inplace_v4( std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
     for ( std::size_t i{ 0 }; i < n; ++i ) { a[ i ] |= b[ i ]; }
-}
-
-FRSR_ROARING_X86_V4_KERNEL
-[[nodiscard]] inline std::size_t popcount_words_v4( std::uint64_t const * const words, std::size_t const n ) noexcept {
-    std::size_t cardinality{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
-    return cardinality;
 }
 
 FRSR_ROARING_X86_V4_KERNEL
@@ -195,19 +189,6 @@ FRSR_ROARING_X86_V4_KERNEL
     std::size_t count{ 0 };
     for ( std::size_t i{ 0 }; i < n; ++i ) { count += static_cast<std::size_t>( ( words[ i ] != 0 ) & ( words[ i ] != ~std::uint64_t{ 0 } ) ); }
     return count;
-}
-
-// Set-bit count of `n` words: one VPOPCNTQ per register on the AVX-512 tier, elsewhere the plain loop.
-// [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_compute_cardinality
-[[nodiscard]] inline std::size_t popcount_words( std::uint64_t const * const words, std::size_t const n ) noexcept {
-#if FRSR_ROARING_X86_V4
-    if ( have_x86_v4() ) [[likely]] {
-        return popcount_words_v4( words, n );
-    }
-#endif
-    std::size_t cardinality{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
-    return cardinality;
 }
 
 // Copies `n` words and returns their set-bit count, in one pass: the AVX-512 tier counts with VPOPCNTQ as it copies,
