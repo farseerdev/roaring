@@ -6,7 +6,7 @@
 // through the private include directory of their targets.
 
 #include <frsr/roaring/bitmap.hpp>
-#include <frsr/roaring/bitset_ops.hpp>
+#include "bitset_ops.hpp"
 #include "array_ops.hpp"
 #include "run_ops.hpp"
 #include "container_ops.hpp"
@@ -2832,6 +2832,160 @@ bool FRSR_ROARING_BITMAP::interop_test( detail::interop_op const op, detail::ope
             default: std::unreachable();
         }
     } );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::and_many_emit_blocks( handle_type const & acc, chunk_type const chunk, block_sink const & f ) -> void {
+    constexpr std::size_t block{ and_many_block_values };
+    constexpr bool        vector_decode{ std::is_same_v<key_type, std::uint32_t> };
+    constexpr std::size_t slice_words{ vector_decode ? 64U : 4U };
+    constexpr std::size_t capacity{ slice_words * 64U + block + 64U };  // a slice's values, the carry, and the extractor's slack
+    auto const base{ layout_type::compose( chunk, 0 ) };
+    std::array<key_type, capacity> buffer;
+    if ( acc.holds_array() ) {
+        auto const & values{ acc.as_array().values };
+        auto const   n{ static_cast<std::size_t>( values.size() ) };
+        for ( std::size_t at{ 0 }; at < n; at += block ) {
+            auto const m{ std::min( block, n - at ) };
+            for ( std::size_t j{ 0 }; j < m; ++j ) {
+                buffer[ j ] = base + static_cast<key_type>( values[ at + j ] );
+            }
+            f( std::span<key_type const>{ buffer.data(), m } );
+        }
+    } else if ( acc.holds_run() ) {
+        // only a lone operand's own container reaches here: the walk expands a run seed
+        std::size_t fill{ 0 };
+        for ( auto const & run : acc.as_run().runs ) {
+            auto value    { static_cast<std::uint32_t>( run.begin ) };
+            auto remaining{ static_cast<std::size_t>( run.end - run.begin ) + 1U };
+            while ( remaining != 0 ) {
+                auto const n{ std::min( remaining, block - fill ) };
+                for ( std::size_t j{ 0 }; j < n; ++j ) {
+                    buffer[ fill + j ] = base + static_cast<key_type>( value + j );
+                }
+                fill      += n;
+                value     += static_cast<std::uint32_t>( n );
+                remaining -= n;
+                if ( fill == block ) {
+                    f( std::span<key_type const>{ buffer.data(), block } );
+                    fill = 0;
+                }
+            }
+        }
+        if ( fill != 0 ) {
+            f( std::span<key_type const>{ buffer.data(), fill } );
+        }
+    } else {
+        auto const & words{ acc.as_bitset().words.as_array() };
+        std::size_t fill{ 0 };
+        for ( std::size_t w{ 0 }; w < layout_type::word_count; w += slice_words ) {
+            auto const slice_base{ base + static_cast<key_type>( w << 6U ) };
+            key_type * out{ buffer.data() + fill };
+            if constexpr ( vector_decode ) {
+                out = detail::extract_setbits_uint32( words.data() + w, slice_words, out, buffer.data() + capacity, slice_base );
+            } else {
+                for ( std::size_t k{ 0 }; k < slice_words; ++k ) {
+                    auto word{ words[ w + k ] };
+                    auto const word_base{ slice_base + static_cast<key_type>( k << 6U ) };
+                    while ( word != 0 ) {
+                        *out++ = word_base + static_cast<key_type>( std::countr_zero( word ) );
+                        word &= word - 1U;
+                    }
+                }
+            }
+            fill = static_cast<std::size_t>( out - buffer.data() );
+            std::size_t at{ 0 };
+            for ( ; fill - at >= block; at += block ) {
+                f( std::span<key_type const>{ buffer.data() + at, block } );
+            }
+            if ( at != 0 ) {
+                std::copy( buffer.begin() + at, buffer.begin() + fill, buffer.begin() );
+                fill -= at;
+            }
+        }
+        if ( fill != 0 ) {
+            f( std::span<key_type const>{ buffer.data(), fill } );
+        }
+    }
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::demote_sparse_bitset( handle_type & container, chunk_store_type & store ) -> void {
+    if ( container.holds_bitset() ) {
+        auto const cardinality{ container.cardinality() };
+        if ( cardinality == 0 ) {
+            store.try_retire( std::move( container ) );
+            container = handle_type{};
+        } else if ( cardinality < array_to_bitset_threshold ) {
+            auto array{ detail::array_from_bitset<layout_type, CowPolicy>(
+                std::as_const( container ).as_bitset(),
+                cardinality,
+                store.take_retired( detail::container_kind::array )
+            ) };
+            store.try_retire( std::move( container ) );
+            container = std::move( array );
+        }
+    }
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+template <typename Store>
+auto FRSR_ROARING_BITMAP::intersect_run_bitset_by_coverage( handle_type const & run_side, handle_type const & bitset_side, Store & store ) -> handle_type {
+    auto const run_cardinality{ detail::container_size( run_side ) };
+    if ( run_cardinality >= layout_type::low_domain_size / 2U ) {
+        // Runs covering at least half the domain (incl. the full-domain run — CRoaring's run_container_is_full
+        // short-circuit): clone the bitset payload and clear only the gaps, with the cardinality maintained by
+        // subtraction. The masked fill costs per covered word, this form per gap word plus one 8 KB copy; measured
+        // on 64 runs the two tie at half coverage and this form wins 40 % at three quarters.
+        auto container{ detail::intersect_run_bitset_dense_runs<layout_type, CowPolicy>(
+            run_side.as_run(),
+            bitset_side.as_bitset(),
+            detail::container_size( bitset_side ),
+            store.take_retired( detail::container_kind::bitset )
+        ) };
+        if constexpr ( uses_default_container_set ) {
+            return container;
+        } else {
+            return optimize_container_for_policy( std::move( container ) );
+        }
+    }
+    if ( run_cardinality < array_to_bitset_threshold ) {
+        // Sparse runs (result ⊆ runs, guaranteed under the array threshold): extract directly into an array — the
+        // full-block fill reads/writes all words regardless of run coverage.
+        return detail::intersect_run_bitset_sparse<layout_type, CowPolicy>(
+            run_side.as_run(),
+            bitset_side.as_bitset(),
+            static_cast<std::uint32_t>( std::min( run_cardinality, detail::container_size( bitset_side ) ) ),
+            store.take_retired( detail::container_kind::array )
+        );
+    }
+    // Many runs covering 3/16 to 7/16 of the domain: clone, clear the gaps and recount once. The masked fill grows
+    // with the covered words (a mask setup, a store and a popcount each, per run); this form costs a block copy, the
+    // gap stores and one vector recount, flat across that range. Below it the fill's covered words cost less than
+    // the copy and recount, and on 64 runs the per-gap clears of this form lose from 7/16 on; from half coverage
+    // the subtracting clone above serves.
+    if ( run_side.as_run().runs.size() > 32U &&
+         run_cardinality >= layout_type::low_domain_size * 3U / 16U &&
+         run_cardinality <  layout_type::low_domain_size * 7U / 16U ) {
+        auto container{ detail::intersect_run_bitset_clone_and_recount<layout_type, CowPolicy>(
+            run_side.as_run(),
+            bitset_side.as_bitset(),
+            store.take_retired( detail::container_kind::bitset )
+        ) };
+        if constexpr ( uses_default_container_set ) {
+            return container;
+        } else {
+            return optimize_container_for_policy( std::move( container ) );
+        }
+    }
+    // Dense runs: materialize into a (retired or fresh) bitset. NOT demoted: chained folds keep re-intersecting
+    // runs against the SAME accumulator, and a demoted array accumulator loses the dense word-masked arm on every
+    // subsequent pair.
+    return intersect_run_bitset_for_policy(
+        run_side.as_run(),
+        bitset_side.as_bitset(),
+        store.take_retired( detail::container_kind::bitset )
+    );
 }
 
 } // namespace frsr::roaring

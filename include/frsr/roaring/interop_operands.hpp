@@ -16,7 +16,7 @@
 // owning a copy. A piece is only ever the right-hand operand of a const kernel or of a combine that builds its
 // result in fresh storage, so no handle that aliases the operand is ever stored in a bitmap.
 
-#include <frsr/roaring/bitset_ops.hpp>
+#include <frsr/roaring/popcount_words.hpp>
 #include <frsr/roaring/container_handle.hpp>
 #include <frsr/roaring/run.hpp>
 #include <frsr/roaring/run_container.hpp>

@@ -532,6 +532,7 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
         bench/bitmap_bench.cpp
     )
     target_link_libraries(frsr_roaring_bench PRIVATE frsr_roaring)
+    frsr_roaring_see_definitions(frsr_roaring_bench)
     frsr_roaring_cxx_standard(frsr_roaring_bench)
     if(TARGET roaring)
         target_link_libraries(frsr_roaring_bench PRIVATE roaring)
