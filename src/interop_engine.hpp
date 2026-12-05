@@ -6,7 +6,7 @@
 // is internal to the library: only src/ files and the tests that instantiate other bitmaps include it.
 
 #include <frsr/roaring/bitmap.hpp>
-#include <frsr/roaring/container_ops.hpp>
+#include "container_ops.hpp"
 
 namespace frsr::roaring::detail {
 

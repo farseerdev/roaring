@@ -9,7 +9,7 @@
 #include <frsr/roaring/bitset_ops.hpp>
 #include <frsr/roaring/array_ops.hpp>
 #include <frsr/roaring/run_ops.hpp>
-#include <frsr/roaring/container_ops.hpp>
+#include "container_ops.hpp"
 #include "interop_engine.hpp"
 #include "serialization.hpp"
 

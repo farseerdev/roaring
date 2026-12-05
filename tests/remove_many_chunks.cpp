@@ -5,7 +5,7 @@
 // plain sorted value lists.
 
 #include "bitmap_definitions.hpp"
-#include <frsr/roaring/container_ops.hpp>
+#include "container_ops.hpp"
 
 #include <gtest/gtest.h>
 
