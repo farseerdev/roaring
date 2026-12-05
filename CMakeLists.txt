@@ -360,20 +360,21 @@ endif()
 
 frsr_roaring_cxx_standard(frsr_roaring)
 
-# The headers carry most of the implementation, including kernels whose bodies
-# are selected by the instruction-set macros (__SSE4_2__, __AVX2__, ...). Every
-# translation unit that includes them instantiates its own copies, and the linker
-# keeps one arbitrary copy of each inline function or template. A consumer compiled
+# The set operations, the container kernels and the interop engine's container-level members are compiled into the
+# library only. The headers still carry the container types and the handle over them, the chunk table, the one-key
+# operations, the set-bit count and the walks over an operand, and some of that code is selected by the
+# instruction-set macros (__SSE4_2__, __AVX2__, ...). Every translation unit that includes them instantiates its own
+# copies, and the linker keeps one arbitrary copy of each inline function or template. A consumer compiled
 # with different instruction-set options than the library therefore sees different
 # definitions of the same entities (an ODR violation) and may end up running either
 # copy. The options that decide those #if paths are thus a usage requirement: PUBLIC,
 # and in every configuration, so the tests and benchmarks built in any configuration
-# compile the same kernels as the library. Only additive feature options are used
+# compile the same code as the library. Only additive feature options are used
 # (no -march/-mtune), so a consumer's own target selection is not overridden. The top-level build names the target
 # CPU itself (above), which covers these, so it does not add them.
 # The kernels are written in gnu vector extensions and dispatched through
 # per-function target attributes, which Microsoft's compiler provides no form of,
-# so it cannot compile these headers at all. Say that here rather than through a
+# so it cannot compile the library or these headers at all. Say that here rather than through a
 # few hundred syntax errors; on Windows, configure with clang-cl.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     message(FATAL_ERROR "frsr::roaring needs Clang, clang-cl or GCC. Microsoft's cl.exe is not supported.")
@@ -628,6 +629,7 @@ if(FRSR_ROARING_BUILD_TESTS)
     endif()
     set(_frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring_tests>")
     list(PREPEND _frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring>")
+    list(APPEND _frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring_consumer_tests>")
     if(TARGET frsr_roaring_croaring_crosscheck)
         list(APPEND _frsr_roaring_census_objects "$<TARGET_OBJECTS:frsr_roaring_croaring_crosscheck>")
     endif()
