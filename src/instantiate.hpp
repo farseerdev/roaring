@@ -20,4 +20,4 @@
         frsr::roaring::default_container_set<KEY>, \
         frsr::roaring::detail::COW, \
         frsr::roaring::detail::RUN_SELECTION \
-    >::combine<frsr::roaring::detail::set_operation::bit_and, false>( bitmap const &, bitmap * ) -> bitmap &
+    >::combine<frsr::roaring::detail::set_operation::bit_and, false>( bitmap const &, bitmap * ) -> bitmap &;     template struct frsr::roaring::detail::interop_engine<         frsr::roaring::bitmap<             KEY,             frsr::roaring::default_container_set<KEY>,             frsr::roaring::detail::COW,             frsr::roaring::detail::RUN_SELECTION         >     >

@@ -1205,8 +1205,6 @@ public:
     // SHARED container: the clone is a full read+write of the payload that the materializing combine
     // never pays. Same rule as the general spine's mutate_left (combine()). When `lazy`, bitset
     // cardinalities are left stale (see union_merge).
-    // inline: the interop engine, instantiated in a program that applies an operand the library does not hold, calls it
-    // too, and an always_inline function whose body is not in the program cannot be called at all.
     [[ gnu::always_inline ]] inline void union_same_key(
         detail::chunk_store<layout_type, CowPolicy> & store,
         handle_type & left_container,
@@ -1370,8 +1368,6 @@ public:
     // by flipping the bits in its own words, with the cardinality kept exact. Everything else is computed into
     // a new container.
     // [croaring-ref] deps/croaring/src/containers/containers.c:container_ixor
-    // inline: the interop engine, instantiated in a program that applies an operand the library does not hold, calls it
-    // too, and an always_inline function whose body is not in the program cannot be called at all.
     [[ gnu::always_inline ]] inline void xor_same_key(
         detail::chunk_store<layout_type, CowPolicy> & store,
         handle_type & left_container,
@@ -2844,6 +2840,9 @@ private:
 
 } // namespace frsr::roaring
 
+// The walks of a bitmap against an operand the library holds no compiled form for are templates that the program
+// instantiates; they call the library for everything below the operand.
+#include <frsr/roaring/interop.hpp>
 
 // The bitmaps the library holds compiled: every key width, copy-on-write policy and run selection policy
 // over the default container set. The set is closed: any other bitmap has no definitions to link against.
