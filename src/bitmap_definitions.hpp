@@ -7,7 +7,7 @@
 
 #include <frsr/roaring/bitmap.hpp>
 #include <frsr/roaring/bitset_ops.hpp>
-#include <frsr/roaring/array_ops.hpp>
+#include "array_ops.hpp"
 #include "run_ops.hpp"
 #include "container_ops.hpp"
 #include "interop_engine.hpp"
