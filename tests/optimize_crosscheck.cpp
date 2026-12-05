@@ -4,7 +4,7 @@
 // The chunks are scattered and run-shaped arrays, dense and run-shaped bitsets, run containers that values were
 // added to after they became runs, and the shapes at each rule's size boundary.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <roaring/roaring.h>
 

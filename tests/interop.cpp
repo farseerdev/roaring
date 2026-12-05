@@ -1,7 +1,7 @@
 // Operations of a bitmap against operands that are not bitmaps (keys in a span or any range, std::bitset,
 // dynamic bit-sets, raw bit words, key intervals), checked against a std::set oracle.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

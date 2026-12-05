@@ -8,7 +8,7 @@
 
 #include "allocation_fault.hpp"
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

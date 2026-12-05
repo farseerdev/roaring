@@ -4,7 +4,7 @@
 // copy that shares it still does. The cases follow CRoaring's own run_optimize tests (array to run, array to
 // itself, bitset to itself, bitset to run, run to itself), plus the size boundaries of each rule.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include "allocation_fault.hpp"
 

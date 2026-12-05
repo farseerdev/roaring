@@ -12,7 +12,7 @@
 #include "allocation_fault.hpp"
 #include "view_support.hpp"
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

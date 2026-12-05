@@ -10,6 +10,7 @@
 // ThreadSanitizer: a race on lazily built state shows up there even when every
 // answer happens to be right.
 
+#include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
 #include <atomic>

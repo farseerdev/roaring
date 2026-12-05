@@ -7,6 +7,7 @@
 // The oracle is a sorted std::vector; probes are members, neighbours of members,
 // values in absent chunks, and the key-domain edges.
 
+#include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
 namespace {

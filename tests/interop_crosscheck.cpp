@@ -2,6 +2,7 @@
 // must be those CRoaring gives for the same operands (built into a bitmap of its own, or through its native
 // range functions).
 
+#include "bitmap_definitions.hpp"
 #include "interop_support.hpp"
 
 #include <gtest/gtest.h>

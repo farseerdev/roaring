@@ -4,7 +4,7 @@
 // down, which has to read word 0 as well; the reference library's bitset maximum never reads it, so the answers
 // here are those of the sorted vector, not of that library.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

@@ -1,6 +1,7 @@
 // The exception specifications of the bitmap operations under the allocation policy in force (noexcept_checks.hpp
 // asserts them at compile time), and that the operations that never allocate behave.
 
+#include "bitmap_definitions.hpp"
 #include "noexcept_checks.hpp"
 
 #include <gtest/gtest.h>

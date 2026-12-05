@@ -3,7 +3,7 @@
 // has no chunk left the rest of the left table is kept as it stands. The count of the bitmap stays exact through
 // all of them, for the narrow chunk keys of a flat table and the wide ones of a tree.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

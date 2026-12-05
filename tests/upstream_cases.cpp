@@ -11,7 +11,7 @@
 // either run-selection policy: the lazy one picks containers as the reference does, so the assertions on a
 // container's kind are made with it only.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/ranked_view.hpp>
 
 #include "allocation_fault.hpp"

@@ -6,7 +6,7 @@
 // themselves are checked against a sorted-vector oracle, as the other interop tests do (interop.cpp has the
 // per-operation matrix; this file has the properties that matrix cannot see).
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/bitmap_view.hpp>
 
 #include <gtest/gtest.h>

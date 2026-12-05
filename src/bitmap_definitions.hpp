@@ -1,9 +1,9 @@
 #pragma once
 
-// Out-of-class definitions of the bitmap members that are too large to inline into a caller. They are
-// compiled once, into the library, for the instantiations bitmap.hpp declares extern; a program that
-// instantiates any other bitmap includes this header (bitmap.hpp does it itself under
-// FRSR_ROARING_WITH_DEFINITIONS).
+// Out-of-class definitions of the bitmap members that are too large to inline into a caller. This header is
+// internal to the library: it is compiled once, in src/, for the instantiations bitmap.hpp declares extern. The
+// tests and benchmarks that instantiate any other bitmap (another key type, container set or policy) include it
+// through the private include directory of their targets.
 
 #include <frsr/roaring/bitmap.hpp>
 #include <frsr/roaring/bitset_ops.hpp>

@@ -6,7 +6,7 @@
 // chunk are folded as well: a bitset-with-bitset step that completes the chunk ends in the full run, a step of an
 // array or a run that completes a bitset ends in a bitset.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <roaring/roaring.h>
 

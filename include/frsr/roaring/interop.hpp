@@ -25,7 +25,7 @@
 // Keys of the operand that the bitmap's key type cannot hold are not members: they match nothing, and make
 // is_superset_of / equals false. All const operations are pure reads.
 
-// Included by bitmap.hpp, after the class.
+// Included by src/bitmap_definitions.hpp, after the ops headers.
 #include <frsr/roaring/interop_operands.hpp>
 
 namespace frsr::roaring::detail {

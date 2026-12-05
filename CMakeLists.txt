@@ -399,10 +399,11 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "
 endif()
 
 # Tests and benchmarks exercise instantiations the library does not hold (other key types, container sets and
-# policies), so they see the member definitions as well. The instantiations the library holds are still
-# declared extern and called, not compiled again.
+# policies), so their sources include the internal member definitions (src/bitmap_definitions.hpp) through a
+# private include directory. The instantiations the library holds are still declared extern and called, not
+# compiled again.
 function(frsr_roaring_see_definitions target)
-    target_compile_definitions(${target} PRIVATE FRSR_ROARING_WITH_DEFINITIONS=1)
+    target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endfunction()
 
 if(FRSR_ROARING_BUILD_TESTS)

@@ -8,7 +8,7 @@
 // What may run between the folds and the finisher is documented on bulk_or_intermediate: further folds,
 // every in-place update, and contains(). The other reads need the finished bitmap.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

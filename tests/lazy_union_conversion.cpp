@@ -5,7 +5,7 @@
 // after bulk_or_repair_after_lazy a chunk is an array below the array limit, otherwise a bitset, and a chunk that a
 // full-domain run reached is that run.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 

@@ -185,24 +185,22 @@ not compile.
 `bitmap` is split in two. The headers a program includes (`<frsr/roaring/bitmap.hpp>`) declare the class and
 define only what has to inline into a caller: `contains`, `add`, `remove` of one key, the iterators, the size
 queries and the thin templates that adapt a caller's range or operand. The set operations, conversions,
-merges, range updates, optimization, serialization and the interop engine are defined in
-`<frsr/roaring/bitmap_definitions.hpp>`, which a program does not parse or instantiate: the library
-(`frsr_roaring`, a static library) holds them compiled for every key width (`uint16_t`, `uint32_t`,
-`uint64_t`), every copy-on-write policy (value, atomic refcount, unsynchronized refcount) and both run
-selection policies, over the default container set. `bitmap.hpp` declares those instantiations `extern`.
+merges, range updates, optimization, serialization and the interop engine are defined in the library's own
+sources (`src/bitmap_definitions.hpp`, which is not installed): the library (`frsr_roaring`, a static library)
+holds them compiled for every key width (`uint16_t`, `uint32_t`, `uint64_t`), every copy-on-write policy
+(value, atomic refcount, unsynchronized refcount) and both run selection policies, over the default container
+set. `bitmap.hpp` declares those instantiations `extern`. That set of 18 bitmaps is closed: a bitmap of another
+key type, container set or policy has no definitions to link against. The tests and benchmarks that need one
+include the internal header through the private include directory of their targets.
 
 A program compiles the declarations and the inline fast paths and links `frsr::roaring`.
 
 Which operands reach the compiled interop code: a `key_range`, a `bit_words` of any word width, a
 contiguous range of `key_type` (also as `sorted_keys`), and a `typed_view` of a bitmap of the same instantiation
-(`view_of( bitmap )`, the operand to use for a bitmap other threads read: it writes nothing the bitmap owns). Every other operand (a `std::bitset`, a dynamic
-bit-set, a range of another integer type or one that is not contiguous, `based_bits`) is applied by the
-engine in the calling translation unit.
-
-A bitmap that the library does not hold (another key type, container set or policy), and an operand of the
-last kind above, needs the definitions in the program. Include `<frsr/roaring/bitmap_definitions.hpp>`, or define
-`FRSR_ROARING_WITH_DEFINITIONS` before `bitmap.hpp`: the program then instantiates what it uses
-and still calls the library for the instantiations it holds.
+(`view_of( bitmap )`, the operand to use for a bitmap other threads read: it writes nothing the bitmap owns). Every
+other operand (a `std::bitset`, a dynamic bit-set, a range of another integer type or one that is not contiguous,
+`based_bits`) is applied by the engine in the calling translation unit, which needs the internal definitions
+as well, so such an operand is available to the library's own tests and benchmarks and not to an external program.
 
 The library honours the toolchain's link-time optimization: set `CMAKE_INTERPROCEDURAL_OPTIMIZATION`
 (or `-flto` / `-flto=thin` in the flags, with the matching archiver) for the library and for the programs that

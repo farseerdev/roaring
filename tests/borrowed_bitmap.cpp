@@ -4,7 +4,7 @@
 // round-trip. The frozen buffer stands in for the read-only mmapped master;
 // byte-level snapshots (not page protection) assert it is never written.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/persistent_bitmap.hpp>
 
 #include <gtest/gtest.h>

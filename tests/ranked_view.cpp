@@ -1,6 +1,7 @@
 // The ranked frozen image: count_below / index_of / select / iteration against a sorted vector, over every container
 // kind and chunk layout; the format's validation; version 1 images still open; the file-mapped round trip.
 
+#include "bitmap_definitions.hpp"
 #include "ranked_view_support.hpp"
 
 #include <frsr/roaring/persistent_bitmap.hpp>

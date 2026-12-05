@@ -3,7 +3,7 @@
 // appenders. Entries are identified by the single value their handle holds.
 #include "allocation_fault.hpp"
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/chunk_tree.hpp>
 #include <frsr/roaring/container_handle.hpp>
 #include <frsr/roaring/container_ops.hpp>

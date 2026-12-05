@@ -4,7 +4,7 @@
 // everything is dropped, and a copy that shares the chunk keeps all of its values. Contents are checked against
 // plain sorted value lists.
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 #include <frsr/roaring/container_ops.hpp>
 
 #include <gtest/gtest.h>

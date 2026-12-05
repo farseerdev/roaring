@@ -356,7 +356,7 @@ struct complement_intervals {
 // (of any word width: the bits are read as bytes), and a contiguous run of keys of the bitmap's key type,
 // declared sorted or not. Any other operand (a std::bitset, a dynamic bit-set, a key range that is not
 // contiguous or holds another integer type, a bit string reached through based_bits) still goes through the
-// engine itself, which needs bitmap_definitions.hpp when the bitmap is compiled in the library.
+// engine itself, which needs the internal src/bitmap_definitions.hpp when the bitmap is compiled in the library.
 
 enum class interop_op : std::uint8_t {
     and_with, or_with, andnot_with, xor_with,

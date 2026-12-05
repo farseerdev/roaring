@@ -4,7 +4,7 @@
 // ends are 64-bit on both sides (key_range here, the uint64_t range functions there), so ends past 2^32 are among them:
 // both must clip them to 2^32 (CRoaring 5.5.5 does since its fix for wrapped range ends).
 
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <roaring/roaring.h>
 

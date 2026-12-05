@@ -1,4 +1,4 @@
-#include <frsr/roaring/bitmap.hpp>
+#include "bitmap_definitions.hpp"
 
 #include <gtest/gtest.h>
 #include <roaring/roaring64.h>

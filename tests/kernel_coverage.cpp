@@ -5,6 +5,7 @@
 // Contents are compared, never container kinds: the kind a result settles in is a
 // property of the implementation (validate() checks it is a legal one).
 
+#include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
 #include <bit>
