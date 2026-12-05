@@ -11,7 +11,7 @@
 #include <frsr/roaring/run_ops.hpp>
 #include <frsr/roaring/container_ops.hpp>
 #include "interop_engine.hpp"
-#include <frsr/roaring/serialization.hpp>
+#include "serialization.hpp"
 
 #define FRSR_ROARING_BITMAP bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>
 #define FRSR_ROARING_BITMAP_TEMPLATE \
