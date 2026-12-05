@@ -193,17 +193,17 @@ template <typename Layout, typename CowPolicy>
 }
 
 template <typename Layout, typename CowPolicy>
-[[nodiscard]] inline typename Layout::next_type container_next_after(
+[[ nodiscard, gnu::always_inline ]] inline typename Layout::next_type container_next_after(
     container_handle<Layout, CowPolicy> const & container,
     typename Layout::low_type const value,
     std::uint32_t & position
 ) noexcept {
-    return container.visit( [ value, &position ]( auto const & current ) noexcept { return current.next_after( value, position ); } );
+    return container.visit_inline( [ value, &position ]( auto const & current ) noexcept { return current.next_after( value, position ); } );
 }
 
 template <typename Layout, typename CowPolicy, typename F>
-inline void container_for_each( container_handle<Layout, CowPolicy> const & container, F && f ) {
-    container.visit( [&]( auto const & current ) { current.for_each( std::forward<F>( f ) ); } );
+[[ gnu::always_inline ]] inline void container_for_each( container_handle<Layout, CowPolicy> const & container, F && f ) {
+    container.visit_inline( [&]( auto const & current ) { current.for_each( std::forward<F>( f ) ); } );
 }
 
 // Gives the container's payload slack back to the allocator, returning the bytes

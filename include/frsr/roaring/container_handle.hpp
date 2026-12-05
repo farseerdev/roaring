@@ -300,6 +300,16 @@ public:
 
     template <typename F> decltype( auto ) visit( F && f );
     template <typename F> decltype( auto ) visit( F && f ) const;
+    // visit() for a caller that runs once a value (an iterator's step): always inlined, so the step is the
+    // dispatch on the kind and the container's own few instructions, with no call.
+    template <typename F> [[ gnu::always_inline ]] decltype( auto ) visit_inline( F && f ) const {
+        switch ( kind_ ) {
+            case container_kind::array : return f( as_array () );
+            case container_kind::run   : return f( as_run   () );
+            case container_kind::bitset: return f( as_bitset() );
+        }
+        std::unreachable();
+    }
 
     // ---- factories ---------------------------------------------------------
 
