@@ -1258,29 +1258,32 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto ref{ result.as_run() };
     ref.runs.resize_uninitialized( static_cast<std::uint32_t>( run_count ) );
     auto * const runs{ ref.runs.data() };
-    auto const last_word{ words.size() - 1U };
+    // The word position is a 32-bit count: on AArch64 the loops that step over empty and full words are faster so
+    // than with a 64-bit position.
+    auto const last_word{ static_cast<std::uint32_t>( words.size() - 1U ) };
+    auto const * const data{ words.data() };
     auto n{ std::size_t{ 0 } };
-    auto word_index{ std::size_t{ 0 } };
-    auto word{ words[ 0 ] };
+    std::uint32_t word_index{ 0 };
+    auto word{ data[ 0 ] };
     for ( ;; ) {
         while ( word == 0 && word_index < last_word ) {
-            word = words[ ++word_index ];
+            word = data[ ++word_index ];
         }
         if ( word == 0 ) {
             break;
         }
-        auto const begin{ word_index * 64U + static_cast<std::size_t>( std::countr_zero( word ) ) };
+        auto const begin{ word_index * 64U + static_cast<std::uint32_t>( std::countr_zero( word ) ) };
         // The bits below the run's start set too, so the run ends at the first clear bit of what follows.
         auto filled{ word | ( word - 1U ) };
         while ( filled == all_ones && word_index < last_word ) {
-            filled = words[ ++word_index ];
+            filled = data[ ++word_index ];
         }
         if ( filled == all_ones ) {
             runs[ n ] = { static_cast<low_type>( begin ), std::numeric_limits<low_type>::max() };
             ++n;
             break;
         }
-        auto const end{ word_index * 64U + static_cast<std::size_t>( std::countr_zero( ~filled ) ) };
+        auto const end{ word_index * 64U + static_cast<std::uint32_t>( std::countr_zero( ~filled ) ) };
         runs[ n ] = { static_cast<low_type>( begin ), static_cast<low_type>( end - 1U ) };
         ++n;
         word = filled & ( filled + 1U );
