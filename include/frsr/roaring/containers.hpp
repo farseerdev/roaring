@@ -201,9 +201,12 @@ template <typename Layout, typename CowPolicy>
     return container.visit_inline( [ value, &position ]( auto const & current ) noexcept { return current.next_after( value, position ); } );
 }
 
+// f( value ) for every value of the container, in order, as the whole value of the container's chunk (CRoaring's
+// container_iterate, which is given the chunk's first value as `base` and adds it to each value).
 template <typename Layout, typename CowPolicy, typename F>
-[[ gnu::always_inline ]] inline void container_for_each( container_handle<Layout, CowPolicy> const & container, F && f ) {
-    container.visit_inline( [&]( auto const & current ) { current.for_each( std::forward<F>( f ) ); } );
+[[ gnu::always_inline ]] inline void container_for_each( container_handle<Layout, CowPolicy> const & container, typename Layout::chunk_type const chunk, F && f ) {
+    auto const base{ Layout::chunk_base( chunk ) };
+    container.visit_inline( [&]( auto const & current ) { current.for_each( chunk, base, std::forward<F>( f ) ); } );
 }
 
 // Gives the container's payload slack back to the allocator, returning the bytes
@@ -310,7 +313,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
             out += count;
         }
     } else {
-        container_for_each<Layout>( container, [&]( typename Layout::low_type const value ) { *out++ = value; } );
+        container_for_each<Layout>( container, typename Layout::chunk_type{}, [&]( typename Layout::key_type const value ) { *out++ = static_cast<typename Layout::low_type>( value ); } );
     }
     array.sync_header();
     return result;
@@ -320,7 +323,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[nodiscard]] inline heap_vector<typename Layout::low_type> sorted_values_from_container( container_handle<Layout, CowPolicy> const & container ) {
     heap_vector<typename Layout::low_type> result;
     result.reserve( static_cast<std::uint32_t>( container_size<Layout>( container ) ) );
-    container_for_each<Layout>( container, [&]( typename Layout::low_type const value ) { result.push_back( value ); } );
+    container_for_each<Layout>( container, typename Layout::chunk_type{}, [&]( typename Layout::key_type const value ) { result.push_back( static_cast<typename Layout::low_type>( value ) ); } );
     return result;
 }
 
@@ -721,7 +724,7 @@ template <typename Layout, typename CowPolicy>
         return container.as_bitset().words.as_array();
     }
     word_array<Layout> words{};
-    container_for_each<Layout>( container, [&]( typename Layout::low_type const value ) {
+    container_for_each<Layout>( container, typename Layout::chunk_type{}, [&]( typename Layout::key_type const value ) {
         auto const word_index{ static_cast<std::size_t>( value ) >> 6U };
         auto const bit_index{ static_cast<unsigned>( value ) & 63U };
         words[ word_index ] |= std::uint64_t{ 1 } << bit_index;
