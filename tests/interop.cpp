@@ -1049,6 +1049,28 @@ TEST( InteropDomain, SixtyFourBitStringEndingAtTheTypeMaximum ) {
     EXPECT_EQ( bitmap.cardinality_in_range( 0, max ), 2 );   // [0, max): everything but max itself
 }
 
+// a chunk of sorted keys that holds as many distinct keys as an array container, one more and one fewer, each key listed twice
+TEST( InteropDeclaredSorted, ChunksAroundTheArrayLimitAreGathered ) {
+    using Bitmap = frsr::roaring::bitmap<std::uint32_t>;
+    for ( std::uint32_t const distinct : { 4095u, 4096u, 4097u, 4098u } ) {
+        std::vector<std::uint32_t> keys;
+        for ( std::uint32_t low{ 0 }; low < distinct; ++low ) { keys.insert( keys.end(), 2, ( 3u << 16 ) + low * 3 ); }
+        keys.push_back( 5u << 16 );
+        Bitmap bitmap;
+        bitmap.add_closed_range( 0, 7u << 16 );
+        auto copy{ bitmap };
+        copy.and_with( sorted_keys{ keys } );
+        Bitmap const expected{ keys };
+        EXPECT_EQ( expected.size(), distinct + 1 ) << distinct;
+        EXPECT_TRUE( copy == expected ) << distinct;
+        EXPECT_EQ( copy.validate(), nullptr ) << distinct;
+        EXPECT_EQ( bitmap.and_cardinality( sorted_keys{ keys } ), expected.size() ) << distinct;
+        copy = Bitmap{};
+        copy.or_with( sorted_keys{ keys } );
+        EXPECT_TRUE( copy == expected ) << distinct;
+    }
+}
+
 TEST( InteropDeclaredSorted, SortedKeysAreTrustedAndGroupedByChunk ) {
     using Bitmap = frsr::roaring::bitmap<std::uint32_t>;
     std::vector<std::uint32_t> keys;

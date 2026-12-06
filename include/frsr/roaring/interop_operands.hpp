@@ -584,26 +584,32 @@ private:
         bool        as_bitset{ false };
         low_type    previous{};
         auto        it{ cur_ };
+        // the array phase: a chunk with at most array_limit distinct keys, the common case
         for ( ; it != end_ && in_domain( *it ) ; ++it ) {
             auto const key{ static_cast<key_type>( *it ) };
             if ( Layout::chunk_key( key ) != chunk_ ) { break; }
             auto const low{ Layout::low_key( key ) };
             assert( count == 0 || !( low < previous ) );
             if ( count != 0 && low == previous ) { continue; }
+            if ( count == array_limit ) { as_bitset = true; break; }
             previous = low;
-            if ( !as_bitset && count == array_limit ) {
-                as_bitset = true;
-                words_.fill( 0 );
-                for ( std::size_t i{ 0 }; i < count; ++i ) {
-                    words_[ static_cast<std::size_t>( array_[ i ] ) >> 6U ] |= std::uint64_t{ 1 } << ( static_cast<unsigned>( array_[ i ] ) & 63U );
-                }
+            array_[ count++ ] = low;
+        }
+        if ( as_bitset ) {
+            // the key that did not fit is `*it`: the keys so far move into the bit string, which takes the rest
+            words_.fill( 0 );
+            for ( std::size_t i{ 0 }; i < count; ++i ) {
+                words_[ static_cast<std::size_t>( array_[ i ] ) >> 6U ] |= std::uint64_t{ 1 } << ( static_cast<unsigned>( array_[ i ] ) & 63U );
             }
-            if ( as_bitset ) {
+            for ( ; it != end_ && in_domain( *it ) ; ++it ) {
+                auto const key{ static_cast<key_type>( *it ) };
+                if ( Layout::chunk_key( key ) != chunk_ ) { break; }
+                auto const low{ Layout::low_key( key ) };
+                if ( low == previous ) { continue; }
+                previous = low;
                 words_[ static_cast<std::size_t>( low ) >> 6U ] |= std::uint64_t{ 1 } << ( static_cast<unsigned>( low ) & 63U );
-            } else {
-                array_[ count ] = low;
+                ++count;
             }
-            ++count;
         }
         group_end_ = it;
         built_ = true;
