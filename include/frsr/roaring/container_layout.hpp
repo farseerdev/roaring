@@ -48,6 +48,15 @@ struct default_layout {
         return static_cast<low_type>( value & low_mask );
     }
 
+    // The first value of a chunk.
+    static constexpr key_type chunk_base( chunk_type const chunk ) noexcept {
+        if constexpr ( key_bits == low_bits ) {
+            return key_type{ 0 };
+        } else {
+            return static_cast<key_type>( static_cast<key_type>( chunk ) << low_bits );
+        }
+    }
+
     static constexpr key_type compose( chunk_type const chunk, low_type const low ) noexcept {
         if constexpr ( key_bits == low_bits ) {
             return static_cast<key_type>( low );

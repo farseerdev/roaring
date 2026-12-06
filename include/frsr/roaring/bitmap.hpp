@@ -886,9 +886,7 @@ public:
         // chunk key defers the sort until a path needs it, and this is such a path.
         for ( auto at{ chunks_.begin() }; at != chunks_.end(); ++at ) {
             auto const chunk_key{ chunks_.key( at ) };
-            detail::container_for_each( chunks_.slot( at ), [&]( low_type const low ) {
-                f( layout_type::compose( chunk_key, low ) );
-            } );
+            detail::container_for_each( chunks_.slot( at ), chunk_key, f );
         }
     }
 
@@ -1006,7 +1004,8 @@ public:
                     entry.payload_count,
                     entry.cardinality
                 ) };
-                detail::container_for_each( container, [ & ]( low_type const low ) {
+                detail::container_for_each( container, chunk_type{}, [ & ]( key_type const value ) {
+                    auto const low{ static_cast<low_type>( value ) };
                     if ( low >= from_low ) {
                         emit( low );
                     }

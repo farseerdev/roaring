@@ -1346,11 +1346,22 @@ public:
         return values[ next ];
     }
 
+    // f( whole value ) for every value, in order; `base` is the first value of the chunk `chunk`. How the whole value is
+    // formed depends on the target, measured with a callback that adds the values together. AArch64 widens a 16-bit
+    // value one step at a time, so base and value are added in the key type, as CRoaring's array iteration does, and
+    // only the sum is widened. On x86-64 the 64-bit sum of the two widened parts takes fewer instructions, which is
+    // what the compiler makes of the chunk and the value composed in the loop.
     template <typename F>
-    void for_each( F && f ) const {
+    void for_each( [[ maybe_unused ]] typename Layout::chunk_type const chunk, [[ maybe_unused ]] typename Layout::key_type const base, F && f ) const {
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
         for ( auto const value : values ) {
-            f( value );
+            f( static_cast<typename Layout::key_type>( base + value ) );
         }
+#else
+        for ( auto const value : values ) {
+            f( Layout::compose( chunk, value ) );
+        }
+#endif
     }
 
     payload_vector_const_view<Layout, low_type, CowPolicy> values;
@@ -1658,10 +1669,8 @@ public:
     }
 
     template <typename F>
-    void for_each( F && f ) const {
-        for ( auto const value : values ) {
-            f( value );
-        }
+    void for_each( typename Layout::chunk_type const chunk, typename Layout::key_type const base, F && f ) const {
+        array_cref<Layout, CowPolicy>{ *handle_ }.for_each( chunk, base, std::forward<F>( f ) );
     }
 
     // Restores the header invariants (cardinality == count, endpoints ==
@@ -1749,12 +1758,18 @@ public:
         return runs[ next ].begin;
     }
 
+    // f( base + value ) for every value, in order. Each run is walked as a count of steps from its first value in the key
+    // type (the loop of CRoaring's run container), so the 16-bit position never wraps inside the loop and the loop has
+    // a trip count the compiler can vectorize.
     template <typename F>
-    void for_each( F && f ) const {
+    void for_each( typename Layout::chunk_type, typename Layout::key_type const base, F && f ) const {
+        using key_type = typename Layout::key_type;
         for ( auto const & current : runs ) {
-            for ( auto value{ current.begin }; ; ++value ) {
-                f( value );
-                if ( value == current.end ) {
+            auto const first { static_cast<key_type>( base + current.begin ) };
+            auto const length{ static_cast<key_type>( current.end - current.begin ) };
+            for ( key_type step{}; ; ++step ) {
+                f( static_cast<key_type>( first + step ) );
+                if ( step == length ) {
                     break;
                 }
             }
@@ -2043,7 +2058,7 @@ public:
     }
 
     template <typename F>
-    void for_each( F && f ) const { cref{ *handle_ }.for_each( std::forward<F>( f ) ); }
+    void for_each( typename Layout::chunk_type const chunk, typename Layout::key_type const base, F && f ) const { cref{ *handle_ }.for_each( chunk, base, std::forward<F>( f ) ); }
 
     void from_sorted_values( std::span<low_type const> const sorted_values ) {
         runs.clear();
@@ -2215,13 +2230,16 @@ public:
         return Layout::no_next;
     }
 
+    // f( base + value ) for every value, in order. The base of the word is added once per word, so each value costs the
+    // bit scan and one addition.
     template <typename F>
-    void for_each( F && f ) const {
+    void for_each( typename Layout::chunk_type, typename Layout::key_type const base, F && f ) const {
+        using key_type = typename Layout::key_type;
         for ( std::size_t index{ 0 }; index < words.size(); ++index ) {
             auto word{ words[ index ] };
+            auto const word_base{ static_cast<key_type>( base + ( index << 6U ) ) };
             while ( word != 0 ) {
-                auto const bit{ static_cast<std::size_t>( std::countr_zero( word ) ) };
-                f( static_cast<low_type>( ( index << 6U ) + bit ) );
+                f( static_cast<key_type>( word_base + static_cast<key_type>( std::countr_zero( word ) ) ) );
                 word &= word - 1U;
             }
         }
@@ -2348,7 +2366,7 @@ public:
     }
 
     template <typename F>
-    void for_each( F && f ) const { cref{ *handle_ }.for_each( std::forward<F>( f ) ); }
+    void for_each( typename Layout::chunk_type const chunk, typename Layout::key_type const base, F && f ) const { cref{ *handle_ }.for_each( chunk, base, std::forward<F>( f ) ); }
 
     // Marks the header endpoints stale after bulk word writes; the next
     // min_value()/max_value() read recomputes them.
