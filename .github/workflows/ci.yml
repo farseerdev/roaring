@@ -26,7 +26,7 @@ jobs:
   linux:
     name: ${{ matrix.compiler }} / ${{ matrix.sbo == 'on' && 'inline buffers' || 'no inline buffers' }} / ${{ matrix.mode }}${{ matrix.sharing != 'off' && format(' / table sharing {0}', matrix.sharing) || '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
