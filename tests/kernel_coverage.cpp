@@ -903,6 +903,43 @@ void bitset_demotion_case() {
 TEST( KernelCoverage, BitsetDemotion32 ) { bitset_demotion_case<Bitmap32>(); }
 TEST( KernelCoverage, BitsetDemotion64 ) { bitset_demotion_case<Bitmap64>(); }
 
+// Runs of lengths around the block the run decoder writes at a time (it writes a long run in blocks, the last one over the
+// end of the one before it), alone in a chunk and one after the other in a chunk, at every misalignment of the output.
+template <typename Bitmap>
+void export_runs_case() {
+    using key_type = typename Bitmap::key_type;
+    constexpr std::uint32_t lengths[]{ 1, 2, 3, 7, 8, 9, 63, 64, 65, 127, 128, 129, 255, 256, 257, 1000, 4097, 65535, 65536 };
+    std::vector<key_type> values;
+    std::size_t chunk{ 0 };
+    for ( auto const length : lengths ) {
+        auto const base{ static_cast<key_type>( chunk++ ) << 16 };
+        auto const first{ length <= 60000 ? std::uint32_t{ 3 } : std::uint32_t{ 0 } };
+        for ( std::uint32_t i{ 0 }; i < length; ++i ) { values.push_back( base + first + i ); }
+    }
+    auto const base{ static_cast<key_type>( chunk++ ) << 16 };
+    std::uint32_t at{ 0 };
+    for ( auto const length : { 127U, 128U, 129U, 300U, 1U, 256U, 2U, 5000U } ) {
+        for ( std::uint32_t i{ 0 }; i < length; ++i ) { values.push_back( base + at + i ); }
+        at += length + 2;
+    }
+    Bitmap bm;
+    bm.add_many( values );
+    bm.optimize();
+    expect_export_exact( bm, values );
+    // Each length on its own, so that no neighbour hides a write past the end of the run.
+    for ( auto const length : lengths ) {
+        std::vector<key_type> one;
+        for ( std::uint32_t i{ 0 }; i < length; ++i ) { one.push_back( static_cast<key_type>( 7U ) + i ); }
+        Bitmap single;
+        single.add_many( one );
+        single.optimize();
+        expect_export_exact( single, one );
+    }
+}
+
+TEST( KernelCoverage, RunExport32 ) { export_runs_case<Bitmap32>(); }
+TEST( KernelCoverage, RunExport64 ) { export_runs_case<Bitmap64>(); }
+
 // ---------------------------------------------------------------------------
 // Big target |= few keys: the target holds 1000 containers of every kind, the
 // operand 1..125 keys that hit existing keys, fall between them, or lie before/after
