@@ -2509,45 +2509,9 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     if ( card == 0 ) [[ unlikely ]] {
         return;
     }
-    // Arch-split kernels, each side settled by binary-alternating A/B on the
-    // full witness set:
-    //  - aarch64 (Apple M1): intersection uses the word-cached span walk —
-    //    sorted keys usually share the bitset word (key >> 6), so load it once
-    //    per span and short-circuit whole spans on an all-zero (nothing
-    //    survives) or all-one (everything survives) word. Best measured variant
-    //    on M1 across downstream workloads.
-    //  - x86-64: flat branchless per-key probe for BOTH polarities (CRoaring's
-    //    mixed_intersection.c rationale: an unpredictable match pattern costs
-    //    more in mispredicted branches than an unconditional store + arithmetic
-    //    advance). The span walk measurably regressed downstream workloads on
-    //    x86 while gaining nothing elsewhere.
-    // ANDNOT stays flat on both arches (matches a downstream engine, whose
-    // word-cached kernel serves only the AND side of its merge walk).
-#if defined( __aarch64__ ) || defined( _M_ARM64 )
-    if ( keep_matches ) {
-        std::size_t i{ 0 }, written{ 0 };
-        while ( i < card ) {
-            auto const word_index{ static_cast<std::size_t>( keys[ i ] ) >> 6U };
-            auto const word{ rhs.words[ word_index ] };
-            auto const next_base{ static_cast<std::uint32_t>( word_index + 1 ) << 6U };
-            if ( word == 0 ) {
-                while ( ++i < card && keys[ i ] < next_base ) {}
-            } else if ( word == ~std::uint64_t{ 0 } ) {
-                do {
-                    out[ written++ ] = keys[ i ];
-                } while ( ++i < card && keys[ i ] < next_base );
-            } else {
-                do {
-                    auto const value{ keys[ i ] };
-                    out[ written ] = value;
-                    written += static_cast<std::size_t>( ( word >> ( value & 63U ) ) & 1U );
-                } while ( ++i < card && keys[ i ] < next_base );
-            }
-        }
-        resize_uninitialized( result, written );
-        return;
-    }
-#endif
+    // Flat branchless per-key probe for both polarities (CRoaring's mixed_intersection.c rationale: an
+    // unpredictable match pattern costs more in mispredicted branches than an unconditional store + arithmetic
+    // advance).
     // Hoist the word base once (matches CRoaring's direct words[] access) and
     // specialize polarity so the inner loop is `+= bit` / `+= 1-bit` with no
     // boolean compare against keep_matches.
