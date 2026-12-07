@@ -52,6 +52,8 @@ struct run_intersection { std::size_t runs; std::size_t cardinality; };
 // copy_runs_inside); against lists of comparable length the plain merge is faster, the pieces being too short
 // to pay for the gallop and the copy call.
 inline constexpr std::size_t skewed_run_lists_ratio{ 16 };
+// Lists of lengths closer than this are merged a run at a time (intersect_runs_walk).
+inline constexpr std::size_t balanced_run_lists_ratio{ 4 };
 // The pieces that are copied are about as many runs long as the lists differ in length. Up to that ratio a piece is
 // short enough to be found by walking its first runs, which costs less than a search; a longer one is searched for.
 inline constexpr std::size_t skewed_run_lists_walk_ratio{ 32 };
@@ -198,6 +200,85 @@ template <typename Layout, bool SkewedLists>
     return result;
 }
 
+// The same intersection for lists of nearly the same length, merged a run at a time as the reference does
+// ([croaring-ref] deps/croaring/src/containers/run.c:run_container_intersection): the runs crossed between two that meet
+// are about as many as one there, and the merge above, with the gallop that finds them in its loop, leaves that loop without registers.
+template <typename Layout>
+[[ gnu::hot ]] inline run_intersection intersect_runs_walk(
+    run<typename Layout::low_type> const * const lhs_runs, std::size_t const lhs_size,
+    run<typename Layout::low_type> const * const rhs_runs, std::size_t const rhs_size,
+    run<typename Layout::low_type> * const out
+) noexcept {
+    using low_type = typename Layout::low_type;
+    run_intersection result{ 0, 0 };
+    if ( lhs_size == 0 || rhs_size == 0 ) {
+        return result;
+    }
+    auto li{ std::size_t{ 0 } };
+    auto ri{ std::size_t{ 0 } };
+    auto start{ static_cast<std::size_t>( lhs_runs[ li ].begin ) };
+    auto end{ static_cast<std::size_t>( lhs_runs[ li ].end ) + 1U };
+    auto xstart{ static_cast<std::size_t>( rhs_runs[ ri ].begin ) };
+    auto xend{ static_cast<std::size_t>( rhs_runs[ ri ].end ) + 1U };
+
+    FRSR_ROARING_LOOP_ALIGN while ( li < lhs_size && ri < rhs_size ) {
+        if ( end <= xstart ) {
+            ++li;
+            if ( li < lhs_size ) {
+                start = static_cast<std::size_t>( lhs_runs[ li ].begin );
+                end = static_cast<std::size_t>( lhs_runs[ li ].end ) + 1U;
+            }
+            continue;
+        }
+        if ( xend <= start ) {
+            ++ri;
+            if ( ri < rhs_size ) {
+                xstart = static_cast<std::size_t>( rhs_runs[ ri ].begin );
+                xend = static_cast<std::size_t>( rhs_runs[ ri ].end ) + 1U;
+            }
+            continue;
+        }
+
+        auto const begin{ std::max( start, xstart ) };
+        auto earliest_end{ end };
+        if ( end == xend ) {
+            ++li;
+            ++ri;
+            if ( li < lhs_size ) {
+                start = static_cast<std::size_t>( lhs_runs[ li ].begin );
+                end = static_cast<std::size_t>( lhs_runs[ li ].end ) + 1U;
+            }
+            if ( ri < rhs_size ) {
+                xstart = static_cast<std::size_t>( rhs_runs[ ri ].begin );
+                xend = static_cast<std::size_t>( rhs_runs[ ri ].end ) + 1U;
+            }
+        } else if ( end < xend ) {
+            ++li;
+            out[ result.runs++ ] = run<low_type>{ static_cast<low_type>( begin ), static_cast<low_type>( earliest_end - 1U ) };
+            result.cardinality += earliest_end - begin;
+            if ( li < lhs_size ) {
+                start = static_cast<std::size_t>( lhs_runs[ li ].begin );
+                end = static_cast<std::size_t>( lhs_runs[ li ].end ) + 1U;
+            }
+            continue;
+        } else {
+            earliest_end = xend;
+            ++ri;
+            out[ result.runs++ ] = run<low_type>{ static_cast<low_type>( begin ), static_cast<low_type>( earliest_end - 1U ) };
+            result.cardinality += earliest_end - begin;
+            if ( ri < rhs_size ) {
+                xstart = static_cast<std::size_t>( rhs_runs[ ri ].begin );
+                xend = static_cast<std::size_t>( rhs_runs[ ri ].end ) + 1U;
+            }
+            continue;
+        }
+
+        out[ result.runs++ ] = run<low_type>{ static_cast<low_type>( begin ), static_cast<low_type>( earliest_end - 1U ) };
+        result.cardinality += earliest_end - begin;
+    }
+    return result;
+}
+
 // Run∩run merge into `out`, which MUST hold lhs.size + rhs.size runs (the most an intersection can
 // produce, one more than it does). Returns the run count and the cardinality they cover.
 // [croaring-ref] deps/croaring/src/containers/run.c:run_container_intersection
@@ -209,6 +290,9 @@ template <typename Layout>
 ) noexcept {
     if ( lhs_size >= skewed_run_lists_ratio * rhs_size || rhs_size >= skewed_run_lists_ratio * lhs_size ) {
         return intersect_runs_merge<Layout, true>( lhs_runs, lhs_size, rhs_runs, rhs_size, out );
+    }
+    if ( lhs_size < balanced_run_lists_ratio * rhs_size && rhs_size < balanced_run_lists_ratio * lhs_size ) {
+        return intersect_runs_walk<Layout>( lhs_runs, lhs_size, rhs_runs, rhs_size, out );
     }
     return intersect_runs_merge<Layout, false>( lhs_runs, lhs_size, rhs_runs, rhs_size, out );
 }
