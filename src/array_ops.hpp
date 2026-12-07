@@ -2488,6 +2488,24 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
+// The survivor cursor of the membership filters below and the test they add to it. The reference counts survivors in a
+// 32-bit int and adds "1 minus the bit" for the difference; on AArch64 that is one shift of the word by the key's own
+// low six bits and one bit clear (BIC) against 1, and it is so only while the cursor is 32 bits wide: a 64-bit cursor
+// makes the compiler spell it as a not and an and-immediate, one instruction more per value. Where there is a bit test
+// with a carry (x86-64) the mask test is the shorter spelling and the cursor stays pointer-wide.
+// [croaring-ref] deps/croaring/src/containers/mixed_andnot.c:array_bitset_container_andnot
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+using survivor_cursor = std::uint32_t;
+[[ gnu::always_inline ]] constexpr survivor_cursor bitset_key_is_clear( std::uint64_t const word, std::uint32_t const key ) noexcept {
+    return 1U - static_cast<survivor_cursor>( ( word >> ( key & 63U ) ) & 1U );
+}
+#else
+using survivor_cursor = std::size_t;
+[[ gnu::always_inline ]] constexpr survivor_cursor bitset_key_is_clear( std::uint64_t const word, std::uint32_t const key ) noexcept {
+    return ( word & ( std::uint64_t{ 1 } << ( key & 63U ) ) ) == 0;
+}
+#endif
+
 // Membership filter of a sorted array against a bitset — array∩bitset for
 // keep_matches == true, array\bitset for keep_matches == false — written directly
 // into a caller-supplied output. OutVector is the same contract as
@@ -2518,7 +2536,7 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     auto const * const words{ rhs.words.begin() };
     // Indexed survivor cursor, as in filter_array_bitset_inplace — see the note
     // there for the paired measurement that settled the form.
-    std::size_t kept{ 0 };
+    survivor_cursor kept{ 0 };
     if ( keep_matches ) {
         for ( std::size_t i{ 0 }; i < card; ++i ) {
             auto const value{ keys[ i ] };
@@ -2530,8 +2548,7 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
         for ( std::size_t i{ 0 }; i < card; ++i ) {
             auto const value{ keys[ i ] };
             out[ kept ] = value;
-            kept += ( words[ static_cast<std::size_t>( value ) >> 6U ] &
-                      ( std::uint64_t{ 1 } << ( value & 63U ) ) ) == 0;
+            kept += bitset_key_is_clear( words[ static_cast<std::size_t>( value ) >> 6U ], value );
         }
     }
     resize_uninitialized( result, kept );
@@ -2573,20 +2590,22 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     // Polarity specialized + words base hoisted (same as filter_array_bitset_into).
     auto const * const words{ bitset.words.begin() };
     // Indexed survivor cursor (not an advancing output POINTER) plus a mask
-    // membership test (not shift-and-1). Both are load-bearing and they split by
-    // polarity — isolated against each other in a dedicated build, paired and
-    // interleaved with the reference implementation on a pinned core, min-of-runs,
-    // 64-element probe against a dense block (us/op):
+    // membership test (not shift-and-1) on x86-64. Both are load-bearing there and
+    // they split by polarity — isolated against each other in a dedicated build,
+    // paired and interleaved with the reference implementation on a pinned core,
+    // min-of-runs, 64-element probe against a dense block (us/op):
     //   intersect: 0.1061 -> 0.0956 (cursor) -> 0.0939 (both)
     //   subtract : 0.1143 -> 0.1093 (cursor) -> 0.0942 (both)
     // The cursor keeps the store address a plain base+index instead of extending
     // the loop-carried pointer chain, which is what the intersect side was paying;
     // the mask test drops the subtract side's `1 - bit` negation (bt+setnc against
-    // shift+and+sub), which is what dominates there.
+    // shift+and+sub), which is what dominates there. On AArch64 the subtract side
+    // takes the reference's `1 - bit` (see bitset_key_is_clear): there it is a bit
+    // clear of the shifted word, one instruction fewer than the mask test.
     // ⛔ Do not re-attribute this to the cursor alone.
     // [croaring-ref] src/containers/mixed_andnot.c:array_bitset_container_andnot
     // uses both forms.
-    std::size_t kept{ 0 };
+    survivor_cursor kept{ 0 };
     if ( keep_matches ) {
         for ( std::size_t i{ 0 }; i < card; ++i ) {
             auto const value{ base[ i ] };
@@ -2598,8 +2617,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         for ( std::size_t i{ 0 }; i < card; ++i ) {
             auto const value{ base[ i ] };
             base[ kept ] = value;
-            kept += ( words[ static_cast<std::size_t>( value ) >> 6U ] &
-                      ( std::uint64_t{ 1 } << ( value & 63U ) ) ) == 0;
+            kept += bitset_key_is_clear( words[ static_cast<std::size_t>( value ) >> 6U ], value );
         }
     }
     arr.values.resize_uninitialized( static_cast<std::uint32_t>( kept ) );

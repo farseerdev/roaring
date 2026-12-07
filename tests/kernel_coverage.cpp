@@ -940,6 +940,47 @@ void export_runs_case() {
 TEST( KernelCoverage, RunExport32 ) { export_runs_case<Bitmap32>(); }
 TEST( KernelCoverage, RunExport64 ) { export_runs_case<Bitmap64>(); }
 
+// An array whose values crowd into few words against a bitset of empty, full, half-filled and single-bit words, in both
+// polarities and both ways: into a new bitmap and in place.
+template <typename Bitmap>
+void dense_array_against_bitset_case() {
+    std::mt19937_64 rng{ 0xDA75E };
+    for ( std::uint32_t const stride : { 1U, 2U, 3U, 4U, 8U, 9U, 16U, 31U } ) {
+        for ( std::uint32_t const count : { 1U, 2U, 100U, 1000U, 2048U, 4000U, 4096U } ) {
+            SCOPED_TRACE( ::testing::Message() << "stride " << stride << " count " << count );
+            Values32 array_values;
+            for ( std::uint32_t i{ 0 }; i < count && 5U + i * stride < 65536U; ++i ) { array_values.push_back( 5U + i * stride ); }
+            Values32 bitset_values;
+            auto const shape{ static_cast<unsigned>( rng() % 4 ) };
+            for ( std::uint32_t word{ 0 }; word < 1024; ++word ) {
+                std::uint64_t bits{ 0 };
+                switch ( ( word + shape ) % 4 ) {
+                    case 0: bits = 0; break;
+                    case 1: bits = ~std::uint64_t{ 0 }; break;
+                    case 2: bits = rng(); break;
+                    default: bits = std::uint64_t{ 1 } << ( rng() % 64 ); break;
+                }
+                for ( auto w{ bits }; w != 0; w &= w - 1 ) { bitset_values.push_back( word * 64U + static_cast<std::uint32_t>( std::countr_zero( w ) ) ); }
+            }
+            Values32 expected_and, expected_andnot;
+            std::ranges::set_intersection( array_values, bitset_values, std::back_inserter( expected_and ) );
+            std::ranges::set_difference( array_values, bitset_values, std::back_inserter( expected_andnot ) );
+            auto const as_values{ []( auto const & bitmap ) { auto const values{ bitmap.to_vector() }; return Values32( values.begin(), values.end() ); } };
+            auto const make_array{ [ & ] { Bitmap bitmap; bitmap.add_many( array_values ); return bitmap; } };
+            Bitmap bitset_bitmap;
+            bitset_bitmap.add_many( bitset_values );
+            ASSERT_EQ( as_values( make_array() & bitset_bitmap ), expected_and );
+            ASSERT_EQ( as_values( make_array() - bitset_bitmap ), expected_andnot );
+            { auto sole{ make_array() }; sole &= bitset_bitmap; ASSERT_EQ( as_values( sole ), expected_and ); }
+            { auto sole{ make_array() }; sole -= bitset_bitmap; ASSERT_EQ( as_values( sole ), expected_andnot ); }
+        }
+    }
+}
+
+TEST( KernelCoverage, DenseArrayAgainstBitset32 ) { dense_array_against_bitset_case<Bitmap32>(); }
+TEST( KernelCoverage, DenseArrayAgainstBitsetCow32 ) { dense_array_against_bitset_case<CowBitmap32>(); }
+TEST( KernelCoverage, DenseArrayAgainstBitsetLazyCow32 ) { dense_array_against_bitset_case<LazyCowBitmap32>(); }
+
 // ---------------------------------------------------------------------------
 // Big target |= few keys: the target holds 1000 containers of every kind, the
 // operand 1..125 keys that hit existing keys, fall between them, or lie before/after
