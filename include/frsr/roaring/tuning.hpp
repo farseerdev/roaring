@@ -49,6 +49,21 @@ inline constexpr std::uint32_t array_sbo_size{ 8 };
 #endif
 inline constexpr std::size_t lazy_union_array_bound{ FRSR_ROARING_LAZY_UNION_ARRAY_BOUND };
 
+// Bytes of output a long run of a run container is written at a time (container_decode_into): a block of this length with
+// the last block laid over the end of the one before it, every vector of a block being the block's first value broadcast
+// plus a constant vector. 512 is sixteen 32-byte vectors, as many as GCC unrolls completely; on x86-64 that is the form
+// the reference's loop comes out as under clang, and it saves one instruction in three of the counted loop's. With 0 a run
+// is written by the counted loop alone (the vectorised running index vector), which is the form for AArch64: there the
+// counted loop already takes the time the reference does, and the blocks took a fifth longer.
+#ifndef FRSR_ROARING_RUN_DECODE_BLOCK_BYTES
+#   if defined( __x86_64__ ) || defined( _M_X64 )
+#       define FRSR_ROARING_RUN_DECODE_BLOCK_BYTES 512
+#   else
+#       define FRSR_ROARING_RUN_DECODE_BLOCK_BYTES 0
+#   endif
+#endif
+inline constexpr std::size_t run_decode_block_bytes{ FRSR_ROARING_RUN_DECODE_BLOCK_BYTES };
+
 // Lazy in-place K-way exclusive-or (bulk_xor_intermediate): an array against an array whose summed cardinality is
 // at or below this bound is merged as arrays; above it the accumulator becomes a bitset, which every later
 // operand flips bits in.

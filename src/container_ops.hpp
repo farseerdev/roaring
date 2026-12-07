@@ -671,12 +671,40 @@ template <typename Layout, typename CowPolicy>
                 auto const first{ base + static_cast<key_type>( run.begin ) };
                 using index_type = std::common_type_t<key_type, std::uint32_t>;
                 auto const count{ static_cast<index_type>( run.end - run.begin ) + 1U };  // end is inclusive
-                // Counted, index-addressed loop (not a pointer-incrementing one) whose index has the
+                // Counted, index-addressed loops (not pointer-incrementing ones) whose index has the
                 // width of the values it is added to (never narrower than 32 bits, as a run of 65536
                 // values does not fit a 16-bit index): the shape both compilers vectorise into a
                 // broadcast + index-vector add + store. A pointer-sized index makes GCC count in 64-bit
                 // lanes and narrow every vector.
+                // A run of a block or more is written a block of fixed length at a time, the last one over
+                // the end of the one before it: every vector of a block is the block's first value
+                // broadcast plus a constant vector, so a vector costs one add and one store and the loop
+                // keeps no index vector, which is how the reference's loop comes out unrolled
+                // (run_decode_block_bytes says where this is used; keys of 64 bits, which the reference has no
+                // counterpart for, keep the counted loop: the blocks measured slower there).
                 // [croaring-ref] deps/croaring/src/containers/run.c:run_container_to_uint32_array
+                constexpr index_type block{ sizeof( key_type ) <= sizeof( std::uint32_t ) ? run_decode_block_bytes / sizeof( key_type ) : 0 };
+                if constexpr ( block != 0 ) {
+                    if ( count >= block ) {
+                        auto const put{ []( key_type * const to, key_type const from ) {
+                            for ( index_type k{ 0 }; k < block; ++k ) {
+                                to[ k ] = static_cast<key_type>( from + k );
+                            }
+                        } };
+                        auto const run_first{ static_cast<key_type>( first ) };
+                        auto * to{ out };
+                        auto   from{ run_first };
+                        auto   left{ count };
+                        for ( ; left >= block; left -= block, to += block, from = static_cast<key_type>( from + block ) ) {
+                            put( to, from );
+                        }
+                        if ( left != 0 ) {
+                            put( out + ( count - block ), static_cast<key_type>( static_cast<index_type>( run_first ) + ( count - block ) ) );
+                        }
+                        out += count;
+                        continue;
+                    }
+                }
                 for ( index_type i{ 0 }; i < count; ++i ) {
                     out[ i ] = first + static_cast<key_type>( i );
                 }
