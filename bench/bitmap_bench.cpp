@@ -11454,7 +11454,9 @@ static void register_array_run() {
         for ( std::uint32_t const keys : { 1U, 4U, 16U, 64U } ) {
             values32 array;
             for ( std::uint32_t i = 0; i < keys; ++i ) {
-                auto const run_index = static_cast<std::uint32_t>( ( static_cast<std::uint64_t>( i ) * list.count ) / keys );
+                // the middle of the i-th of `keys` equal stretches of the run list (a key at the start of its stretch puts the
+                // first key at the first run, where the reference's walk from the start of the list ends at once)
+                auto const run_index = static_cast<std::uint32_t>( ( static_cast<std::uint64_t>( 2 * i + 1 ) * list.count ) / ( 2 * keys ) );
                 auto const start = list.first + run_index * list.stride;
                 array.push_back( ( 3U << 16 ) + start + ( i % 2 == 0 ? list.length / 2 : list.length + 1 ) );
             }
