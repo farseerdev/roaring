@@ -216,6 +216,48 @@ TYPED_TEST( OptimizeStorage, RunToArrayWithRunsOfAnyLength ) {
     }
 }
 
+// A run container cut into many runs of one to five values becomes an array, whatever the run at the end of it is: a
+// short run is stored with the room for a few values after it, which only the values of the runs that follow take.
+TYPED_TEST( OptimizeStorage, RunToArrayWithShortRuns ) {
+    constexpr std::uint32_t cut_length{ 2'000U };
+    constexpr std::uint32_t pattern[]{ 1U, 1U, 1U, 2U, 1U, 1U, 1U, 3U, 1U, 1U, 1U, 4U, 1U, 1U, 1U, 5U };
+    for ( auto const last_length : { 1U, 2U, 3U, 4U, 5U, 6U } ) {
+        auto values{ runs_of( chunk, 1U, cut_length, 0U ) };
+        for ( auto const value : runs_of( 2U * chunk - last_length, 1U, last_length, 0U ) ) {
+            values.push_back( value );
+        }
+        auto source{ make<TypeParam>( values ) };
+        source.optimize_keep_bitsets();
+        ASSERT_EQ( only_kind( source ), kind::run );
+        // keep the values of each pattern length, then remove one
+        values_t expected;
+        auto step{ std::size_t{ 0 } };
+        auto kept{ 0U };
+        for ( auto const value : values ) {
+            if ( value - chunk < cut_length && kept == pattern[ step % std::size( pattern ) ] ) {
+                std::ignore = source.remove( value );
+                kept = 0U;
+                ++step;
+            } else {
+                expected.push_back( value );
+                ++kept;
+            }
+        }
+        ASSERT_EQ( only_kind( source ), kind::run ) << "last_length=" << last_length;
+        for ( auto const keep_bitsets : { false, true } ) {
+            auto copy{ source };
+            if ( keep_bitsets ) {
+                copy.optimize_keep_bitsets();
+            } else {
+                copy.optimize();
+            }
+            EXPECT_EQ( only_kind( copy ), kind::array ) << "last_length=" << last_length << " keep_bitsets=" << keep_bitsets;
+            EXPECT_EQ( contents( copy ), expected );
+            EXPECT_EQ( copy.validate(), nullptr );
+        }
+    }
+}
+
 // A handful of values in one run is smaller as runs, however few they are.
 TYPED_TEST( OptimizeStorage, FewValuesInRunsBecomeRuns ) {
     expect_settles<TypeParam>( runs_of( chunk, 1U, 10U, 0U ), kind::array, kind::run );
