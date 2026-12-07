@@ -296,13 +296,19 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 #endif
     if ( container.holds_run() ) {
         // A counted, index-addressed fill per run, which the compiler turns into vector stores. Runs that become an
-        // array are mostly a few values long, and for those the vector loop is all set-up: they are stored one by one.
+        // array are mostly a few values long, and for those the vector loop is all set-up: a run of up to
+        // short_run_block values is stored as one block of that many consecutive values, of which the next run
+        // overwrites those past its end (a block that would reach past the array is stored value by value).
         // [croaring-ref] deps/croaring/src/containers/convert.c:array_container_from_run
         constexpr std::size_t shortest_vector_fill{ 16 };
+        constexpr std::size_t short_run_block{ 4 };
+        auto const * const out_end{ out + array.values.size() };
         for ( auto const & run : container.as_run().runs ) {
             auto const first{ run.begin };
-            auto const count{ static_cast<std::size_t>( run.end - run.begin ) + 1U };
-            if ( count < shortest_vector_fill ) {
+            auto const count{ static_cast<std::size_t>( static_cast<typename Layout::low_type>( run.end - run.begin ) ) + 1U };
+            if ( count <= short_run_block && static_cast<std::size_t>( out_end - out ) >= short_run_block ) {
+                for ( std::size_t i{ 0 }; i < short_run_block; ++i ) { out[ i ] = static_cast<typename Layout::low_type>( first + i ); }
+            } else if ( count < shortest_vector_fill ) {
 #           if defined( __GNUC__ ) && !defined( __clang__ ) && __GNUC__ >= 14
 #               pragma GCC novector
 #           endif
