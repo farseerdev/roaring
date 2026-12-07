@@ -620,7 +620,7 @@ template <typename Layout, typename CowPolicy>
     switch ( container.kind() ) {
         case container_kind::array: {
             auto const & values{ container.as_array().values };
-            auto const   count { values.size() };
+            auto const   count { static_cast<std::size_t>( values.size() ) };
             auto const * const source{ values.data() };
 #if FRSR_ROARING_X86_V4
             if constexpr ( std::is_same_v<key_type, std::uint32_t> && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
@@ -629,10 +629,40 @@ template <typename Layout, typename CowPolicy>
                 }
             }
 #endif
-            // Widening add over a contiguous run: clang lowers this to unpack +
-            // add + store (vpmovzxwd/vpaddd on x86, ushll/add on AArch64).
-            for ( std::uint32_t i{ 0 }; i < count; ++i ) {
-                out[ i ] = base + static_cast<key_type>( source[ i ] );
+            // Keys of up to 32 bits: widening add in blocks of a fixed length (one or two vector operations each) with
+            // the last block written over the end of the one before it, so a short array takes no scalar tail and no
+            // remainder loop, as the reference's. 64-bit keys, which the reference has no counterpart for, are twice
+            // the bytes a value and measured slower this way.
+            // [croaring-ref] deps/croaring/src/containers/array.c:array_container_to_uint32_array
+            if constexpr ( sizeof( key_type ) > sizeof( std::uint32_t ) ) {
+                for ( std::uint32_t i{ 0 }; i < values.size(); ++i ) {
+                    out[ i ] = base + static_cast<key_type>( source[ i ] );
+                }
+            } else {
+                auto const put{ [ & ]<std::size_t block>( std::size_t const at ) {
+                    for ( std::size_t k{ 0 }; k < block; ++k ) {
+                        out[ at + k ] = base + static_cast<key_type>( source[ at + k ] );
+                    }
+                } };
+                if ( count < 4 ) {
+                    for ( std::size_t i{ 0 }; i < count; ++i ) {
+                        out[ i ] = base + static_cast<key_type>( source[ i ] );
+                    }
+                } else if ( count < 8 ) {
+                    put.template operator()<4>( 0 );
+                    put.template operator()<4>( count - 4 );
+                } else {
+                    std::size_t const full{ count & ~std::size_t{ 15 } };
+                    FRSR_ROARING_LOOP_ALIGN for ( std::size_t i{ 0 }; i < full; i += 16 ) {
+                        put.template operator()<16>( i );
+                    }
+                    if ( count - full > 8 ) {
+                        put.template operator()<8>( full );
+                    }
+                    if ( full != count ) {
+                        put.template operator()<8>( count - 8 );
+                    }
+                }
             }
             return out + count;
         }
