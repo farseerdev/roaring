@@ -1874,6 +1874,7 @@ struct Data {
     std::vector<roaring_bitmap_t *> mod;
     std::vector<roaring_bitmap_t *> high;
     std::vector<uint32_t> cold_queries;
+    std::vector<uint32_t> cold_order;  // the order the cold bands visit the bitmaps in, the same for every arm
     std::vector<uint32_t> warm_queries;
 
     ~Data() {
@@ -1939,6 +1940,9 @@ static Data *get_data() {
     for (size_t i = 0; i < kSyntheticCount; ++i) { g_data->cold_queries[i] = dist(rng); }
     g_data->warm_queries.resize(kWarmRepeats);
     for (size_t i = 0; i < kWarmRepeats; ++i) { g_data->warm_queries[i] = dist(rng); }
+    g_data->cold_order.resize(kSyntheticCount);
+    std::iota(g_data->cold_order.begin(), g_data->cold_order.end(), 0U);
+    std::shuffle(g_data->cold_order.begin(), g_data->cold_order.end(), rng);
     return g_data;
 }
 
@@ -2013,12 +2017,13 @@ struct add_cold_frsr_registrar {
             std::string(Arm::label()) + " variant of the ContainsCold band at " + density_label +
             " density over identical pre-generated bitmaps and query stream.";
         e.setup = []() -> void * { return get_frsr_data<Arm>(); };
-        e.run = [d](void *sv) -> int64_t {
+        e.run = [d, pass = std::make_shared<std::uint32_t>(0U)](void *sv) -> int64_t {
             auto *fd = static_cast<FrsrData<Arm> *>(sv);
             auto const &bms = fd->pick(d);
             int64_t marker = 0;
+            auto const shift = warm_query_shift(( *pass )++);
             for (size_t i = 0; i < kSyntheticCount; ++i) {
-                marker += bms[i].contains(fd->base->cold_queries[i]) ? 1 : 0;
+                marker += bms[fd->base->cold_order[i]].contains((fd->base->cold_queries[i] + shift) & (kSyntheticUniverse - 1)) ? 1 : 0;
             }
             return marker;
         };
@@ -2071,16 +2076,19 @@ struct add_cold_cpp_registrar {
             " density (per-block cardinality drawn from Poisson(density*2^16), "
             "values placed uniformly within each 2^16 block). Cold variant: "
             "issues one uniformly-random membership query against each of the "
-            "10,000 bitmaps in turn, so every probe touches a fresh bitmap and "
+            "10,000 bitmaps in turn, visited in a fixed shuffled order (not the "
+            "order they were allocated in) with a different query for every "
+            "bitmap on every pass, so every probe touches a fresh bitmap and "
             "the previous one is evicted from cache before its next access. "
             "Reported cost is per query.";
         e.setup = []() -> void * { return stamped_data<Arm>(); };
-        e.run = [d](void *sv) -> int64_t {
+        e.run = [d, pass = std::make_shared<std::uint32_t>(0U)](void *sv) -> int64_t {
             auto *data = static_cast<Data *>(sv);
             const auto &bms = pick(data, d);
             int64_t marker = 0;
+            auto const shift = warm_query_shift(( *pass )++);
             for (size_t i = 0; i < kSyntheticCount; ++i) {
-                marker += roaring_bitmap_contains(bms[i], data->cold_queries[i]);
+                marker += roaring_bitmap_contains(bms[data->cold_order[i]], (data->cold_queries[i] + shift) & (kSyntheticUniverse - 1));
             }
             return marker;
         };
