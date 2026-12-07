@@ -511,16 +511,22 @@ public:
             ++write_;
         }
 
-        void finish() noexcept {
-            for ( auto i{ write_ }; i < table_->size_; ++i ) {
-                retire_( std::move( table_->slots_[ i ] ) );
-            }
-            if ( write_ != table_->size_ ) {
-                table_->erase_range( write_, table_->size_ );
+        // A walk that dropped nothing (the sole-owner in-place filters of one chunk are all of this kind) has nothing to
+        // end: the test is inlined into it and the dropping is out of line.
+        [[gnu::always_inline]] void finish() noexcept {
+            if ( write_ != table_->size_ ) [[unlikely]] {
+                drop_unwritten();
             }
         }
 
     private:
+        [[gnu::noinline]] void drop_unwritten() noexcept {
+            for ( auto i{ write_ }; i < table_->size_; ++i ) {
+                retire_( std::move( table_->slots_[ i ] ) );
+            }
+            table_->erase_range( write_, table_->size_ );
+        }
+
         [[gnu::noinline]] void move_down( cursor const from ) {
             table_->keys_[ write_ ] = table_->keys_[ from.index_ ];
             retire_( std::move( table_->slots_[ write_ ] ) );
