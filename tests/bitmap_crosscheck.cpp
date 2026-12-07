@@ -484,6 +484,45 @@ TEST(FrsrRoaringCrosscheck, OrManyInPlaceMixedArrayBitsetChunksMatchCRoaring) {
     EXPECT_EQ( result.to_vector(), expected );
 }
 
+TEST(FrsrRoaringCrosscheck, OrManyInPlaceSmallArrayChunksMatchCRoaring) {
+    // Small array chunks in every operand: a union that keeps growing (random values), one that stays as small as one
+    // operand (the same few values in each), and one that grows in some chunks only, folded from two to seventy operands.
+    // The accumulator changes from an array to a bitset at the operand where its growth passes the array merge bound,
+    // which depends on how many operands are left, so every count of operands is a different case.
+    constexpr std::uint32_t chunks{ 24U };
+    for ( auto const operand_count : { 2U, 3U, 5U, 13U, 40U, 70U } ) {
+        for ( auto const shape : { 0U, 1U, 2U } ) {
+            SCOPED_TRACE( ::testing::Message() << "operands " << operand_count << " shape " << shape );
+            std::mt19937_64 rng{ 0x5A11U + operand_count * 7U + shape };
+            std::vector<TestBitmap> operands( operand_count );
+            roaring_bitmap_holder expected_roaring;
+            for ( auto & operand : operands ) {
+                std::vector<std::uint32_t> values;
+                for ( std::uint32_t chunk{ 0U }; chunk < chunks; ++chunk ) {
+                    auto const growing{ shape == 0U || ( shape == 2U && chunk % 2U == 0U ) };
+                    for ( std::uint32_t i{ 0U }; i < 5U; ++i ) {
+                        values.push_back( ( chunk << 16 ) | ( growing ? static_cast<std::uint32_t>( rng() & 0xFFFFU ) : i * 3U ) );
+                    }
+                }
+                std::ranges::sort( values );
+                values.erase( std::unique( values.begin(), values.end() ), values.end() );
+                operand = make_bitmap( values );
+                for ( auto const value : values ) { roaring_bitmap_add( expected_roaring.bitmap, value ); }
+            }
+            std::vector<TestBitmap const *> operand_ptrs;
+            for ( auto const & operand : operands ) { operand_ptrs.push_back( &operand ); }
+
+            TestBitmap result;
+            result.or_many_in_place( { operand_ptrs.data(), operand_ptrs.size() } );
+
+            auto const expected{ to_vector( expected_roaring.bitmap ) };
+            EXPECT_EQ( result.size(), expected.size() );
+            EXPECT_EQ( result.to_vector(), expected );
+            EXPECT_EQ( result.validate(), nullptr );
+        }
+    }
+}
+
 TEST(FrsrRoaringCrosscheck, OrManyInPlaceInterleavedKeysSpliceMatchCRoaring) {
     // Drives bulk_or_inplace's other-only-key SPLICE branch — a key that falls BETWEEN
     // existing accumulator keys forces a mid-vector insert (the prior tests only append

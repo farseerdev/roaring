@@ -1361,7 +1361,7 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
-void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conversion const conversion ) noexcept( detail::allocation_failure_terminates ) {
+void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conversion const conversion, std::size_t const further_operands ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     // A fold that starts from a copy shares its table until a union adds something.
     if constexpr ( table_sharing ) {
@@ -1437,7 +1437,20 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
         // repair leaves arrays as they are.
         if ( left_container.holds_array() && right_container.holds_array() &&
              ( static_cast<std::size_t>( left_container.count() ) + right_container.count() ) <= std::min<std::size_t>( detail::lazy_union_array_bound, array_to_bitset_threshold - 1U ) ) {
+            auto const held{ static_cast<std::size_t>( left_container.count() ) };
             detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+            // A union that keeps growing ends as a bitset, which is what the reference makes of it at the first fold, so
+            // it is not merged into once more for every operand that is left: when the values this operand added, once
+            // more for each of them, would take the array past the bound, the accumulator is converted now. One whose
+            // operands add nothing (the same few values in all of them) stays the array it is.
+            if ( further_operands != 0 ) {
+                auto const merged{ static_cast<std::size_t>( left_container.count() ) };
+                auto const added { merged - held };
+                if ( added != 0 && further_operands > ( detail::lazy_union_array_bound - std::min( merged, detail::lazy_union_array_bound ) ) / added ) {
+                    auto const values{ std::as_const( left_container ).as_array().values };
+                    left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+                }
+            }
             ++pos1;
             ++pos2;
             continue;
@@ -1584,9 +1597,11 @@ void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocati
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::or_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
+    auto left{ others.size() };
     for ( auto const other : others ) {
+        --left;
         if ( other != nullptr ) {
-            bulk_or_intermediate( *other );
+            bulk_or_inplace( *other, lazy_union_conversion::none, left );
         }
     }
     bulk_or_repair_after_lazy();

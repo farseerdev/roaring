@@ -1308,7 +1308,9 @@ public:
     // [croaring-ref] deps/croaring/src/roaring.c:roaring_bitmap_lazy_or_inplace
     // With lazy_union_conversion::bitset a run accumulator chunk, and an array accumulator chunk that meets a run
     // operand chunk, becomes a bitset at its first same-key fold (see lazy_union_conversion).
-    [[ gnu::hot ]] void bulk_or_inplace( bitmap const & other, lazy_union_conversion conversion = lazy_union_conversion::none ) noexcept( detail::allocation_failure_terminates );
+    // `further_operands` is how many operands the caller will fold after this one (0 when it does not know): an array chunk
+    // that grows with every operand is then made a bitset at once, rather than merged into once for each of them.
+    [[ gnu::hot ]] void bulk_or_inplace( bitmap const & other, lazy_union_conversion conversion = lazy_union_conversion::none, std::size_t further_operands = 0 ) noexcept( detail::allocation_failure_terminates );
 
     // Lazy accumulation step: OR `other` in, deferring the per-bitset popcount.
     // The bitmap is then deferred until a finisher counts it. Meanwhile further folds, every in-place update
