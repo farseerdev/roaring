@@ -281,7 +281,7 @@ std::size_t FRSR_ROARING_BITMAP::to_array_into( std::span<key_type> const out ) 
     assert( out.size() >= size_ );
     auto * out_cursor{ out.data() };
     auto * const end{ out.data() + out.size() };
-    for ( auto at{ chunks_.begin() }; at != chunks_.end(); ++at ) {
+    FRSR_ROARING_LOOP_ALIGN for ( auto at{ chunks_.begin() }; at != chunks_.end(); ++at ) {
         out_cursor = detail::container_decode_into( chunks_.slot( at ), chunks_.key( at ), out_cursor, end );
     }
     return static_cast<std::size_t>( out_cursor - out.data() );
