@@ -52,6 +52,37 @@ struct run_intersection { std::size_t runs; std::size_t cardinality; };
 // copy_runs_inside); against lists of comparable length the plain merge is faster, the pieces being too short
 // to pay for the gallop and the copy call.
 inline constexpr std::size_t skewed_run_lists_ratio{ 16 };
+// The pieces that are copied are about as many runs long as the lists differ in length. Up to that ratio a piece is
+// short enough to be found by walking its first runs, which costs less than a search; a longer one is searched for.
+inline constexpr std::size_t skewed_run_lists_walk_ratio{ 32 };
+inline constexpr std::size_t skewed_run_lists_walked_runs{ 8 };
+
+// Copies `count` (at least one) runs. The pieces copied here are mostly a few runs long, for which a call of memcpy takes
+// longer than the copy: up to 64 bytes are copied as two blocks that overlap, the second ending where the copy does.
+template <typename Run>
+[[ gnu::always_inline ]] inline void copy_few_runs( Run * const out, Run const * const in, std::size_t const count ) noexcept {
+    static_assert( std::is_trivially_copyable_v<Run> );
+    auto const bytes{ count * sizeof( Run ) };
+    auto * const       to  { reinterpret_cast<std::byte *>( out ) };
+    auto const * const from{ reinterpret_cast<std::byte const *>( in ) };
+    auto const block{ [ & ]<std::size_t size>() {
+        std::memcpy( to, from, size );
+        std::memcpy( to + bytes - size, from + bytes - size, size );
+    } };
+    if ( bytes > 64 ) {
+        std::memcpy( to, from, bytes );
+    } else if ( bytes >= 32 ) {
+        block.template operator()<32>();
+    } else if ( bytes >= 16 ) {
+        block.template operator()<16>();
+    } else if ( bytes >= 8 ) {
+        block.template operator()<8>();
+    } else if ( bytes >= 4 ) {
+        block.template operator()<4>();
+    } else {
+        std::memcpy( to, from, bytes );
+    }
+}
 
 // The runs from `index` on that lie wholly inside the run of the other list that ends at `limit` (exclusive):
 // they are the intersection's runs unchanged, so they are found by one gallop and copied in one piece instead
@@ -60,10 +91,17 @@ inline constexpr std::size_t skewed_run_lists_ratio{ 16 };
 template <typename Layout>
 [[ gnu::always_inline ]] inline std::size_t copy_runs_inside(
     run<typename Layout::low_type> const * const runs, std::size_t const index, std::size_t const size, std::size_t const limit,
-    run<typename Layout::low_type> * const out, run_intersection & result
+    run<typename Layout::low_type> * const out, run_intersection & result, std::size_t const walked_runs
 ) noexcept {
-    auto const stop{ gallop_forward_bisecting<false>( runs, index + 1U, size, limit, run_end_key<std::size_t>{} ) };
-    std::memcpy( out + result.runs, runs + index, ( stop - index ) * sizeof( *runs ) );
+    auto stop{ index + 1U };
+    auto const walk_end{ std::min( size, stop + walked_runs ) };
+    while ( stop != walk_end && static_cast<std::size_t>( runs[ stop ].end ) < limit ) {
+        ++stop;
+    }
+    if ( stop == walk_end ) {
+        stop = gallop_forward_bisecting<false>( runs, stop, size, limit, run_end_key<std::size_t>{} );
+    }
+    copy_few_runs( out + result.runs, runs + index, stop - index );
     result.runs += stop - index;
     std::size_t covered{ 0 };
     for ( auto at{ index }; at != stop; ++at ) {
@@ -84,6 +122,7 @@ template <typename Layout, bool SkewedLists>
     if ( lhs_size == 0 || rhs_size == 0 ) {
         return result;
     }
+    [[ maybe_unused ]] auto const walked_runs{ std::max( lhs_size, rhs_size ) < skewed_run_lists_walk_ratio * std::min( lhs_size, rhs_size ) ? skewed_run_lists_walked_runs : std::size_t{ 0 } };
     auto li{ std::size_t{ 0 } };
     auto ri{ std::size_t{ 0 } };
     auto start{ static_cast<std::size_t>( lhs_runs[ li ].begin ) };
@@ -128,7 +167,7 @@ template <typename Layout, bool SkewedLists>
             result.cardinality += earliest_end - begin;
             if constexpr ( SkewedLists ) {
                 if ( li < lhs_size && static_cast<std::size_t>( lhs_runs[ li ].end ) < xend ) {
-                    li = copy_runs_inside<Layout>( lhs_runs, li, lhs_size, xend, out, result );
+                    li = copy_runs_inside<Layout>( lhs_runs, li, lhs_size, xend, out, result, walked_runs );
                 }
             }
             if ( li < lhs_size ) {
@@ -143,7 +182,7 @@ template <typename Layout, bool SkewedLists>
             result.cardinality += earliest_end - begin;
             if constexpr ( SkewedLists ) {
                 if ( ri < rhs_size && static_cast<std::size_t>( rhs_runs[ ri ].end ) < end ) {
-                    ri = copy_runs_inside<Layout>( rhs_runs, ri, rhs_size, end, out, result );
+                    ri = copy_runs_inside<Layout>( rhs_runs, ri, rhs_size, end, out, result, walked_runs );
                 }
             }
             if ( ri < rhs_size ) {
