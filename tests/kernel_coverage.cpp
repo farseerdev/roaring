@@ -1327,8 +1327,10 @@ TEST( KernelCoverage, RunIntersectionMatchesNaive ) {
     } };
     for ( int trial{ 0 }; trial < 3000; ++trial ) {
         auto const dense{ trial % 2 == 0 };
-        auto const left { random_runs( 1 + rng() % ( dense ? 400 : 30 ), dense ? 4 : 400, 3000 ) };
-        auto const right{ random_runs( 1 + rng() % ( dense ? 12 : 400 ), dense ? 3000 : 4, 3000 ) };
+        // Every third trial pairs lists of nearly the same length, which are merged a run at a time.
+        auto const balanced_count{ 1 + rng() % 60 };
+        auto const left { random_runs( trial % 3 == 2 ? balanced_count : 1 + rng() % ( dense ? 400 : 30 ), dense ? 4 : 400, 3000 ) };
+        auto const right{ random_runs( trial % 3 == 2 ? balanced_count + rng() % ( balanced_count + 1 ) : 1 + rng() % ( dense ? 12 : 400 ), dense ? 3000 : 4, 3000 ) };
         for ( auto const swap : { false, true } ) {
             auto const & lhs{ swap ? right : left };
             auto const & rhs{ swap ? left : right };
