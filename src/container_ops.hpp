@@ -42,9 +42,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
     auto combine_run_bitset_words = []( run_cref<Layout, CowPolicy> const run, bitset_cref<Layout, CowPolicy> const bitset, set_operation const run_op ) {
         if ( run_op == set_operation::bit_or ) {
             auto words{ bitset.words.as_array() };
-            for ( auto const & current : run.runs ) {
-                apply_range_to_words<Layout>( words, current.begin, current.end, range_operation::add );
-            }
+            set_runs_in_words<Layout>( words, run.runs );
             return words;
         }
 
@@ -363,9 +361,7 @@ template <typename Layout, typename CowPolicy>
     {
         auto bitset{ result.as_bitset() };
         auto & words{ bitset.words.as_array() };
-        for ( auto const & current : runs.runs ) {
-            apply_range_to_words<Layout>( words, current.begin, current.end, range_operation::add );
-        }
+        set_runs_in_words<Layout>( words, runs.runs );
     }
     result.set_cardinality( run_handle.cardinality() );
     xor_array_into_bitset_inplace<false, Layout, CowPolicy>( result.as_bitset(), array );

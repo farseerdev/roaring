@@ -770,10 +770,36 @@ template <typename Layout, typename CowPolicy>
     return words;
 }
 
+// A block of Count words stored whole: a constant size, which the compiler turns into a few vector stores.
+template <std::size_t Count>
+[[ gnu::always_inline ]] inline void store_whole_block( std::uint64_t * const words ) noexcept {
+    std::memset( words, 0xFF, Count * sizeof( std::uint64_t ) );
+}
+
+// Stores `count` (at least one) words whole. Up to sixteen words are two blocks of a fixed size, one at the front and one
+// at the end, which overlap when the count is not a whole number of blocks: no loop and no call. A call of memset costs
+// more than the stores of a range that short (a run of a few hundred values is a range of 8 or 16 words), and a loop of
+// word stores becomes that call again (clang does it to the reference's loop too). Blocks of thirty-two words measured
+// slower than the call, so longer ranges keep it. The size classes are tried longest first: the ranges of 9 to 16 words
+// are the ones met most.
+[[ gnu::always_inline ]] inline void store_whole_words( std::uint64_t * const words, std::size_t const count ) noexcept {
+    if ( count > 16U ) {
+        std::memset( words, 0xFF, count * sizeof( std::uint64_t ) );
+    } else if ( count > 8U ) {
+        store_whole_block<8>( words ); store_whole_block<8>( words + count - 8U );
+    } else if ( count > 4U ) {
+        store_whole_block<4>( words ); store_whole_block<4>( words + count - 4U );
+    } else if ( count > 2U ) {
+        store_whole_block<2>( words ); store_whole_block<2>( words + count - 2U );
+    } else {
+        words[ 0 ]          = std::numeric_limits<std::uint64_t>::max();
+        words[ count - 1U ] = std::numeric_limits<std::uint64_t>::max();
+    }
+}
+
 // Sets the bits begin..end (inclusive): the end words take a partial mask and the words between are stored whole. A
 // range inside one word is the short path: lists of many short runs are the ones whose ranges cost more than their
-// stores. One or two whole words between the end words (a run of a hundred values has none or one) are set by
-// two stores, to the word after the first and the word before the last, where a call would cost more than they do.
+// stores.
 // [croaring-ref] deps/croaring/include/roaring/bitset_util.h:bitset_set_lenrange
 template <typename Layout>
 [[ gnu::always_inline ]] inline void set_range_in_words(
@@ -789,15 +815,24 @@ template <typename Layout>
         words[ first_word ] |= first_mask & last_mask;
         return;
     }
-    auto const whole{ last_word - first_word - 1U };
-    if ( whole > 2U ) {
-        std::memset( &words[ first_word + 1U ], 0xFF, whole * sizeof( std::uint64_t ) );
-    } else if ( whole != 0 ) {
-        words[ first_word + 1U ] = std::numeric_limits<std::uint64_t>::max();
-        words[ last_word  - 1U ] = std::numeric_limits<std::uint64_t>::max();
+    if ( auto const whole{ last_word - first_word - 1U }; whole != 0 ) {
+        store_whole_words( &words[ first_word + 1U ], whole );
     }
     words[ first_word ] |= first_mask;
     words[ last_word  ] |= last_mask;
+}
+
+// Sets the ranges of a list of runs, as the reference's loop over the runs of a run container does. One call a container,
+// not one a range: a set of ranges is the part of a bigger function that does not belong in it (the stores, and the
+// registers they need, were measured to change the rest of the function it was inlined into).
+template <typename Layout>
+[[ gnu::noinline ]] inline void set_runs_in_words(
+    word_array<Layout> & words,
+    std::span<::frsr::roaring::run<typename Layout::low_type> const> const runs
+) noexcept {
+    for ( auto const & current : runs ) {
+        set_range_in_words<Layout>( words, current.begin, current.end );
+    }
 }
 
 template <typename Layout>
@@ -807,6 +842,10 @@ inline void apply_range_to_words(
     typename Layout::low_type const end,
     range_operation const op
 ) noexcept {
+    if ( op == range_operation::add ) {
+        set_range_in_words<Layout>( words, begin, end );
+        return;
+    }
     auto const first_word{ static_cast<std::size_t>( begin ) >> 6U };
     auto const last_word{ static_cast<std::size_t>( end ) >> 6U };
     auto const first_bit{ static_cast<unsigned>( begin ) & 63U };
@@ -1106,9 +1145,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     switch ( choose_run_container_kind<Layout>( run.size(), run.runs.size(), bitset_threshold ) ) {
         case container_kind::bitset: {
             word_array<Layout> words{};
-            for ( auto const & current : run.runs ) {
-                apply_range_to_words<Layout>( words, current.begin, current.end, range_operation::add );
-            }
+            set_runs_in_words<Layout>( words, run.runs );
             return make_container_from_words<Layout, CowPolicy>( words, bitset_threshold );
         }
         case container_kind::run: return handle_from_run_container<Layout, CowPolicy>( run );
@@ -1140,9 +1177,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     for ( auto const & current : runs ) {
         cardinality += static_cast<std::uint32_t>( current.end - current.begin );
     }
-    for ( auto const & current : runs ) {
-        set_range_in_words<Layout>( words, current.begin, current.end );
-    }
+    set_runs_in_words<Layout>( words, runs );
     result.set_cardinality( cardinality );
     result.set_endpoints( runs.front().begin, runs.back().end );
     return result;
