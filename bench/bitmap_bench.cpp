@@ -10588,6 +10588,9 @@ static void register_small_subtractions() {
 // chunk's payload in both libraries) before it subtracts. The Control cells are the copy and the adds alone, to be set
 // against the subtraction cells. Shapes: the result stays a bitset; the result is under the array limit, so every
 // chunk becomes an array; the right side is about 500 short runs per chunk against a dense bitset.
+// The BitsetAndRunInplace cells are the same bitmaps intersected in place (`&=` against `roaring_bitmap_and_inplace`) with a
+// run container per chunk that covers most, a fourth or a fourteenth of it: the bits outside the runs are cleared where they
+// lie, counted as they go when the runs cover half of the chunk or more, else counted once after.
 namespace bitset_minus_run {
 
 constexpr std::uint32_t chunk_count = 16;
@@ -10601,7 +10604,13 @@ struct data {
     std::string name;
     std::size_t left_per_chunk;
     std::vector<range> runs;   // the right side's runs in every chunk
+    bool intersect{ false };   // the right side is intersected with the left (&=), else taken out of it (-=)
 };
+
+[[nodiscard]] static std::string cell_name( data const & d, bool const control ) {
+    return d.intersect ? ( control ? "BitsetAndRunInplaceControl/" : "BitsetAndRunInplace/" ) + d.name
+                       : ( control ? "BitsetMinusRunInplaceControl/" : "BitsetMinusRunInplace/" ) + d.name;
+}
 
 template <class Sink>
 static void fill_left( data const & d, Sink && add ) {
@@ -10629,9 +10638,9 @@ struct frsr_registrar {
 
     static void run( std::shared_ptr<data const> const & d, bool const control ) {
         Entry e;
-        e.name        = "kernel/" + std::string( Arm::label() ) + ( control ? "BitsetMinusRunInplaceControl/" : "BitsetMinusRunInplace/" ) + d->name;
+        e.name        = "kernel/" + std::string( Arm::label() ) + cell_name( *d, control );
         e.description = "frsr::roaring::bitmap<uint32_t>: a copy of " + std::to_string( chunk_count ) + " bitset chunks with one value added per chunk" +
-            ( control ? std::string{ "." } : ", then operator-= of " + std::to_string( chunk_count ) + " run containers (" + d->name + ")." ) + " Cost per chunk.";
+            ( control ? std::string{ "." } : std::string{ d->intersect ? ", then operator&= of " : ", then operator-= of " } + std::to_string( chunk_count ) + " run containers (" + d->name + ")." ) + " Cost per chunk.";
         e.setup       = [d]() -> void * {
             auto * const s{ new state };
             fill_left( *d, [ & ]( std::uint32_t const value ) { std::ignore = s->left.add( value ); } );
@@ -10644,14 +10653,14 @@ struct frsr_registrar {
             s->right.optimize();
             return s;
         };
-        e.run = [control]( void * sv ) -> int64_t {
+        e.run = [control, d]( void * sv ) -> int64_t {
             auto const & s{ *static_cast<state *>( sv ) };
             Bitmap cur{ s.left };
             for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
                 std::ignore = cur.add( ( chunk << 16 ) + touched_low );
             }
             if ( !control ) {
-                cur -= s.right;
+                if ( d->intersect ) { cur &= s.right; } else { cur -= s.right; }
             }
             return static_cast<std::int64_t>( cur.size() );
         };
@@ -10671,9 +10680,9 @@ struct cpp_registrar {
 
     static void run( std::shared_ptr<data const> const & d, bool const control ) {
         Entry e;
-        e.name        = "kernel/" + std::string( Arm::label() ) + ( control ? "BitsetMinusRunInplaceControl/" : "BitsetMinusRunInplace/" ) + d->name;
+        e.name        = "kernel/" + std::string( Arm::label() ) + cell_name( *d, control );
         e.description = "CRoaring counterpart: a copy of " + std::to_string( chunk_count ) + " bitset chunks with one value added per chunk" +
-            ( control ? std::string{ "." } : ", then roaring_bitmap_andnot_inplace() of " + std::to_string( chunk_count ) + " run containers (" + d->name + ")." ) + " Cost per chunk.";
+            ( control ? std::string{ "." } : std::string{ d->intersect ? ", then roaring_bitmap_and_inplace() of " : ", then roaring_bitmap_andnot_inplace() of " } + std::to_string( chunk_count ) + " run containers (" + d->name + ")." ) + " Cost per chunk.";
         e.setup       = [d]() -> void * {
             auto * const s{ new state };
             s->left.r  = Arm::create();
@@ -10688,14 +10697,14 @@ struct cpp_registrar {
             roaring_bitmap_run_optimize( s->right.r );
             return s;
         };
-        e.run = [control]( void * sv ) -> int64_t {
+        e.run = [control, d]( void * sv ) -> int64_t {
             auto const & s{ *static_cast<state *>( sv ) };
             croaring_handle const cur{ Arm::copy( s.left.r ) };
             for ( std::uint32_t chunk{ 0 }; chunk < chunk_count; ++chunk ) {
                 roaring_bitmap_add( cur.r, ( chunk << 16 ) + touched_low );
             }
             if ( !control ) {
-                roaring_bitmap_andnot_inplace( cur.r, s.right.r );
+                if ( d->intersect ) { roaring_bitmap_and_inplace( cur.r, s.right.r ); } else { roaring_bitmap_andnot_inplace( cur.r, s.right.r ); }
             }
             return static_cast<std::int64_t>( roaring_bitmap_get_cardinality( cur.r ) );
         };
@@ -10717,6 +10726,16 @@ static void register_bitset_minus_run() {
             many.runs.push_back( { run * 128U, run * 128U + 7U } );
         }
         shapes.push_back( std::make_shared<data const>( std::move( many ) ) );
+    }
+    {
+        // The runs of the intersection cells: one long one that leaves a tenth of the chunk out, a few hundred short ones that cover a fourth,
+        // and a hundred that cover a fourteenth (still more than an array can hold).
+        data most{ "covered=90%", 60'000, { { 3'000, 61'999 } }, true };
+        data fourth{ "covered=25%", 60'000, {}, true };
+        for ( std::uint32_t run{ 0 }; run < 500; ++run ) { fourth.runs.push_back( { run * 128U, run * 128U + 31U } ); }
+        data fourteenth{ "covered=7%", 60'000, {}, true };
+        for ( std::uint32_t run{ 0 }; run < 100; ++run ) { fourteenth.runs.push_back( { run * 640U, run * 640U + 47U } ); }
+        for ( auto * const d : { &most, &fourth, &fourteenth } ) { shapes.push_back( std::make_shared<data const>( std::move( *d ) ) ); }
     }
     for ( auto const & d : shapes ) {
         for ( auto const control : { false, true } ) {
