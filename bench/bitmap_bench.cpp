@@ -9329,11 +9329,20 @@ struct frsr_band_registrar {
     };
     struct state {
         std::vector<operands> pairs;
-        std::size_t turn{};
+        operands * cursor{};
+        operands * last{};
         std::vector<std::uint32_t> out;
+        // The cursor is a pointer that steps by one pair and wraps at the end, so a turn costs the same in both arms
+        // whatever the size of a pair (an index would divide the length of the pair array by the size of a pair: a
+        // multiply for the frsr pair of two bitmaps, a shift for the reference's pair of two pointers).
+        void start_turns() noexcept {
+            cursor = pairs.data();
+            last   = pairs.data() + pairs.size();
+        }
         [[nodiscard]] operands & next() noexcept {
-            auto & pair{ pairs[ turn ] };
-            turn = turn + 1 == pairs.size() ? 0 : turn + 1;
+            auto & pair{ *cursor };
+            ++cursor;
+            if ( cursor == last ) { cursor = pairs.data(); }
             return pair;
         }
     };
@@ -9394,6 +9403,7 @@ struct frsr_band_registrar {
                 largest = std::max( largest, d.draws[ i ].first->size() );
             }
             s->out.resize( largest );
+            s->start_turns();
             return s;
         };
         e.run = [d]( void * sv ) -> int64_t {
@@ -9464,11 +9474,20 @@ struct cpp_band_registrar {
     };
     struct state {
         std::vector<operands> pairs;
-        std::size_t turn{};
+        operands * cursor{};
+        operands * last{};
         std::vector<std::uint32_t> out;
+        // The cursor is a pointer that steps by one pair and wraps at the end, so a turn costs the same in both arms
+        // whatever the size of a pair (an index would divide the length of the pair array by the size of a pair: a
+        // multiply for the frsr pair of two bitmaps, a shift for the reference's pair of two pointers).
+        void start_turns() noexcept {
+            cursor = pairs.data();
+            last   = pairs.data() + pairs.size();
+        }
         [[nodiscard]] operands & next() noexcept {
-            auto & pair{ pairs[ turn ] };
-            turn = turn + 1 == pairs.size() ? 0 : turn + 1;
+            auto & pair{ *cursor };
+            ++cursor;
+            if ( cursor == last ) { cursor = pairs.data(); }
             return pair;
         }
     };
@@ -9510,6 +9529,7 @@ struct cpp_band_registrar {
                 largest = std::max( largest, d.draws[ i ].first->size() );
             }
             s->out.resize( largest );
+            s->start_turns();
             return s;
         };
         e.run = [d]( void * sv ) -> int64_t {
