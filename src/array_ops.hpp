@@ -346,6 +346,29 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 #endif  // __SSE4_2__
 
 #if defined( __ARM_NEON ) && defined( __aarch64__ )
+// The values one array holds below the other's first value share nothing with it: the blocks of the two start at the
+// first value of one at or above the first of the other. The start is that very value, not the block edge below it,
+// so that arrays that hold the same values here (the usual overlap of two runs of consecutive values) meet block
+// to block, which the kernels below take in one compare (the reference's equal-four-values step).
+// [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16
+[[ gnu::always_inline ]] inline void skip_below_other_neon(
+    std::uint16_t const * const a, std::size_t const sa, std::size_t & ia,
+    std::uint16_t const * const b, std::size_t const sb, std::size_t & ib
+) noexcept {
+    if ( a[ 0 ] < b[ 0 ] ) {
+        ia = static_cast<std::size_t>( std::lower_bound( a, a + sa, b[ 0 ] ) - a );
+    } else if ( b[ 0 ] < a[ 0 ] ) {
+        ib = static_cast<std::size_t>( std::lower_bound( b, b + sb, a[ 0 ] ) - b );
+    }
+}
+
+// Whether two blocks hold the same eight values. The empty statement keeps the compare behind the test of the ends of the
+// blocks that guards it: without it the compiler does the compare for every pair of blocks, ahead of that test.
+[[ gnu::always_inline ]] inline bool same_block_neon( uint16x8_t x, uint16x8_t const y ) noexcept {
+    asm volatile( "" : "+w"( x ) );
+    return vminvq_u16( vceqq_u16( x, y ) ) == 0xFFFFU;
+}
+
 // AArch64 NEON sorted-array intersection — the same block-merge structure as the
 // SSE4.2 kernel above, with the two ISA-specific pieces reformulated (CRoaring has
 // no NEON twin of intersect_vector16; ARM falls back to scalar there):
@@ -356,31 +379,39 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 //  - compaction: TBL (vqtbl1q_u8) with the shared shuffle-control table — an
 //    out-of-range 0x80 index yields zero, matching PSHUFB's MSB convention.
 // No zero-terminator special-casing is needed (that is a PCMPISTRM artifact), so a
-// single loop suffices. Same contract: each store writes a full 8-lane vector, so
-// `out` needs min(sa, sb) + 8 slots of capacity.
+// single loop suffices. Blocks that hold the same eight values (arrays of consecutive values meet this way) are taken
+// whole, without the compare of every lane of the one against every lane of the other. Same contract: each store
+// writes a full 8-lane vector, so `out` needs min(sa, sb) + 8 slots of capacity.
 [[ gnu::hot ]] inline std::size_t intersect_array_array_neon(
     std::uint16_t const * const a, std::size_t const sa,
     std::uint16_t const * const b, std::size_t const sb,
     std::uint16_t       * const out
 ) noexcept {
     constexpr std::size_t vl{ 8 };
-    std::size_t const sta{ ( sa / vl ) * vl };
-    std::size_t const stb{ ( sb / vl ) * vl };
     std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
 
-    if ( sta != 0 && stb != 0 ) {
-        // The whole blocks one array holds below the other's first value share nothing with it.
-        if ( a[ vl - 1 ] < b[ 0 ] ) {
-            ia = ( static_cast<std::size_t>( std::lower_bound( a, a + sta, b[ 0 ] ) - a ) / vl ) * vl;
-        } else if ( b[ vl - 1 ] < a[ 0 ] ) {
-            ib = ( static_cast<std::size_t>( std::lower_bound( b, b + stb, a[ 0 ] ) - b ) / vl ) * vl;
-        }
+    if ( sa >= vl && sb >= vl ) {
+        skip_below_other_neon( a, sa, ia, b, sb, ib );
     }
-    if ( ia < sta && ib < stb ) {
+    if ( ia + vl <= sa && ib + vl <= sb ) {
         uint16x8_t const lane_bits{ 1, 2, 4, 8, 16, 32, 64, 128 };
         uint16x8_t va{ vld1q_u16( a + ia ) };
         uint16x8_t vb{ vld1q_u16( b + ib ) };
         while ( true ) {
+            // Blocks of the same eight values: all of them are in the intersection and both blocks are done. (The ends of the
+            // blocks are compared first, which costs next to nothing where the blocks differ.)
+            std::uint16_t const amax{ a[ ia + vl - 1 ] };
+            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
+            if ( amax == bmax && same_block_neon( va, vb ) ) {
+                vst1q_u16( out + count, va );
+                count += vl;
+                ia += vl;
+                ib += vl;
+                if ( ia + vl > sa || ib + vl > sb ) { break; }
+                va = vld1q_u16( a + ia );
+                vb = vld1q_u16( b + ib );
+                continue;
+            }
             uint16x8_t m{                vceqq_u16( va, vdupq_laneq_u16( vb, 0 ) )   };
             m = vorrq_u16( m, vorrq_u16( vceqq_u16( va, vdupq_laneq_u16( vb, 1 ) ),
                                          vceqq_u16( va, vdupq_laneq_u16( vb, 2 ) ) ) );
@@ -394,16 +425,14 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
             uint8x16_t const p{ vqtbl1q_u8( vreinterpretq_u8_u16( va ), ctrl ) };
             vst1q_u8( reinterpret_cast<std::uint8_t *>( out + count ), p );
             count += static_cast<std::size_t>( std::popcount( r ) );
-            std::uint16_t const amax{ a[ ia + vl - 1 ] };
-            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
             if ( amax <= bmax ) {
                 ia += vl;
-                if ( ia == sta ) { break; }
+                if ( ia + vl > sa ) { break; }
                 va = vld1q_u16( a + ia );
             }
             if ( bmax <= amax ) {
                 ib += vl;
-                if ( ib == stb ) { break; }
+                if ( ib + vl > sb ) { break; }
                 vb = vld1q_u16( b + ib );
             }
         }
@@ -432,22 +461,28 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     std::uint16_t const * const b, std::size_t const sb
 ) noexcept {
     constexpr std::size_t vl{ 8 };
-    std::size_t const sta{ ( sa / vl ) * vl };
-    std::size_t const stb{ ( sb / vl ) * vl };
     std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
 
-    if ( sta != 0 && stb != 0 ) {
-        // The whole blocks one array holds below the other's first value share nothing with it.
-        if ( a[ vl - 1 ] < b[ 0 ] ) {
-            ia = ( static_cast<std::size_t>( std::lower_bound( a, a + sta, b[ 0 ] ) - a ) / vl ) * vl;
-        } else if ( b[ vl - 1 ] < a[ 0 ] ) {
-            ib = ( static_cast<std::size_t>( std::lower_bound( b, b + stb, a[ 0 ] ) - b ) / vl ) * vl;
-        }
+    if ( sa >= vl && sb >= vl ) {
+        skip_below_other_neon( a, sa, ia, b, sb, ib );
     }
-    if ( ia < sta && ib < stb ) {
+    if ( ia + vl <= sa && ib + vl <= sb ) {
         uint16x8_t va{ vld1q_u16( a + ia ) };
         uint16x8_t vb{ vld1q_u16( b + ib ) };
         while ( true ) {
+            // Blocks of the same eight values: all of them are in the intersection and both blocks are done. (The ends of the
+            // blocks are compared first, which costs next to nothing where the blocks differ.)
+            std::uint16_t const amax{ a[ ia + vl - 1 ] };
+            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
+            if ( amax == bmax && same_block_neon( va, vb ) ) {
+                count += vl;
+                ia += vl;
+                ib += vl;
+                if ( ia + vl > sa || ib + vl > sb ) { break; }
+                va = vld1q_u16( a + ia );
+                vb = vld1q_u16( b + ib );
+                continue;
+            }
             uint16x8_t m{                vceqq_u16( va, vdupq_laneq_u16( vb, 0 ) )   };
             m = vorrq_u16( m, vorrq_u16( vceqq_u16( va, vdupq_laneq_u16( vb, 1 ) ),
                                          vceqq_u16( va, vdupq_laneq_u16( vb, 2 ) ) ) );
@@ -457,16 +492,14 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
                                          vceqq_u16( va, vdupq_laneq_u16( vb, 6 ) ) ) );
             m = vorrq_u16( m,            vceqq_u16( va, vdupq_laneq_u16( vb, 7 ) )   );
             count += vaddvq_u16( vshrq_n_u16( m, 15 ) );
-            std::uint16_t const amax{ a[ ia + vl - 1 ] };
-            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
             if ( amax <= bmax ) {
                 ia += vl;
-                if ( ia == sta ) { break; }
+                if ( ia + vl > sa ) { break; }
                 va = vld1q_u16( a + ia );
             }
             if ( bmax <= amax ) {
                 ib += vl;
-                if ( ib == stb ) { break; }
+                if ( ib + vl > sb ) { break; }
                 vb = vld1q_u16( b + ib );
             }
         }
@@ -491,25 +524,34 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     std::uint16_t const * const b, std::size_t const sb
 ) noexcept {
     constexpr std::size_t vl{ 8 };
-    std::size_t const sta{ ( sa / vl ) * vl };
-    std::size_t const stb{ ( sb / vl ) * vl };
     std::size_t ia{ 0 }, ib{ 0 }, count{ 0 };
 
-    if ( sta != 0 && stb != 0 ) {
-        // The whole blocks one array holds below the other's first value share nothing with it.
-        if ( a[ vl - 1 ] < b[ 0 ] ) {
-            ia = ( static_cast<std::size_t>( std::lower_bound( a, a + sta, b[ 0 ] ) - a ) / vl ) * vl;
-        } else if ( b[ vl - 1 ] < a[ 0 ] ) {
-            ib = ( static_cast<std::size_t>( std::lower_bound( b, b + stb, a[ 0 ] ) - b ) / vl ) * vl;
-        }
+    if ( sa >= vl && sb >= vl ) {
+        skip_below_other_neon( a, sa, ia, b, sb, ib );
     }
-    if ( ia < sta && ib < stb ) {
+    if ( ia + vl <= sa && ib + vl <= sb ) {
         alignas( 16 ) std::uint16_t tmp[ 2 * vl ]{};
         std::size_t tmp_count{ 0 };
         uint16x8_t const lane_bits{ 1, 2, 4, 8, 16, 32, 64, 128 };
         uint16x8_t va{ vld1q_u16( a + ia ) };
         uint16x8_t vb{ vld1q_u16( b + ib ) };
         while ( true ) {
+            // Blocks of the same eight values: all of them are in the intersection and both blocks are done. (The ends of the
+            // blocks are compared first, which costs next to nothing where the blocks differ.) Nothing is staged: a value of
+            // this block of a that matched an earlier block of b would lie below this block of b.
+            std::uint16_t const amax{ a[ ia + vl - 1 ] };
+            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
+            if ( amax == bmax && same_block_neon( va, vb ) ) {
+                assert( tmp_count == 0 );
+                vst1q_u16( a + count, va );   // count <= ia: the values past this block, not yet read, are not touched
+                count += vl;
+                ia += vl;
+                ib += vl;
+                if ( ia + vl > sa || ib + vl > sb ) { break; }
+                va = vld1q_u16( a + ia );
+                vb = vld1q_u16( b + ib );
+                continue;
+            }
             uint16x8_t m{                vceqq_u16( va, vdupq_laneq_u16( vb, 0 ) )   };
             m = vorrq_u16( m, vorrq_u16( vceqq_u16( va, vdupq_laneq_u16( vb, 1 ) ),
                                          vceqq_u16( va, vdupq_laneq_u16( vb, 2 ) ) ) );
@@ -523,20 +565,18 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
             uint8x16_t const p{ vqtbl1q_u8( vreinterpretq_u8_u16( va ), ctrl ) };
             vst1q_u8( reinterpret_cast<std::uint8_t *>( tmp + tmp_count ), p );
             tmp_count += static_cast<std::size_t>( std::popcount( r ) );
-            std::uint16_t const amax{ a[ ia + vl - 1 ] };
-            std::uint16_t const bmax{ b[ ib + vl - 1 ] };
             if ( amax <= bmax ) {
                 ia += vl;
                 vst1q_u16( a + count, vld1q_u16( tmp ) );
                 vst1q_u16( tmp, vdupq_n_u16( 0 ) );
                 count += tmp_count;
                 tmp_count = 0;
-                if ( ia == sta ) { break; }
+                if ( ia + vl > sa ) { break; }
                 va = vld1q_u16( a + ia );
             }
             if ( bmax <= amax ) {
                 ib += vl;
-                if ( ib == stb ) { break; }
+                if ( ib + vl > sb ) { break; }
                 vb = vld1q_u16( b + ib );
             }
         }
