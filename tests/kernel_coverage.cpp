@@ -8,9 +8,11 @@
 #include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
+#include <array>
 #include <bit>
 #include <bitset>
 #include <map>
+#include <random>
 #include <set>
 
 namespace {
@@ -1957,5 +1959,33 @@ void operand_updating_every_form_case() {
 TEST( KernelCoverage, OperandUpdatingEveryReceiverForm32 ) { operand_updating_every_form_case<Bitmap32>(); }
 TEST( KernelCoverage, OperandUpdatingEveryReceiverFormCow32 ) { operand_updating_every_form_case<CowBitmap32>(); }
 TEST( KernelCoverage, OperandUpdatingEveryReceiverFormLazyRuns ) { operand_updating_every_form_case<LazyCowBitmap32>(); }
+
+// A range of bits set in the words of a bitset (a run turned into a bitset, a run folded into a bitset): every number of
+// whole words between the end words from none to past the longest block the stores are made in, at starts and ends all
+// around a word, over words that already hold bits, against a loop of single bits. A block stored over a word that is
+// not whole (the end words, the words outside the range) must leave its bits as they were.
+TEST( KernelCoverage, RangeSetInWordsMatchesBitLoop ) {
+    using layout  = detail::default_layout<std::uint32_t>;
+    using words_t = std::array<std::uint64_t, layout::word_count>;
+    std::mt19937_64 rng{ 0x5E7A };
+    words_t background;
+    for ( auto & word : background ) { word = rng() & rng(); }
+    for ( std::uint32_t const begin : { 0U, 1U, 62U, 63U, 64U, 65U, 200U, 4095U, 40000U } ) {
+        for ( std::uint32_t span{ 0 }; span <= 80U; ++span ) {
+            for ( std::uint32_t const end_bit : { 0U, 1U, 62U, 63U } ) {
+                std::uint32_t const end{ ( begin / 64U + span ) * 64U + end_bit };
+                if ( end < begin || end > 65535U ) { continue; }
+                words_t expected{ background };
+                for ( std::uint32_t bit{ begin }; bit <= end; ++bit ) { expected[ bit >> 6 ] |= std::uint64_t{ 1 } << ( bit & 63U ); }
+                words_t by_set{ background };
+                detail::set_range_in_words<layout>( by_set, static_cast<std::uint16_t>( begin ), static_cast<std::uint16_t>( end ) );
+                ASSERT_EQ( by_set, expected ) << "set_range_in_words " << begin << ".." << end;
+                words_t by_apply{ background };
+                detail::apply_range_to_words<layout>( by_apply, static_cast<std::uint16_t>( begin ), static_cast<std::uint16_t>( end ), detail::range_operation::add );
+                ASSERT_EQ( by_apply, expected ) << "apply_range_to_words " << begin << ".." << end;
+            }
+        }
+    }
+}
 
 } // namespace
