@@ -1734,7 +1734,16 @@ inline constexpr std::size_t decode_array_min_count{ 64 };
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
 inline constexpr std::size_t grown_union_new_payload_min_total{ 64 };
 // The scalar in-place union moves the held values up and merges forwards while neither array is more than this many
-// times the length of the other.
+// times the length of the other, and the two hold this many values in all. The backward merge that smaller pairs take
+// moves the held values one by one and mispredicts more on AArch64: a pair of sixteen values, sharing none or half of
+// them, took a third to two fifths longer than the forward merge, and a fifth longer than the reference's. On x86-64
+// the backward merge is the faster below the length at which a new payload is taken.
+// [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr std::size_t inplace_forward_union_min_total{ 24 };
+#else
+inline constexpr std::size_t inplace_forward_union_min_total{ grown_union_new_payload_min_total };
+#endif
 inline constexpr std::size_t inplace_forward_union_max_ratio{ 3 };
 
 template <typename Layout, typename CowPolicy = cow_value_semantics>
@@ -1771,7 +1780,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto const la{ lhs.values.size() };
     auto const lb{ rhs.values.size() };
     lhs.values.resize_uninitialized( la + lb );
-    if ( la + lb >= grown_union_new_payload_min_total && !lengths_apart( inplace_forward_union_max_ratio, la, lb ) ) {
+    if ( la + lb >= inplace_forward_union_min_total && !lengths_apart( inplace_forward_union_max_ratio, la, lb ) ) {
         // Two arrays of like length take the reference's shape here too: the held values are moved up as one
         // block and merged forwards into the front (the forward merge writes at or below where it reads them).
         // The backward merge moves them one by one: on AArch64 two 2000-value arrays merge 2.7 times faster
