@@ -2,6 +2,7 @@
 
 // Compile-time configuration knobs for the container kernels.
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 
@@ -196,6 +197,23 @@ inline constexpr bool kSimdArrayIntersectNeon{ true };
 #   define FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS 0
 #endif
 inline constexpr bool kAndDemotesSparseBitsets{ FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS != 0 };
+
+// How many of the 8 KB word blocks of bitset containers each thread keeps, instead of freeing them, for the
+// bitsets it makes next (container_handle::spare_word_block). An operation that makes a bitmap of bitset
+// containers and drops it again, over and over, then takes its blocks from here and stays out of the
+// allocator, whose path for a block of this size is long: mimalloc puts about six blocks of 10 KB on a page, so
+// the results of an operation with more chunks than that spill onto a page that the free of the results empties
+// and gives back, every time. The blocks are the ones the thread used last, so they are still in its cache.
+// They are taken in the order they were kept, so the chunks of an operation that repeats get the same blocks
+// as the last time, in the same order: taken the other way round, the blocks swap places with the operands
+// every other operation, which cost about a tenth more cache line fills in the difference operations.
+// A bitmap of more chunks than this takes the rest from the allocator as before. The price is at most this
+// many blocks held back per thread and per container type, released when the thread ends. A power of two.
+#ifndef FRSR_ROARING_SPARE_WORD_BLOCKS
+#   define FRSR_ROARING_SPARE_WORD_BLOCKS 8
+#endif
+inline constexpr std::uint32_t spare_word_blocks{ FRSR_ROARING_SPARE_WORD_BLOCKS };
+static_assert( std::has_single_bit( spare_word_blocks ), "a power of two: the blocks wait in a ring" );
 
 // The chunk table of a bitmap with wide (64-bit) keys is a B+ tree; once it holds this many chunks and
 // the chunk keys are spread evenly enough, a flat directory indexed by the high bits of the key takes

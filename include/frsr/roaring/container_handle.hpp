@@ -778,16 +778,28 @@ private:
     [[nodiscard]] static std::byte * word_block_offset_slot( std::byte * const data ) noexcept {
         return data - rc_prefix_bytes - sizeof( word_block_offset );
     }
-    // The word block a thread freed last waits here for its next one. An operation that makes a bitset and drops
-    // it, or drops one and makes another, then goes round the allocator, whose path for a block of this size is
-    // long, and the block it gets back is still in the cache. One block a thread is all that is held; it is freed
-    // when the thread ends, and a block freed after that goes straight to the allocator.
+    // The word blocks a thread freed last wait here, in a ring, for its next bitsets (how many: spare_word_blocks,
+    // see tuning.hpp). An operation that makes bitsets and drops them, or drops some and makes others, then goes
+    // round the allocator, whose path for a block of this size is long, and the blocks it gets back are still in
+    // the cache. The block kept longest is taken first. They are freed when the thread ends, and a block freed
+    // after that goes straight to the allocator.
     struct spare_word_block {
-        void * words{ nullptr };
-        bool   gone { false };
+        void *        words[ spare_word_blocks ]{};
+        std::uint32_t first{ 0 }; // the block freed longest ago: the next to be taken
+        std::uint32_t count{ 0 };
+        bool          gone { false };
+        [[nodiscard]] void * take() noexcept {
+            auto * const data{ words[ first ] };
+            first = ( first + 1 ) & ( spare_word_blocks - 1 );
+            --count;
+            return data;
+        }
+        void keep( void * const data ) noexcept {
+            words[ ( first + count++ ) & ( spare_word_blocks - 1 ) ] = data;
+        }
         ~spare_word_block() noexcept {
-            if ( words != nullptr ) {
-                release_word_block( std::exchange( words, nullptr ) );
+            while ( count != 0 ) {
+                release_word_block( take() );
             }
             gone = true;
         }
@@ -798,8 +810,8 @@ private:
     }
     // Out of line: a call is nothing next to the 8 KB it hands out, and its callers stay small.
     [[nodiscard, gnu::noinline]] static void * allocate_word_block() {
-        if ( auto & spare{ spare_block() }; spare.words != nullptr ) {
-            auto * const data{ static_cast<std::byte *>( std::exchange( spare.words, nullptr ) ) };
+        if ( auto & spare{ spare_block() }; spare.count != 0 ) {
+            auto * const data{ static_cast<std::byte *>( spare.take() ) };
             if constexpr ( CowPolicy::refcounted ) {
                 CowPolicy::rc_construct( data - rc_prefix_bytes );
             }
@@ -890,8 +902,8 @@ private:
     }
     // Out of line, as allocate_word_block is.
     [[gnu::noinline]] static void free_word_block( void * const data ) noexcept {
-        if ( auto & spare{ spare_block() }; spare.words == nullptr && !spare.gone ) {
-            spare.words = data;
+        if ( auto & spare{ spare_block() }; spare.count != spare_word_blocks && !spare.gone ) {
+            spare.keep( data );
             return;
         }
         release_word_block( data );
