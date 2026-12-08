@@ -1449,6 +1449,41 @@ TEST( KernelCoverage, ArrayIntersectionsOfConsecutiveValuesAtEveryOffset ) {
 }
 
 // ---------------------------------------------------------------------------
+// In-place unions of small arrays that hold spare room, across every pair of lengths up to forty and the lengths
+// at which the merge changes direction (the held values moved up and merged forwards, or merged backwards).
+// ---------------------------------------------------------------------------
+
+TEST( KernelCoverage, InPlaceUnionOfSmallArraysWithSpareRoom ) {
+    std::mt19937_64 rng{ 0x5FA1 };
+    for ( std::size_t na{ 1 }; na <= 40; ++na ) {
+        for ( std::size_t nb{ 1 }; nb <= 40; ++nb ) {
+            for ( int const overlap : { 0, 1, 2 } ) {   // none, half, all of b held by a
+                SCOPED_TRACE( ::testing::Message() << na << " values |= " << nb << ", overlap " << overlap );
+                auto va{ make_pattern( pattern::random, na, rng ) };
+                std::vector<std::uint16_t> vb;
+                if ( overlap == 2 ) {
+                    vb.assign( va.begin(), va.begin() + static_cast<std::ptrdiff_t>( std::min( nb, na ) ) );
+                } else {
+                    auto const own{ make_pattern( pattern::random, nb, rng ) };
+                    vb = own;
+                    if ( overlap == 1 ) { for ( std::size_t i{ 0 }; i < std::min( nb, na ) / 2; ++i ) { vb[ i ] = va[ i ]; } vb = sorted_unique( std::move( vb ) ); }
+                }
+                Values32 a32( va.begin(), va.end() ), b32( vb.begin(), vb.end() );
+                auto const a{ build_with_layout<Bitmap32>( a32, layout::spare_capacity, rng ) };
+                auto const b{ build_with_layout<Bitmap32>( b32, layout::bulk, rng ) };
+                auto const expected{ set_union_of( a32, b32 ) };
+                auto t{ a };
+                t |= b;
+                EXPECT_TRUE( matches( t, expected ) );
+                auto u{ build_with_layout<LazyCowBitmap32>( a32, layout::spare_capacity, rng ) };
+                u |= build_with_layout<LazyCowBitmap32>( b32, layout::bulk, rng );
+                EXPECT_TRUE( matches( u, expected ) );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // An array against a list of runs, with few and many runs to each array value: the run list is stepped through a run at a
 // time for a few runs and searched for more, whichever way the walk is arranged.
 // ---------------------------------------------------------------------------
