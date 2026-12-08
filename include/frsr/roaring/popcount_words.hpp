@@ -5,6 +5,7 @@
 #include <frsr/roaring/hw_info.hpp>
 
 #include <bit>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 
@@ -29,9 +30,22 @@ FRSR_ROARING_X86_V4_KERNEL
         return popcount_words_v4( words, n );
     }
 #endif
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+    // The count of each byte summed: the form the compiler turns into the vector byte count (CNT) and widening adds
+    // that the reference spells out by hand. The same sum taken a word at a time is vectorized with an extra reduction
+    // step per vector, and ran a sixth longer on a bitset of 1024 words.
+    // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_compute_cardinality (CROARING_USENEON)
+    // (A sum in 32 bits holds the bits of up to 2^26 words: a bitset has 1024.)
+    assert( n <= ( std::size_t{ 1 } << 26 ) );
+    auto const * const bytes{ reinterpret_cast<std::uint8_t const *>( words ) };
+    std::uint32_t byte_sum{ 0 };
+    for ( std::size_t i{ 0 }; i < n * sizeof( std::uint64_t ); ++i ) { byte_sum += static_cast<std::uint32_t>( std::popcount( bytes[ i ] ) ); }
+    return byte_sum;
+#else
     std::size_t cardinality{ 0 };
     for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
     return cardinality;
+#endif
 }
 
 } // namespace frsr::roaring::detail
