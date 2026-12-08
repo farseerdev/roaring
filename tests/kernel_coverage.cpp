@@ -1265,6 +1265,92 @@ TEST( KernelCoverage, RunCountMatchesNaive ) {
 }
 
 // ---------------------------------------------------------------------------
+// Unions of run containers with run containers and with arrays, through the operators that merge them.
+// ---------------------------------------------------------------------------
+
+namespace {
+struct closed_range { std::uint32_t first, last; };
+
+// A bitmap whose one chunk holds exactly the ranges (a run container: the runs are what is smallest) and the values.
+[[nodiscard]] Bitmap32 bitmap_of_runs( std::vector<closed_range> const & ranges ) {
+    Bitmap32 bm;
+    for ( auto const & r : ranges ) { bm.add_closed_range( r.first, r.last ); }
+    return bm;
+}
+[[nodiscard]] Values32 values_of_runs( std::vector<closed_range> const & ranges ) {
+    std::set<std::uint32_t> all;
+    for ( auto const & r : ranges ) { for ( auto v{ r.first }; v <= r.last; ++v ) { all.insert( v ); } }
+    return { all.begin(), all.end() };
+}
+} // namespace
+
+TEST( KernelCoverage, RunUnionsWithRunsAndArraysMatchReference ) {
+    struct run_union_case { std::vector<closed_range> runs; std::vector<closed_range> other_runs; Values32 values; };
+    std::vector<run_union_case> const cases{
+        // touching runs merge, a run inside the other is absorbed, the edges of the chunk are held
+        { { { 10, 20 }, { 30, 40 } }, { { 21, 29 } }, { 5, 41, 42, 65535 } },
+        { { { 10, 20 } }, { { 12, 15 }, { 21, 25 }, { 27, 30 } }, { 9, 26, 31 } },
+        { { { 0, 3 }, { 65532, 65535 } }, { { 4, 65531 } }, {} },
+        { { { 0, 0 }, { 2, 2 }, { 65535, 65535 } }, { { 1, 1 }, { 65534, 65534 } }, { 0, 1, 3 } },
+        { { { 100, 200 } }, { { 100, 200 } }, { 100, 150, 200, 201 } },
+        { { { 100, 200 }, { 300, 400 }, { 500, 600 } }, { { 201, 299 }, { 401, 499 } }, { 99, 601, 602 } },
+        { { { 7, 7 } }, { { 9, 9 } }, { 8 } },
+        { { { 1000, 1010 } }, { { 5, 6 } }, { 1011, 1012, 1013, 2000 } },
+    };
+    for ( auto const & c : cases ) {
+        SCOPED_TRACE( ::testing::Message() << "runs " << c.runs.size() << ", other runs " << c.other_runs.size() << ", values " << c.values.size() );
+        auto const left{ bitmap_of_runs( c.runs ) };
+        auto const right{ bitmap_of_runs( c.other_runs ) };
+        Bitmap32 values;
+        values.add_many( c.values );
+        auto const left_values{ values_of_runs( c.runs ) };
+        auto const right_values{ values_of_runs( c.other_runs ) };
+        ASSERT_TRUE( matches( left, left_values ) );
+        ASSERT_TRUE( matches( right, right_values ) );
+        auto const run_run{ set_union_of( left_values, right_values ) };
+        auto const run_array{ set_union_of( left_values, c.values ) };
+        auto const array_run{ set_union_of( c.values, left_values ) };
+        EXPECT_TRUE( matches( left | right, run_run ) ) << "run | run";
+        EXPECT_TRUE( matches( right | left, run_run ) ) << "run | run, the other way";
+        { auto t{ left }; t |= right; EXPECT_TRUE( matches( t, run_run ) ) << "run |= run"; }
+        EXPECT_TRUE( matches( left | values, run_array ) ) << "run | array";
+        EXPECT_TRUE( matches( values | left, array_run ) ) << "array | run";
+        { auto t{ left }; t |= values; EXPECT_TRUE( matches( t, run_array ) ) << "run |= array"; }
+        { auto t{ values }; t |= left; EXPECT_TRUE( matches( t, array_run ) ) << "array |= run"; }
+    }
+}
+
+TEST( KernelCoverage, RunUnionsWithRunsAndArraysRandom ) {
+    std::mt19937_64 rng{ 0xA0B1 };
+    for ( int trial{ 0 }; trial < 400; ++trial ) {
+        auto const ranges{ [ & ]( std::size_t const count ) {
+            std::vector<closed_range> r;
+            std::uint32_t at{ static_cast<std::uint32_t>( rng() % 50 ) };
+            for ( std::size_t i{ 0 }; i < count && at < 65536; ++i ) {
+                auto const last{ std::min<std::uint32_t>( 65535, at + static_cast<std::uint32_t>( rng() % ( 1 + 400 ) ) ) };
+                r.push_back( { at, last } );
+                at = last + 2 + static_cast<std::uint32_t>( rng() % 300 );   // 1 or more apart: a gap of one value is still two runs
+            }
+            return r;
+        } };
+        auto const a_ranges{ ranges( 1 + rng() % 40 ) };
+        auto const b_ranges{ ranges( 1 + rng() % 40 ) };
+        Values32 values;
+        for ( std::size_t i{ 0 }, n{ rng() % 120 }; i < n; ++i ) { values.push_back( static_cast<std::uint32_t>( rng() % 65536 ) ); }
+        values = sorted_unique( std::move( values ) );
+        auto const a{ bitmap_of_runs( a_ranges ) };
+        auto const b{ bitmap_of_runs( b_ranges ) };
+        Bitmap32 v;
+        v.add_many( values );
+        SCOPED_TRACE( ::testing::Message() << "trial " << trial );
+        EXPECT_TRUE( matches( a | b, set_union_of( values_of_runs( a_ranges ), values_of_runs( b_ranges ) ) ) );
+        EXPECT_TRUE( matches( a | v, set_union_of( values_of_runs( a_ranges ), values ) ) );
+        { auto t{ a }; t |= v; EXPECT_TRUE( matches( t, set_union_of( values_of_runs( a_ranges ), values ) ) ); }
+        { auto t{ v }; t |= a; EXPECT_TRUE( matches( t, set_union_of( values_of_runs( a_ranges ), values ) ) ); }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // shrink_to_fit after mass removal, then every kind of mutation.
 // ---------------------------------------------------------------------------
 // Run-list intersection counting: a run of one list that ends before the other's run ends must not

@@ -389,49 +389,71 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
+// The runs of a union written as they are merged, as the reference's run_container_append does: the run being built
+// is held in registers, and goes to the output only when the next run or value does not touch it. `out` has room for
+// every run and value that is added (at most one run each).
+template <typename Layout>
+struct run_union_writer {
+    using low_type = typename Layout::low_type;
+    using run_type = ::frsr::roaring::run<low_type>;
+
+    run_type *    out;
+    std::size_t   written{ 0 };
+    std::size_t   begin;
+    std::size_t   end;
+    std::size_t   cardinality{ 0 };
+
+    // The first run: nothing is built yet.
+    [[ gnu::always_inline ]] void start( std::size_t const first_begin, std::size_t const first_end ) noexcept {
+        begin = first_begin;
+        end   = first_end;
+    }
+    // A run that begins at or after the one built so far: merged into it when it touches it, else the built one is
+    // written and this one is built.
+    [[ gnu::always_inline ]] void add( std::size_t const next_begin, std::size_t const next_end ) noexcept {
+        if ( next_begin > end + 1U ) {
+            out[ written++ ] = run_type{ static_cast<low_type>( begin ), static_cast<low_type>( end ) };
+            cardinality += end - begin + 1U;
+            begin = next_begin;
+            end   = next_end;
+        } else if ( next_end > end ) {
+            end = next_end;
+        }
+    }
+    [[ gnu::always_inline ]] void finish() noexcept {
+        out[ written++ ] = run_type{ static_cast<low_type>( begin ), static_cast<low_type>( end ) };
+        cardinality += end - begin + 1U;
+    }
+};
+
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[nodiscard]] inline run_container<Layout> union_run_run(
     run_cref<Layout, CowPolicy> const lhs,
     run_cref<Layout, CowPolicy> const rhs
 ) {
     run_container<Layout> result;
-    result.runs.reserve( lhs.runs.size() + rhs.runs.size() );
-
-    auto append_run = [&]( typename run_container<Layout>::run const & next ) {
-        if ( result.runs.empty() ) {
-            result.runs.push_back( next );
-            result.cardinality += static_cast<std::size_t>( next.end ) - static_cast<std::size_t>( next.begin ) + 1U;
-            return;
-        }
-
-        auto & current{ result.runs.back() };
-        if ( static_cast<std::size_t>( current.end ) + 1U < static_cast<std::size_t>( next.begin ) ) {
-            result.runs.push_back( next );
-            result.cardinality += static_cast<std::size_t>( next.end ) - static_cast<std::size_t>( next.begin ) + 1U;
-            return;
-        }
-
-        if ( next.end > current.end ) {
-            result.cardinality += static_cast<std::size_t>( next.end ) - static_cast<std::size_t>( current.end );
-            current.end = next.end;
-        }
-    };
-
-    auto li{ lhs.runs.begin() };
-    auto ri{ rhs.runs.begin() };
-    while ( li != lhs.runs.end() && ri != rhs.runs.end() ) {
-        if ( li->begin < ri->begin ) {
-            append_run( *li++ );
-        } else {
-            append_run( *ri++ );
-        }
+    // Neither side is mutated while the merge runs, so the raw pointers are loop-invariant.
+    auto const * left { lhs.runs.data() };
+    auto const * right{ rhs.runs.data() };
+    auto const * const left_end { left  + lhs.runs.size() };
+    auto const * const right_end{ right + rhs.runs.size() };
+    if ( left == left_end && right == right_end ) {
+        return result;
     }
-    while ( li != lhs.runs.end() ) {
-        append_run( *li++ );
+    resize_uninitialized( result.runs, lhs.runs.size() + rhs.runs.size() );
+    run_union_writer<Layout> writer{ .out = result.runs.data() };
+    // The run with the smaller begin goes first, the left one when they are equal.
+    bool const take_left{ right == right_end || ( left != left_end && left->begin <= right->begin ) };
+    if ( take_left ) { writer.start( left->begin, left->end ); ++left; } else { writer.start( right->begin, right->end ); ++right; }
+    while ( left != left_end && right != right_end ) {
+        if ( left->begin <= right->begin ) { writer.add( left->begin, left->end ); ++left; }
+        else                               { writer.add( right->begin, right->end ); ++right; }
     }
-    while ( ri != rhs.runs.end() ) {
-        append_run( *ri++ );
-    }
+    for ( ; right != right_end; ++right ) { writer.add( right->begin, right->end ); }
+    for ( ; left  != left_end ; ++left  ) { writer.add( left ->begin, left ->end ); }
+    writer.finish();
+    resize_uninitialized( result.runs, writer.written );
+    result.cardinality = static_cast<typename run_container<Layout>::cardinality_type>( writer.cardinality );
     return result;
 }
 
@@ -441,47 +463,27 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     array_cref<Layout, CowPolicy> const rhs
 ) {
     run_container<Layout> result;
-    result.runs.reserve( lhs.runs.size() + rhs.values.size() );
-
-    auto append_run = [&]( typename Layout::low_type const begin, typename Layout::low_type const end ) {
-        if ( result.runs.empty() ) {
-            result.runs.push_back( run<typename Layout::low_type>{ begin, end } );
-            result.cardinality += static_cast<std::size_t>( end ) - static_cast<std::size_t>( begin ) + 1U;
-            return;
-        }
-
-        auto & current{ result.runs.back() };
-        if ( static_cast<std::size_t>( current.end ) + 1U < static_cast<std::size_t>( begin ) ) {
-            result.runs.push_back( run<typename Layout::low_type>{ begin, end } );
-            result.cardinality += static_cast<std::size_t>( end ) - static_cast<std::size_t>( begin ) + 1U;
-            return;
-        }
-
-        if ( end > current.end ) {
-            result.cardinality += static_cast<std::size_t>( end ) - static_cast<std::size_t>( current.end );
-            current.end = end;
-        }
-    };
-
-    auto run_it{ lhs.runs.begin() };
-    auto value_it{ rhs.values.begin() };
-    while ( run_it != lhs.runs.end() && value_it != rhs.values.end() ) {
-        if ( run_it->begin <= *value_it ) {
-            append_run( run_it->begin, run_it->end );
-            ++run_it;
-        } else {
-            append_run( *value_it, *value_it );
-            ++value_it;
-        }
+    auto const * run_it { lhs.runs.data() };
+    auto const * value_it{ rhs.values.data() };
+    auto const * const run_end  { run_it   + lhs.runs.size() };
+    auto const * const value_end{ value_it + rhs.values.size() };
+    if ( run_it == run_end && value_it == value_end ) {
+        return result;
     }
-    while ( run_it != lhs.runs.end() ) {
-        append_run( run_it->begin, run_it->end );
-        ++run_it;
+    resize_uninitialized( result.runs, lhs.runs.size() + rhs.values.size() );
+    run_union_writer<Layout> writer{ .out = result.runs.data() };
+    // A run goes first when it begins at or before the value.
+    bool const take_run{ value_it == value_end || ( run_it != run_end && run_it->begin <= *value_it ) };
+    if ( take_run ) { writer.start( run_it->begin, run_it->end ); ++run_it; } else { writer.start( *value_it, *value_it ); ++value_it; }
+    while ( run_it != run_end && value_it != value_end ) {
+        if ( run_it->begin <= *value_it ) { writer.add( run_it->begin, run_it->end ); ++run_it; }
+        else                              { writer.add( *value_it, *value_it ); ++value_it; }
     }
-    while ( value_it != rhs.values.end() ) {
-        append_run( *value_it, *value_it );
-        ++value_it;
-    }
+    for ( ; value_it != value_end; ++value_it ) { writer.add( *value_it, *value_it ); }
+    for ( ; run_it   != run_end  ; ++run_it   ) { writer.add( run_it->begin, run_it->end ); }
+    writer.finish();
+    resize_uninitialized( result.runs, writer.written );
+    result.cardinality = static_cast<typename run_container<Layout>::cardinality_type>( writer.cardinality );
     return result;
 }
 
