@@ -9,6 +9,7 @@
 #include "kernel_test_support.hpp"
 
 #include <bit>
+#include <bitset>
 #include <map>
 #include <set>
 
@@ -1313,6 +1314,19 @@ TEST( KernelCoverage, RunCountFromBitsetWordsMatchesNaive ) {
                     << n << " words, shape " << shape << ", cap " << cap;
             }
             EXPECT_EQ( detail::run_count_from_bitset_words<layout_t>( words, npos ), exact );
+        }
+    }
+}
+
+TEST( KernelCoverage, PopcountWordsMatchesNaive ) {
+    std::mt19937_64 rng{ 0x909C };
+    EXPECT_EQ( detail::popcount_words( nullptr, 0 ), 0U );
+    for ( std::size_t const n : { 1U, 2U, 7U, 8U, 9U, 63U, 64U, 65U, 1023U, 1024U, 2048U } ) {
+        for ( int shape{ 0 }; shape < 6; ++shape ) {
+            auto const words{ words_of_shape( n, shape, rng ) };
+            std::size_t exact{ 0 };
+            for ( auto const word : words ) { exact += std::bitset<64>( word ).count(); }
+            EXPECT_EQ( detail::popcount_words( words.data(), words.size() ), exact ) << n << " words, shape " << shape;
         }
     }
 }
