@@ -1829,6 +1829,100 @@ inline void apply_runs_to_bitset_inplace(
     lhs.mark_endpoints_stale();
 }
 
+// How the intersection of a run list with a bitset is made, from the number of runs and the values they hold: the runs
+// cover half of the chunk or more (dense_runs: the gaps are few, and are cleared, with the cardinality kept by the bits
+// they hold), they hold fewer values than an array can (sparse: the result is an array, extracted from the covered
+// words), they are many and cover 3/16 to 7/16 of the chunk (clone_and_recount: the gaps are cleared and the block
+// counted once), or the covered words are filled under their masks (masked_fill). The first and the third begin by
+// copying the bitset into a block of their own; a bitset that is the left side of an in-place intersection and has no
+// other owner is cleared where it lies instead.
+enum class run_bitset_form : std::uint8_t { dense_runs, sparse, clone_and_recount, masked_fill };
+
+template <typename Layout>
+[[nodiscard]] constexpr run_bitset_form run_bitset_form_of( std::size_t const run_count, std::size_t const run_cardinality, std::size_t const array_to_bitset_threshold ) noexcept {
+    if ( run_cardinality >= Layout::low_domain_size / 2U ) {
+        return run_bitset_form::dense_runs;
+    }
+    if ( run_cardinality < array_to_bitset_threshold ) {
+        return run_bitset_form::sparse;
+    }
+    if ( run_count > 32U && run_cardinality >= Layout::low_domain_size * 3U / 16U && run_cardinality < Layout::low_domain_size * 7U / 16U ) {
+        return run_bitset_form::clone_and_recount;
+    }
+    return run_bitset_form::masked_fill;
+}
+
+// The gaps between the runs and before and after them of a bitset cleared in its own words, the cardinality kept by the bits
+// each gap clears (`Counted`) or counted once, whole, afterwards.
+template <bool Counted, typename Layout, typename CowPolicy>
+inline void clear_bitset_outside_runs( bitset_ref<Layout, CowPolicy> lhs, run_cref<Layout, CowPolicy> const rhs ) noexcept {
+    auto & words{ lhs.words.as_array() };
+    auto * const data{ words.data() };
+    std::size_t removed{ 0 };
+    auto const clear_gap{ [ & ]( std::uint32_t const begin, std::uint32_t const end ) noexcept {   // inclusive
+        auto const first_word{ begin >> 6U };
+        auto const last_word { end   >> 6U };
+        auto const first_mask{ ~std::uint64_t{ 0 } << ( begin & 63U ) };
+        auto const last_mask { ~std::uint64_t{ 0 } >> ( ~end & 63U ) };
+        if ( first_word == last_word ) {
+            auto const mask{ first_mask & last_mask };
+            if constexpr ( Counted ) { removed += static_cast<std::size_t>( std::popcount( data[ first_word ] & mask ) ); }
+            data[ first_word ] &= ~mask;
+            return;
+        }
+        if constexpr ( Counted ) {
+            removed += static_cast<std::size_t>( std::popcount( data[ first_word ] & first_mask ) );
+            removed += static_cast<std::size_t>( std::popcount( data[ last_word  ] & last_mask  ) );
+        }
+        data[ first_word ] &= ~first_mask;
+        data[ last_word  ] &= ~last_mask;
+        if constexpr ( Counted ) {
+            for ( auto index{ first_word + 1U }; index < last_word; ++index ) {
+                removed += static_cast<std::size_t>( std::popcount( data[ index ] ) );
+                data[ index ] = 0;
+            }
+        } else {
+            std::fill( data + first_word + 1U, data + last_word, std::uint64_t{ 0 } );
+        }
+    } };
+    std::uint32_t next{ 0 };   // the first value no run seen so far covers
+    for ( auto const & current : rhs.runs ) {
+        if ( current.begin > next ) {
+            clear_gap( next, static_cast<std::uint32_t>( current.begin ) - 1U );
+        }
+        next = static_cast<std::uint32_t>( current.end ) + 1U;
+    }
+    if ( next < Layout::low_domain_size ) {
+        clear_gap( next, static_cast<std::uint32_t>( Layout::low_domain_size ) - 1U );
+    }
+    if constexpr ( Counted ) {
+        lhs.cardinality -= static_cast<std::uint32_t>( removed );
+    } else {
+        lhs.cardinality = static_cast<std::uint32_t>( popcount_words( data, words.size() ) );
+    }
+    lhs.mark_endpoints_stale();
+}
+
+// Clears every bit of a bitset's own words that lies outside the runs (the gaps between them and before and after
+// them): the intersection with a run list, where the bitset is the left side and has no other owner. The block is
+// not copied. The cardinality is kept exact by the bits each gap clears (`counted`: the runs cover so much of the chunk
+// that the gaps hold few words), or counted once, as a whole, after the gaps are cleared (the reference's way).
+// [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:run_bitset_container_intersection (the branch that
+// resets the gaps in the bitset it was given)
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+inline void intersect_bitset_runs_inplace(
+    bitset_ref<Layout, CowPolicy> lhs,
+    run_cref<Layout, CowPolicy> const rhs,
+    bool const counted
+) noexcept {
+    if ( counted ) {
+        settle_stale_cardinality( lhs );
+        clear_bitset_outside_runs<true>( lhs, rhs );
+    } else {
+        clear_bitset_outside_runs<false>( lhs, rhs );
+    }
+}
+
 // lhs.words ^= rhs.words with the cardinality left stale, for a fold whose caller repairs it once at the end.
 // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_xor_nocard
 template <typename Layout, typename CowPolicy = cow_value_semantics>

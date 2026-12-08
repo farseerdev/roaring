@@ -1264,6 +1264,25 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
                 ++left;
                 continue;
             }
+            if ( uses_default_container_set && mutate_left && op == detail::set_operation::bit_and && left_container.holds_bitset() && right_container.holds_run() ) {
+                // In-place bitset∩run, where the materializing arm below would begin by copying the bitset into a block of
+                // its own (the forms that do): the bits outside the runs are cleared in our own 8 KB block instead, and
+                // the result stays a bitset, as the bitset∩bitset arm above leaves it.
+                // [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:run_bitset_container_intersection
+                auto const form{ detail::run_bitset_form_of<layout_type>( right_container.as_run().runs.size(), detail::container_size( right_container ), array_to_bitset_threshold ) };
+                if ( form == detail::run_bitset_form::dense_runs || form == detail::run_bitset_form::clone_and_recount ) {
+                    [ & ] [[ gnu::noinline ]] () {   // outlined: see the array∩run arm above
+                        auto left_bitset{ left_container.as_bitset() };
+                        detail::intersect_bitset_runs_inplace<layout_type>( left_bitset, right_container.as_run(), form == detail::run_bitset_form::dense_runs );
+                        if ( auto const count{ left_bitset.size() }; count != 0 ) {
+                            size_ += count;
+                            rewrite.keep( left );
+                        }
+                    }();
+                    ++left;
+                    continue;
+                }
+            }
             if ( op == detail::set_operation::bit_and &&
                  ( ( left_container.holds_run   () && right_container.holds_bitset() ) ||
                    ( left_container.holds_bitset() && right_container.holds_run   () ) ) ) {
@@ -2948,51 +2967,52 @@ FRSR_ROARING_BITMAP_TEMPLATE
 template <typename Store>
 auto FRSR_ROARING_BITMAP::intersect_run_bitset_by_coverage( handle_type const & run_side, handle_type const & bitset_side, Store & store ) -> handle_type {
     auto const run_cardinality{ detail::container_size( run_side ) };
-    if ( run_cardinality >= layout_type::low_domain_size / 2U ) {
-        // Runs covering at least half the domain (incl. the full-domain run — CRoaring's run_container_is_full
-        // short-circuit): clone the bitset payload and clear only the gaps, with the cardinality maintained by
-        // subtraction. The masked fill costs per covered word, this form per gap word plus one 8 KB copy; measured
-        // on 64 runs the two tie at half coverage and this form wins 40 % at three quarters.
-        auto container{ detail::intersect_run_bitset_dense_runs<layout_type, CowPolicy>(
-            run_side.as_run(),
-            bitset_side.as_bitset(),
-            detail::container_size( bitset_side ),
-            store.take_retired( detail::container_kind::bitset )
-        ) };
-        if constexpr ( uses_default_container_set ) {
-            return container;
-        } else {
-            return optimize_container_for_policy( std::move( container ) );
+    switch ( detail::run_bitset_form_of<layout_type>( run_side.as_run().runs.size(), run_cardinality, array_to_bitset_threshold ) ) {
+        case detail::run_bitset_form::dense_runs: {
+            // Runs covering at least half the domain (incl. the full-domain run — CRoaring's run_container_is_full
+            // short-circuit): clone the bitset payload and clear only the gaps, with the cardinality maintained by
+            // subtraction. The masked fill costs per covered word, this form per gap word plus one 8 KB copy; measured
+            // on 64 runs the two tie at half coverage and this form wins 40 % at three quarters.
+            auto container{ detail::intersect_run_bitset_dense_runs<layout_type, CowPolicy>(
+                run_side.as_run(),
+                bitset_side.as_bitset(),
+                detail::container_size( bitset_side ),
+                store.take_retired( detail::container_kind::bitset )
+            ) };
+            if constexpr ( uses_default_container_set ) {
+                return container;
+            } else {
+                return optimize_container_for_policy( std::move( container ) );
+            }
         }
-    }
-    if ( run_cardinality < array_to_bitset_threshold ) {
-        // Sparse runs (result ⊆ runs, guaranteed under the array threshold): extract directly into an array — the
-        // full-block fill reads/writes all words regardless of run coverage.
-        return detail::intersect_run_bitset_sparse<layout_type, CowPolicy>(
-            run_side.as_run(),
-            bitset_side.as_bitset(),
-            static_cast<std::uint32_t>( std::min( run_cardinality, detail::container_size( bitset_side ) ) ),
-            store.take_retired( detail::container_kind::array )
-        );
-    }
-    // Many runs covering 3/16 to 7/16 of the domain: clone, clear the gaps and recount once. The masked fill grows
-    // with the covered words (a mask setup, a store and a popcount each, per run); this form costs a block copy, the
-    // gap stores and one vector recount, flat across that range. Below it the fill's covered words cost less than
-    // the copy and recount, and on 64 runs the per-gap clears of this form lose from 7/16 on; from half coverage
-    // the subtracting clone above serves.
-    if ( run_side.as_run().runs.size() > 32U &&
-         run_cardinality >= layout_type::low_domain_size * 3U / 16U &&
-         run_cardinality <  layout_type::low_domain_size * 7U / 16U ) {
-        auto container{ detail::intersect_run_bitset_clone_and_recount<layout_type, CowPolicy>(
-            run_side.as_run(),
-            bitset_side.as_bitset(),
-            store.take_retired( detail::container_kind::bitset )
-        ) };
-        if constexpr ( uses_default_container_set ) {
-            return container;
-        } else {
-            return optimize_container_for_policy( std::move( container ) );
+        case detail::run_bitset_form::sparse:
+            // Sparse runs (result ⊆ runs, guaranteed under the array threshold): extract directly into an array — the
+            // full-block fill reads/writes all words regardless of run coverage.
+            return detail::intersect_run_bitset_sparse<layout_type, CowPolicy>(
+                run_side.as_run(),
+                bitset_side.as_bitset(),
+                static_cast<std::uint32_t>( std::min( run_cardinality, detail::container_size( bitset_side ) ) ),
+                store.take_retired( detail::container_kind::array )
+            );
+        case detail::run_bitset_form::clone_and_recount: {
+            // Many runs covering 3/16 to 7/16 of the domain: clone, clear the gaps and recount once. The masked fill grows
+            // with the covered words (a mask setup, a store and a popcount each, per run); this form costs a block copy, the
+            // gap stores and one vector recount, flat across that range. Below it the fill's covered words cost less than
+            // the copy and recount, and on 64 runs the per-gap clears of this form lose from 7/16 on; from half coverage
+            // the subtracting clone above serves.
+            auto container{ detail::intersect_run_bitset_clone_and_recount<layout_type, CowPolicy>(
+                run_side.as_run(),
+                bitset_side.as_bitset(),
+                store.take_retired( detail::container_kind::bitset )
+            ) };
+            if constexpr ( uses_default_container_set ) {
+                return container;
+            } else {
+                return optimize_container_for_policy( std::move( container ) );
+            }
         }
+        case detail::run_bitset_form::masked_fill:
+            break;
     }
     // Dense runs: materialize into a (retired or fresh) bitset. NOT demoted: chained folds keep re-intersecting
     // runs against the SAME accumulator, and a demoted array accumulator loses the dense word-masked arm on every
