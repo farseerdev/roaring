@@ -7157,18 +7157,26 @@ struct register_cpp_copy_registrar {
 };
 #endif
 
-// ---- CopyThenFirstWrite / CopyThenNoOpMutate: a copy, then a call on it ------
+// ---- CopyThenFirstWrite / CopyThenNoOpMutate / CopyThenRunShapedNoOp: a copy, then a call on it ------
 // The two sides of a copy whose chunk table is shared with its source until it
 // changes (see bitmap::is_unique). FirstWrite: the copy takes one value into a
 // chunk it already holds and is dropped, so the band is what a copy that is then
-// written costs whole. NoOpMutate: the copy is subtracted a value it lacks and
-// run-encoded with a bar no chunk meets, neither of which changes it, and is
-// dropped: it must cost what CopyAndDrop does. Same fixture and repeat count as
-// CopyAndDrop. Checksum = cardinality sum.
-enum class CopyThen { first_write, no_op_mutate };
+// written costs whole. NoOpMutate: the copy is subtracted a value it lacks, which
+// does not change it, and is dropped: it must cost what CopyAndDrop does, in both
+// libraries. RunShapedNoOp (this library only: the reference has no such pass): the
+// copy is run-encoded with a bar no chunk meets, which does not change it either.
+// (NoOpMutate once held this pass in this library's arm and not in the
+// reference's, so the pair measured the cost of the pass as a gap to the reference.)
+// Same fixture and repeat count as CopyAndDrop. Checksum = cardinality sum.
+enum class CopyThen { first_write, no_op_mutate, run_shaped_no_op };
 
 [[nodiscard]] inline char const * copy_then_label( CopyThen const kind ) {
-    return kind == CopyThen::first_write ? "CopyThenFirstWrite" : "CopyThenNoOpMutate";
+    switch ( kind ) {
+        case CopyThen::first_write:      return "CopyThenFirstWrite";
+        case CopyThen::no_op_mutate:     return "CopyThenNoOpMutate";
+        case CopyThen::run_shaped_no_op: return "CopyThenRunShapedNoOp";
+    }
+    return "";
 }
 
 // Not a member of the fixture (every value is a multiple of 7), in its first chunk.
@@ -7185,8 +7193,10 @@ struct register_frsr_copy_then_registrar {
         e.name        = buf;
         e.description = kind == CopyThen::first_write
             ? "frsr::roaring::bitmap<uint32_t> copy + add() of one absent value into an existing chunk + destroy, 64 times."
-            : "frsr::roaring::bitmap<uint32_t> copy + -= of a bitmap the copy does not intersect + optimize_run_shaped() "
-              "with a bar no chunk meets + destroy, 64 times.";
+            : kind == CopyThen::no_op_mutate
+            ? "frsr::roaring::bitmap<uint32_t> copy + -= of a bitmap the copy does not intersect + destroy, 64 times."
+            : "frsr::roaring::bitmap<uint32_t> copy + optimize_run_shaped() with a bar no chunk meets + destroy, 64 times "
+              "(no counterpart in the reference).";
         e.setup = [shape]() -> void * {
             auto *s = new S;
             for (std::size_t c = 0; c < shape.chunks; ++c) {
@@ -7209,13 +7219,23 @@ struct register_frsr_copy_then_registrar {
                 }
                 return sum;
             };
-        } else {
+        } else if (kind == CopyThen::no_op_mutate) {
             e.run = [](void *sv) -> int64_t {
                 auto *s = static_cast<S *>(sv);
                 std::int64_t sum = 0;
                 for (std::size_t i = 0; i < kCopyReps; ++i) {
                     TestBitmap32 copy{ s->src };
                     copy -= s->absent;
+                    sum += static_cast<std::int64_t>(copy.size());
+                }
+                return sum;
+            };
+        } else {
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<S *>(sv);
+                std::int64_t sum = 0;
+                for (std::size_t i = 0; i < kCopyReps; ++i) {
+                    TestBitmap32 copy{ s->src };
                     copy.optimize_run_shaped(65536u);
                     sum += static_cast<std::int64_t>(copy.size());
                 }
@@ -7249,7 +7269,7 @@ struct register_cpp_copy_then_registrar {
         e.description = kind == CopyThen::first_write
             ? "CRoaring roaring_bitmap_copy() + roaring_bitmap_add() of one absent value into an existing container + free, 64 times."
             : "CRoaring roaring_bitmap_copy() + roaring_bitmap_andnot_inplace() of a bitmap the copy does not intersect "
-              "+ free, 64 times (no run-shaped pass to mirror).";
+              "+ free, 64 times.";
         e.setup = [shape]() -> void * {
             auto *s = new S;
             s->src = Arm::create();
@@ -8174,6 +8194,7 @@ void register_benchmarks() {
                     arms::for_each_croaring<register_cpp_copy_then_registrar>(shape, kind);
 #endif
                 }
+                arms::for_each_frsr<register_frsr_copy_then_registrar>(shape, CopyThen::run_shaped_no_op);
                 for (auto const kind : { SharedCopy::drop, SharedCopy::first_write, SharedCopy::no_op_mutate }) {
                     arms::for_each_frsr<register_frsr_shared_copy_registrar>(shape, kind);
                 }
