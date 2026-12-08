@@ -8682,8 +8682,34 @@ struct live_entry {
     bool checksum_mismatch = false;
 };
 
+// FRSR_BENCH_PAD=n moves where the next entry's fixture lands among the blocks the allocator has handed out: n small
+// blocks, in the size classes the containers' payloads come from (a bitset's 8 KB word block, with or without its header,
+// and a few others), each kept for the life of the process, are taken before the setup runs. The same n gives both arms
+// the same shift, so a cell that differs from the reference only by where its data sits changes with n and one that
+// differs by what the code does does not. (The base of the heap itself moves from process to process.) With
+// FRSR_BENCH_PAD_REPORT set the addresses the next blocks of two of those classes would get are printed.
+static void pad_heap_for_placement() {
+    char const *const text = std::getenv("FRSR_BENCH_PAD");
+    if (text == nullptr) { return; }
+    static constexpr std::size_t classes[] = { 16, 48, 112, 240, 496, 1008, 2032, 4080, 8192, 8256, 10240, 16384 };
+    auto const count = std::strtoll(text, nullptr, 10);
+    for (int64_t i = 0; i < count; ++i) {
+        auto *const block = static_cast<volatile char *>(std::malloc(classes[static_cast<std::size_t>(i) % std::size(classes)]));
+        if (block != nullptr) { block[0] = 0; }
+    }
+    if (std::getenv("FRSR_BENCH_PAD_REPORT") != nullptr) {
+        for (std::size_t const size : { std::size_t{ 8192 }, std::size_t{ 8256 } }) {
+            void *const probe = std::malloc(size);
+            std::fprintf(stderr, "pad=%lld class %zu: next block at %p (mod 64 = %zu, mod 4096 = %zu)\n", static_cast<long long>(count), size, probe,
+                         static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(probe) % 64), static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(probe) % 4096));
+            std::free(probe);
+        }
+    }
+}
+
 static void prepare(live_entry &l, std::uint32_t const rounds, run_options const &opts) {
     Entry const &e = *l.p->e;
+    pad_heap_for_placement();
     l.reps = l.p->configured_reps;
     l.state = nullptr;
     l.sample_ns.clear();
