@@ -33,6 +33,21 @@ namespace frsr::roaring::detail {
 
 inline constexpr std::uint32_t array_sbo_size{ 8 };
 
+// How many handles ahead the walk of a copy of a table of containers (taking a count on each shared payload) and the walk
+// that lets a table go (giving the counts back) start fetching the count of a payload, which sits at the head of the
+// payload, on a cache line of its own (0: none). A table of a thousand large payloads has its counts spread over a
+// thousand lines, which the walk otherwise meets one cache miss at a time; the reference keeps the counts of its shared
+// containers together in small records. Where a count is a locked instruction on x86-64 it waits for the fetches issued
+// before it, so the fetching ahead gains nothing there and is off; on AArch64 the count is an atomic that does not.
+#ifndef FRSR_ROARING_COUNT_PREFETCH_DISTANCE
+#   if defined( __aarch64__ ) || defined( _M_ARM64 )
+#       define FRSR_ROARING_COUNT_PREFETCH_DISTANCE 8
+#   else
+#       define FRSR_ROARING_COUNT_PREFETCH_DISTANCE 0
+#   endif
+#endif
+inline constexpr std::uint32_t count_prefetch_distance{ FRSR_ROARING_COUNT_PREFETCH_DISTANCE };
+
 // Lazy in-place K-way union (bulk_or_inplace): an array∪array fold whose summed
 // cardinality is at or below this bound merges in place; above it the accumulator
 // becomes a bitset and every later operand is scattered into it. The reference's

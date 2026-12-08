@@ -498,7 +498,7 @@ public:
     // writes it: a walk over many handles then overlaps the misses on their counts. Nothing for any other payload.
     void prefetch_payload_count() const noexcept {
         if constexpr ( CowPolicy::refcounted ) {
-            if ( spilled() && owner_ == storage_ownership::shared ) {
+            if ( spilled() && owner_ != storage_ownership::borrowed ) {
                 __builtin_prefetch( rc_slot_of( spill().data ), 1 );
             }
         }
