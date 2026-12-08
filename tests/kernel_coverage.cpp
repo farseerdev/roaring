@@ -1265,6 +1265,59 @@ TEST( KernelCoverage, RunCountMatchesNaive ) {
 }
 
 // ---------------------------------------------------------------------------
+// Run counting and bit counting over the words of a bitset, with and without the early-exit cap.
+// ---------------------------------------------------------------------------
+
+[[nodiscard]] std::size_t naive_run_count_of_words( std::vector<std::uint64_t> const & words ) {
+    std::size_t runs{ 0 };
+    bool previous{ false };
+    for ( auto const word : words ) {
+        for ( unsigned bit{ 0 }; bit < 64; ++bit ) {
+            bool const set{ ( ( word >> bit ) & 1U ) != 0 };
+            runs += set && !previous;
+            previous = set;
+        }
+    }
+    return runs;
+}
+
+[[nodiscard]] std::vector<std::uint64_t> words_of_shape( std::size_t const n, int const shape, std::mt19937_64 & rng ) {
+    std::vector<std::uint64_t> words( n );
+    for ( std::size_t i{ 0 }; i < n; ++i ) {
+        switch ( shape ) {
+            case 0: words[ i ] = rng(); break;                                           // random
+            case 1: words[ i ] = rng() & rng() & rng(); break;                           // sparse
+            case 2: words[ i ] = ~std::uint64_t{ 0 }; break;                             // one run over every word
+            case 3: words[ i ] = 0xAAAAAAAAAAAAAAAAULL; break;                           // a run of one bit at every second place
+            case 4: words[ i ] = i % 3 == 0 ? ~std::uint64_t{ 0 } : std::uint64_t{ 0 }; break;   // runs that end at word edges
+            default: words[ i ] = ( i & 1U ) != 0 ? std::uint64_t{ 1 } << 63 : std::uint64_t{ 1 }; break;   // runs that straddle word edges
+        }
+    }
+    return words;
+}
+
+TEST( KernelCoverage, RunCountFromBitsetWordsMatchesNaive ) {
+    using layout_t = detail::default_layout<std::uint32_t>;
+    std::mt19937_64 rng{ 0x5EED };
+    constexpr auto npos{ std::numeric_limits<std::size_t>::max() };
+    EXPECT_EQ( detail::run_count_from_bitset_words<layout_t>( {} ), 0U );
+    // the sizes straddle the blocks the count steps by (one word, then 64 at a time, then 8, then one)
+    for ( std::size_t const n : { 1U, 2U, 7U, 8U, 9U, 10U, 63U, 64U, 65U, 66U, 72U, 73U, 74U, 129U, 130U, 1023U, 1024U, 1100U } ) {
+        for ( int shape{ 0 }; shape < 6; ++shape ) {
+            auto const words{ words_of_shape( n, shape, rng ) };
+            auto const exact{ naive_run_count_of_words( words ) };
+            EXPECT_EQ( detail::run_count_from_bitset_words<layout_t>( words ), exact ) << n << " words, shape " << shape;
+            for ( std::size_t const cap : { std::size_t{ 1 }, std::size_t{ 2 }, std::size_t{ 100 }, exact, exact + 1, exact / 2 + 1 } ) {
+                if ( cap == 0 ) { continue; }
+                EXPECT_EQ( detail::run_count_from_bitset_words<layout_t>( words, cap ), std::min( exact, cap ) )
+                    << n << " words, shape " << shape << ", cap " << cap;
+            }
+            EXPECT_EQ( detail::run_count_from_bitset_words<layout_t>( words, npos ), exact );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Unions of run containers with run containers and with arrays, through the operators that merge them.
 // ---------------------------------------------------------------------------
 
