@@ -295,6 +295,102 @@ TYPED_TEST( RefcountedCow, BitsetCopySharesAndBarrierClones ) {
     EXPECT_EQ( copy    .cardinality(), 201U );
 }
 
+// ---- the word blocks a thread keeps for its next bitsets ------------------------
+//
+// A word block (the 8 KB payload of a bitset) freed by a thread waits in a small ring of that thread for the
+// next bitset it makes, up to spare_word_blocks of them; the rest go back to the allocator.
+
+template <typename CowPolicy>
+void add_zeroed_bitsets( std::vector<handle_t<CowPolicy>> & bitsets, std::size_t const count ) {
+    for ( std::size_t i{ 0 }; i < count; ++i ) {
+        bitsets.push_back( handle_t<CowPolicy>::make_bitset_zeroed() );
+    }
+}
+
+TYPED_TEST( RefcountedCow, WordBlocksFreedByAThreadServeItsNextBitsets ) {
+    constexpr std::size_t kept{ spare_word_blocks };
+    std::vector<handle_t<TypeParam>> bitsets;
+    bitsets.reserve( 2 * kept );
+
+    add_zeroed_bitsets( bitsets, 2 * kept );
+    bitsets.clear(); // the first `kept` blocks wait in the ring, the other `kept` go back to the allocator
+
+    auto allocations_before{ g_total_allocations.load() };
+    add_zeroed_bitsets( bitsets, kept );
+    FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load(), allocations_before ); // every block came from the ring
+    bitsets.clear();
+
+    allocations_before = g_total_allocations.load();
+    add_zeroed_bitsets( bitsets, 2 * kept );
+    FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load(), allocations_before + kept ); // the ring gave `kept`, the allocator the rest
+}
+
+// The blocks come back in the order they were freed: an operation that repeats gets the same block for each chunk.
+// Frees the handles first to last. clear() leaves the order to the standard library, and the libraries differ.
+template <typename Handle>
+void drop_first_to_last( std::vector<Handle> & handles ) {
+    for ( auto & handle : handles ) {
+        [[maybe_unused]] Handle const dropped{ std::move( handle ) };
+    }
+    handles.clear();
+}
+
+TYPED_TEST( RefcountedCow, WordBlocksComeBackInTheOrderTheyWereFreed ) {
+    constexpr std::size_t kept{ spare_word_blocks };
+    std::vector<handle_t<TypeParam>> bitsets;
+    bitsets.reserve( kept );
+
+    for ( auto round{ 0U }; round < 3U; ++round ) { // more than one round: the ring turns past its first block
+        add_zeroed_bitsets( bitsets, kept );
+        std::vector<void const *> blocks;
+        for ( auto const & bitset : bitsets ) {
+            blocks.push_back( payload_of( bitset ) );
+        }
+        drop_first_to_last( bitsets );
+        add_zeroed_bitsets( bitsets, kept );
+        for ( std::size_t i{ 0 }; i < kept; ++i ) {
+            EXPECT_EQ( payload_of( bitsets[ i ] ), blocks[ i ] ) << "round " << round << " chunk " << i;
+        }
+        drop_first_to_last( bitsets );
+    }
+}
+
+// A block that comes back from the ring is a new, unshared, zeroed bitset: nothing of its last use is left, and
+// copying and writing it behave as for any other.
+TYPED_TEST( RefcountedCow, WordBlockTakenFromTheRingIsAFreshBitset ) {
+    constexpr std::size_t kept{ spare_word_blocks };
+    std::vector<handle_t<TypeParam>> bitsets;
+    bitsets.reserve( kept );
+
+    add_zeroed_bitsets( bitsets, kept );
+    for ( auto & bitset : bitsets ) {
+        for ( std::uint32_t value{ 0 }; value < 65536U; value += 3U ) {
+            ASSERT_TRUE( bitset.as_bitset().add( static_cast<low_type>( value ) ) );
+        }
+    }
+    bitsets.clear();
+
+    add_zeroed_bitsets( bitsets, kept );
+    for ( auto & bitset : bitsets ) {
+        EXPECT_EQ( bitset.cardinality(), 0U );
+        for ( std::uint32_t value{ 0 }; value < 65536U; ++value ) {
+            ASSERT_FALSE( std::as_const( bitset ).as_bitset().contains( static_cast<low_type>( value ) ) ) << value;
+        }
+        ASSERT_TRUE( bitset.as_bitset().add( low_type{ 7 } ) );
+        auto copy{ bitset };
+        EXPECT_EQ( payload_of( copy ), payload_of( bitset ) );
+        ASSERT_TRUE( copy.as_bitset().add( low_type{ 9 } ) );
+        EXPECT_NE( payload_of( copy ), payload_of( bitset ) );
+        EXPECT_EQ( bitset.cardinality(), 1U );
+        EXPECT_EQ( copy  .cardinality(), 2U );
+        EXPECT_FALSE( std::as_const( bitset ).as_bitset().contains( low_type{ 9 } ) );
+    }
+    // every block a different one: two live bitsets never share a payload
+    for ( std::size_t i{ 1 }; i < bitsets.size(); ++i ) {
+        EXPECT_NE( payload_of( bitsets[ i ] ), payload_of( bitsets[ i - 1 ] ) );
+    }
+}
+
 TYPED_TEST( RefcountedCow, MoveTransfersWithoutRefcountTraffic ) {
     auto source{ make_spilled_array<TypeParam>() };
     auto const * const payload_before{ payload_of( source ) };
@@ -527,6 +623,35 @@ TEST( AtomicCowThreaded, CopyMergeDestroyRace ) {
         EXPECT_FALSE( std::as_const( original ).as_run().contains( low_type{ 2 } ) );
     }
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
+}
+
+// The blocks a thread keeps are released when it ends - including blocks that another thread made - so that
+// nothing stays allocated behind a finished thread.
+TEST( AtomicCowThreaded, WordBlocksKeptByAnEndedThreadAreReleased ) {
+    constexpr std::size_t kept{ spare_word_blocks };
+    using handle = handle_t<cow_atomic_refcount>;
+
+    std::vector<handle> bitsets;
+    bitsets.reserve( 2 * kept );
+    add_zeroed_bitsets( bitsets, 2 * kept );
+    bitsets.clear(); // this thread's ring is now full: `kept` blocks, counted as allocated
+    add_zeroed_bitsets( bitsets, kept ); // all of them taken out of the ring again, to be freed by the other thread
+    auto const live_before{ g_live_allocations.load() };
+
+    {
+        uncounted_scope const thread_bookkeeping;
+        std::thread thread{ [ & ] {
+            std::vector<handle> own;
+            own.reserve( 2 * kept );
+            add_zeroed_bitsets( own, 2 * kept );
+            own.clear();      // the thread's ring is full
+            bitsets.clear();  // the blocks of the other thread: the ring has no room, they go back to the allocator
+            add_zeroed_bitsets( own, kept - 1 ); // and the thread ends holding some, with a block left in its ring
+        } };
+        thread.join();
+    }
+    // the other thread's blocks and everything it kept are gone: none of its blocks stays allocated
+    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load() + kept, live_before );
 }
 
 } // anonymous namespace
