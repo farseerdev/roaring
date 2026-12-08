@@ -2270,8 +2270,16 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
 // predictable linear steps (a gallop over such a skip mispredicts more than it saves); a value further ahead
 // is reached out of line, so it does not weigh on the loops that call this per array value: first by strides
 // over blocks of runs, each tested by the end of its last run, then by strides that double from there and a binary
-// search of the last one.
+// search of the last one. The search is a chain of loads that each wait for the one before, which on AArch64 costs
+// about as much as thirty steps of the predictable loop (it runs a few of them at once), so there a skip of up to that
+// many runs is stepped over: two thousand runs against sixty-four values, thirty-one runs for each, ran a tenth longer
+// than the reference's plain loop when the search began at sixteen steps, and a fourth shorter when it begins at thirty-two.
+// [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:array_run_container_intersection
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr std::size_t linear_run_steps{ 32 };
+#else
 inline constexpr std::size_t linear_run_steps{ 16 };
+#endif
 
 // The strides of the out-of-line run search: a block of runs_per_stride runs is passed by one compare, which is
 // cheaper than a search for a skip of a few dozen runs; strides_before_doubling of them come before the strides

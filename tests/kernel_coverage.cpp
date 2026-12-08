@@ -1449,6 +1449,43 @@ TEST( KernelCoverage, ArrayIntersectionsOfConsecutiveValuesAtEveryOffset ) {
 }
 
 // ---------------------------------------------------------------------------
+// An array against a list of runs, with few and many runs to each array value: the run list is stepped through a run at a
+// time for a few runs and searched for more, whichever way the walk is arranged.
+// ---------------------------------------------------------------------------
+
+TEST( KernelCoverage, ArrayAgainstRunsAtEveryDistance ) {
+    constexpr std::uint32_t runs{ 1500 };
+    constexpr std::uint32_t spacing{ 10 };
+    Values32 run_values;
+    for ( std::uint32_t r{ 0 }; r < runs; ++r ) {
+        for ( std::uint32_t i{ 0 }; i < 3; ++i ) { run_values.push_back( r * spacing + i ); }
+    }
+    Bitmap32 run_bitmap;
+    for ( std::uint32_t r{ 0 }; r < runs; ++r ) { run_bitmap.add_closed_range( r * spacing, r * spacing + 2 ); }
+    ASSERT_TRUE( matches( run_bitmap, run_values ) );
+    for ( std::uint32_t const distance : { 1U, 2U, 7U, 15U, 16U, 17U, 30U, 31U, 32U, 33U, 34U, 47U, 64U, 200U, 1499U } ) {
+        // one value in a run and one between runs, every `distance` runs
+        Values32 array_values;
+        for ( std::uint32_t r{ 0 }; r < runs; r += distance ) {
+            array_values.push_back( r * spacing + r % 3 );
+            array_values.push_back( r * spacing + 5 );
+        }
+        array_values = sorted_unique( std::move( array_values ) );
+        SCOPED_TRACE( ::testing::Message() << array_values.size() << " values, a run every " << distance );
+        Bitmap32 array_bitmap;
+        for ( auto const v : array_values ) { std::ignore = array_bitmap.add( v ); }
+        ASSERT_TRUE( matches( array_bitmap, array_values ) );
+        auto const expected_and{ set_intersection_of( array_values, run_values ) };
+        auto const expected_sub{ set_difference_of( array_values, run_values ) };
+        EXPECT_TRUE( matches( array_bitmap & run_bitmap, expected_and ) );
+        EXPECT_TRUE( matches( run_bitmap & array_bitmap, expected_and ) );
+        EXPECT_TRUE( matches( array_bitmap - run_bitmap, expected_sub ) );
+        { auto t{ array_bitmap }; t &= run_bitmap; EXPECT_TRUE( matches( t, expected_and ) ); }
+        { auto t{ array_bitmap }; t -= run_bitmap; EXPECT_TRUE( matches( t, expected_sub ) ); }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // shrink_to_fit after mass removal, then every kind of mutation.
 // ---------------------------------------------------------------------------
 // Run-list intersection counting: a run of one list that ends before the other's run ends must not
