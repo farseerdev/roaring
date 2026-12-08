@@ -1874,6 +1874,7 @@ struct Data {
     std::vector<roaring_bitmap_t *> mod;
     std::vector<roaring_bitmap_t *> high;
     std::vector<uint32_t> cold_queries;
+    std::vector<uint32_t> cold_order;  // the order the cold bands visit the bitmaps in, the same for every arm
     std::vector<uint32_t> warm_queries;
 
     ~Data() {
@@ -1939,6 +1940,9 @@ static Data *get_data() {
     for (size_t i = 0; i < kSyntheticCount; ++i) { g_data->cold_queries[i] = dist(rng); }
     g_data->warm_queries.resize(kWarmRepeats);
     for (size_t i = 0; i < kWarmRepeats; ++i) { g_data->warm_queries[i] = dist(rng); }
+    g_data->cold_order.resize(kSyntheticCount);
+    std::iota(g_data->cold_order.begin(), g_data->cold_order.end(), 0U);
+    std::shuffle(g_data->cold_order.begin(), g_data->cold_order.end(), rng);
     return g_data;
 }
 
@@ -2013,12 +2017,13 @@ struct add_cold_frsr_registrar {
             std::string(Arm::label()) + " variant of the ContainsCold band at " + density_label +
             " density over identical pre-generated bitmaps and query stream.";
         e.setup = []() -> void * { return get_frsr_data<Arm>(); };
-        e.run = [d](void *sv) -> int64_t {
+        e.run = [d, pass = std::make_shared<std::uint32_t>(0U)](void *sv) -> int64_t {
             auto *fd = static_cast<FrsrData<Arm> *>(sv);
             auto const &bms = fd->pick(d);
             int64_t marker = 0;
+            auto const shift = warm_query_shift(( *pass )++);
             for (size_t i = 0; i < kSyntheticCount; ++i) {
-                marker += bms[i].contains(fd->base->cold_queries[i]) ? 1 : 0;
+                marker += bms[fd->base->cold_order[i]].contains((fd->base->cold_queries[i] + shift) & (kSyntheticUniverse - 1)) ? 1 : 0;
             }
             return marker;
         };
@@ -2071,16 +2076,19 @@ struct add_cold_cpp_registrar {
             " density (per-block cardinality drawn from Poisson(density*2^16), "
             "values placed uniformly within each 2^16 block). Cold variant: "
             "issues one uniformly-random membership query against each of the "
-            "10,000 bitmaps in turn, so every probe touches a fresh bitmap and "
+            "10,000 bitmaps in turn, visited in a fixed shuffled order (not the "
+            "order they were allocated in) with a different query for every "
+            "bitmap on every pass, so every probe touches a fresh bitmap and "
             "the previous one is evicted from cache before its next access. "
             "Reported cost is per query.";
         e.setup = []() -> void * { return stamped_data<Arm>(); };
-        e.run = [d](void *sv) -> int64_t {
+        e.run = [d, pass = std::make_shared<std::uint32_t>(0U)](void *sv) -> int64_t {
             auto *data = static_cast<Data *>(sv);
             const auto &bms = pick(data, d);
             int64_t marker = 0;
+            auto const shift = warm_query_shift(( *pass )++);
             for (size_t i = 0; i < kSyntheticCount; ++i) {
-                marker += roaring_bitmap_contains(bms[i], data->cold_queries[i]);
+                marker += roaring_bitmap_contains(bms[data->cold_order[i]], (data->cold_queries[i] + shift) & (kSyntheticUniverse - 1));
             }
             return marker;
         };
@@ -7149,18 +7157,26 @@ struct register_cpp_copy_registrar {
 };
 #endif
 
-// ---- CopyThenFirstWrite / CopyThenNoOpMutate: a copy, then a call on it ------
+// ---- CopyThenFirstWrite / CopyThenNoOpMutate / CopyThenRunShapedNoOp: a copy, then a call on it ------
 // The two sides of a copy whose chunk table is shared with its source until it
 // changes (see bitmap::is_unique). FirstWrite: the copy takes one value into a
 // chunk it already holds and is dropped, so the band is what a copy that is then
-// written costs whole. NoOpMutate: the copy is subtracted a value it lacks and
-// run-encoded with a bar no chunk meets, neither of which changes it, and is
-// dropped: it must cost what CopyAndDrop does. Same fixture and repeat count as
-// CopyAndDrop. Checksum = cardinality sum.
-enum class CopyThen { first_write, no_op_mutate };
+// written costs whole. NoOpMutate: the copy is subtracted a value it lacks, which
+// does not change it, and is dropped: it must cost what CopyAndDrop does, in both
+// libraries. RunShapedNoOp (this library only: the reference has no such pass): the
+// copy is run-encoded with a bar no chunk meets, which does not change it either.
+// (NoOpMutate once held this pass in this library's arm and not in the
+// reference's, so the pair measured the cost of the pass as a gap to the reference.)
+// Same fixture and repeat count as CopyAndDrop. Checksum = cardinality sum.
+enum class CopyThen { first_write, no_op_mutate, run_shaped_no_op };
 
 [[nodiscard]] inline char const * copy_then_label( CopyThen const kind ) {
-    return kind == CopyThen::first_write ? "CopyThenFirstWrite" : "CopyThenNoOpMutate";
+    switch ( kind ) {
+        case CopyThen::first_write:      return "CopyThenFirstWrite";
+        case CopyThen::no_op_mutate:     return "CopyThenNoOpMutate";
+        case CopyThen::run_shaped_no_op: return "CopyThenRunShapedNoOp";
+    }
+    return "";
 }
 
 // Not a member of the fixture (every value is a multiple of 7), in its first chunk.
@@ -7177,8 +7193,10 @@ struct register_frsr_copy_then_registrar {
         e.name        = buf;
         e.description = kind == CopyThen::first_write
             ? "frsr::roaring::bitmap<uint32_t> copy + add() of one absent value into an existing chunk + destroy, 64 times."
-            : "frsr::roaring::bitmap<uint32_t> copy + -= of a bitmap the copy does not intersect + optimize_run_shaped() "
-              "with a bar no chunk meets + destroy, 64 times.";
+            : kind == CopyThen::no_op_mutate
+            ? "frsr::roaring::bitmap<uint32_t> copy + -= of a bitmap the copy does not intersect + destroy, 64 times."
+            : "frsr::roaring::bitmap<uint32_t> copy + optimize_run_shaped() with a bar no chunk meets + destroy, 64 times "
+              "(no counterpart in the reference).";
         e.setup = [shape]() -> void * {
             auto *s = new S;
             for (std::size_t c = 0; c < shape.chunks; ++c) {
@@ -7201,13 +7219,23 @@ struct register_frsr_copy_then_registrar {
                 }
                 return sum;
             };
-        } else {
+        } else if (kind == CopyThen::no_op_mutate) {
             e.run = [](void *sv) -> int64_t {
                 auto *s = static_cast<S *>(sv);
                 std::int64_t sum = 0;
                 for (std::size_t i = 0; i < kCopyReps; ++i) {
                     TestBitmap32 copy{ s->src };
                     copy -= s->absent;
+                    sum += static_cast<std::int64_t>(copy.size());
+                }
+                return sum;
+            };
+        } else {
+            e.run = [](void *sv) -> int64_t {
+                auto *s = static_cast<S *>(sv);
+                std::int64_t sum = 0;
+                for (std::size_t i = 0; i < kCopyReps; ++i) {
+                    TestBitmap32 copy{ s->src };
                     copy.optimize_run_shaped(65536u);
                     sum += static_cast<std::int64_t>(copy.size());
                 }
@@ -7241,7 +7269,7 @@ struct register_cpp_copy_then_registrar {
         e.description = kind == CopyThen::first_write
             ? "CRoaring roaring_bitmap_copy() + roaring_bitmap_add() of one absent value into an existing container + free, 64 times."
             : "CRoaring roaring_bitmap_copy() + roaring_bitmap_andnot_inplace() of a bitmap the copy does not intersect "
-              "+ free, 64 times (no run-shaped pass to mirror).";
+              "+ free, 64 times.";
         e.setup = [shape]() -> void * {
             auto *s = new S;
             s->src = Arm::create();
@@ -8166,6 +8194,7 @@ void register_benchmarks() {
                     arms::for_each_croaring<register_cpp_copy_then_registrar>(shape, kind);
 #endif
                 }
+                arms::for_each_frsr<register_frsr_copy_then_registrar>(shape, CopyThen::run_shaped_no_op);
                 for (auto const kind : { SharedCopy::drop, SharedCopy::first_write, SharedCopy::no_op_mutate }) {
                     arms::for_each_frsr<register_frsr_shared_copy_registrar>(shape, kind);
                 }
@@ -8653,8 +8682,34 @@ struct live_entry {
     bool checksum_mismatch = false;
 };
 
+// FRSR_BENCH_PAD=n moves where the next entry's fixture lands among the blocks the allocator has handed out: n small
+// blocks, in the size classes the containers' payloads come from (a bitset's 8 KB word block, with or without its header,
+// and a few others), each kept for the life of the process, are taken before the setup runs. The same n gives both arms
+// the same shift, so a cell that differs from the reference only by where its data sits changes with n and one that
+// differs by what the code does does not. (The base of the heap itself moves from process to process.) With
+// FRSR_BENCH_PAD_REPORT set the addresses the next blocks of two of those classes would get are printed.
+static void pad_heap_for_placement() {
+    char const *const text = std::getenv("FRSR_BENCH_PAD");
+    if (text == nullptr) { return; }
+    static constexpr std::size_t classes[] = { 16, 48, 112, 240, 496, 1008, 2032, 4080, 8192, 8256, 10240, 16384 };
+    auto const count = std::strtoll(text, nullptr, 10);
+    for (int64_t i = 0; i < count; ++i) {
+        auto *const block = static_cast<volatile char *>(std::malloc(classes[static_cast<std::size_t>(i) % std::size(classes)]));
+        if (block != nullptr) { block[0] = 0; }
+    }
+    if (std::getenv("FRSR_BENCH_PAD_REPORT") != nullptr) {
+        for (std::size_t const size : { std::size_t{ 8192 }, std::size_t{ 8256 } }) {
+            void *const probe = std::malloc(size);
+            std::fprintf(stderr, "pad=%lld class %zu: next block at %p (mod 64 = %zu, mod 4096 = %zu)\n", static_cast<long long>(count), size, probe,
+                         static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(probe) % 64), static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(probe) % 4096));
+            std::free(probe);
+        }
+    }
+}
+
 static void prepare(live_entry &l, std::uint32_t const rounds, run_options const &opts) {
     Entry const &e = *l.p->e;
+    pad_heap_for_placement();
     l.reps = l.p->configured_reps;
     l.state = nullptr;
     l.sample_ns.clear();
@@ -9300,11 +9355,20 @@ struct frsr_band_registrar {
     };
     struct state {
         std::vector<operands> pairs;
-        std::size_t turn{};
+        operands * cursor{};
+        operands * last{};
         std::vector<std::uint32_t> out;
+        // The cursor is a pointer that steps by one pair and wraps at the end, so a turn costs the same in both arms
+        // whatever the size of a pair (an index would divide the length of the pair array by the size of a pair: a
+        // multiply for the frsr pair of two bitmaps, a shift for the reference's pair of two pointers).
+        void start_turns() noexcept {
+            cursor = pairs.data();
+            last   = pairs.data() + pairs.size();
+        }
         [[nodiscard]] operands & next() noexcept {
-            auto & pair{ pairs[ turn ] };
-            turn = turn + 1 == pairs.size() ? 0 : turn + 1;
+            auto & pair{ *cursor };
+            ++cursor;
+            if ( cursor == last ) { cursor = pairs.data(); }
             return pair;
         }
     };
@@ -9365,6 +9429,7 @@ struct frsr_band_registrar {
                 largest = std::max( largest, d.draws[ i ].first->size() );
             }
             s->out.resize( largest );
+            s->start_turns();
             return s;
         };
         e.run = [d]( void * sv ) -> int64_t {
@@ -9435,11 +9500,20 @@ struct cpp_band_registrar {
     };
     struct state {
         std::vector<operands> pairs;
-        std::size_t turn{};
+        operands * cursor{};
+        operands * last{};
         std::vector<std::uint32_t> out;
+        // The cursor is a pointer that steps by one pair and wraps at the end, so a turn costs the same in both arms
+        // whatever the size of a pair (an index would divide the length of the pair array by the size of a pair: a
+        // multiply for the frsr pair of two bitmaps, a shift for the reference's pair of two pointers).
+        void start_turns() noexcept {
+            cursor = pairs.data();
+            last   = pairs.data() + pairs.size();
+        }
         [[nodiscard]] operands & next() noexcept {
-            auto & pair{ pairs[ turn ] };
-            turn = turn + 1 == pairs.size() ? 0 : turn + 1;
+            auto & pair{ *cursor };
+            ++cursor;
+            if ( cursor == last ) { cursor = pairs.data(); }
             return pair;
         }
     };
@@ -9481,6 +9555,7 @@ struct cpp_band_registrar {
                 largest = std::max( largest, d.draws[ i ].first->size() );
             }
             s->out.resize( largest );
+            s->start_turns();
             return s;
         };
         e.run = [d]( void * sv ) -> int64_t {
@@ -11446,7 +11521,9 @@ static void register_array_run() {
         for ( std::uint32_t const keys : { 1U, 4U, 16U, 64U } ) {
             values32 array;
             for ( std::uint32_t i = 0; i < keys; ++i ) {
-                auto const run_index = static_cast<std::uint32_t>( ( static_cast<std::uint64_t>( i ) * list.count ) / keys );
+                // the middle of the i-th of `keys` equal stretches of the run list (a key at the start of its stretch puts the
+                // first key at the first run, where the reference's walk from the start of the list ends at once)
+                auto const run_index = static_cast<std::uint32_t>( ( static_cast<std::uint64_t>( 2 * i + 1 ) * list.count ) / ( 2 * keys ) );
                 auto const start = list.first + run_index * list.stride;
                 array.push_back( ( 3U << 16 ) + start + ( i % 2 == 0 ? list.length / 2 : list.length + 1 ) );
             }
