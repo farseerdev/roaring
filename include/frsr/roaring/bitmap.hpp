@@ -2384,13 +2384,15 @@ private:
         }
     }
 
-    // Calls process( chunk, lows ) for every chunk the ascending `sorted_values` touch, in chunk order, with the low
-    // parts of that chunk's values, duplicates dropped, in a buffer that is reused from chunk to chunk.
+    // Calls process( chunk, keys, lows ) for every chunk the ascending `sorted_values` touch, in chunk order, with that
+    // chunk's values as they were given (`keys`, duplicates kept) and `lows()`, which hands over their low parts with the
+    // duplicates dropped, in a buffer that is reused from chunk to chunk. A bitset takes the keys as they are (a value
+    // met twice sets or clears its bit twice); the other kinds ask for the low parts.
     template <typename Process>
     static void for_each_chunk_group( std::span<key_type const> const sorted_values, Process && process ) {
-        // A chunk's values are found first, then their low parts copied with the duplicates counted on the side (a
-        // duplicate equals the value before it), so the copy has no dependency from one value to the next; the copy
-        // is compacted only when it holds duplicates.
+        // A chunk's values are found first. The low parts are copied only when asked for, with the duplicates counted on
+        // the side (a duplicate equals the value before it), so the copy has no dependency from one value to the next;
+        // the copy is compacted only when it holds duplicates.
         auto const * const keys{ sorted_values.data() };
         auto const size{ sorted_values.size() };
         detail::small_array_values<low_type> lows;
@@ -2402,19 +2404,22 @@ private:
                 ++end;
             }
             auto const count{ end - begin };
-            if ( lows.size() < count ) {
-                detail::resize_uninitialized( lows, static_cast<std::uint32_t>( count ) );
-            }
-            auto * const out{ lows.data() };
             auto const * const group{ keys + begin };
-            auto repeats{ std::uint32_t{ 0 } };
-            out[ 0 ] = layout_type::low_key( group[ 0 ] );
-            for ( std::size_t i{ 1 }; i < count; ++i ) {
-                out[ i ]  = layout_type::low_key( group[ i ] );
-                repeats  += static_cast<std::uint32_t>( group[ i ] == group[ i - 1U ] );
-            }
-            auto const kept{ repeats == 0 ? count : static_cast<std::size_t>( std::unique( out, out + count ) - out ) };
-            process( chunk, std::span<low_type const>{ out, kept } );
+            auto const low_parts{ [ & ]() -> std::span<low_type const> {
+                if ( lows.size() < count ) {
+                    detail::resize_uninitialized( lows, static_cast<std::uint32_t>( count ) );
+                }
+                auto * const out{ lows.data() };
+                auto repeats{ std::uint32_t{ 0 } };
+                out[ 0 ] = layout_type::low_key( group[ 0 ] );
+                for ( std::size_t i{ 1 }; i < count; ++i ) {
+                    out[ i ]  = layout_type::low_key( group[ i ] );
+                    repeats  += static_cast<std::uint32_t>( group[ i ] == group[ i - 1U ] );
+                }
+                auto const kept{ repeats == 0 ? count : static_cast<std::size_t>( std::unique( out, out + count ) - out ) };
+                return { out, kept };
+            } };
+            process( chunk, std::span<key_type const>{ group, count }, low_parts );
             begin = end;
         }
     }

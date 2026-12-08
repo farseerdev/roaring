@@ -2285,41 +2285,46 @@ public:
 
     // The group form of add(): the words are set in one pass and the header's
     // cardinality and endpoints are written ONCE for the whole group, instead of
-    // a read-modify-write of both per value.
-    std::size_t add_sorted( std::span<low_type const> const sorted_values ) noexcept {
+    // a read-modify-write of both per value. The values are sorted and are either low parts or whole keys of this
+    // chunk (a value given twice sets its bit once and is counted once).
+    template <typename Value>
+    std::size_t add_sorted( std::span<Value const> const sorted_values ) noexcept {
         std::size_t additions{ 0 };
         for ( auto const value : sorted_values ) {
-            auto       & word{ words[ static_cast<std::size_t>( value ) >> 6U ] };
-            auto const   mask{ std::uint64_t{ 1 } << ( static_cast<unsigned>( value ) & 63U ) };
+            auto const   low{ Layout::low_key( static_cast<typename Layout::key_type>( value ) ) };
+            auto       & word{ words[ static_cast<std::size_t>( low ) >> 6U ] };
+            auto const   mask{ std::uint64_t{ 1 } << ( static_cast<unsigned>( low ) & 63U ) };
             additions += ( ( word & mask ) == 0 );
             word |= mask;
         }
         if ( additions == 0 ) {
             return 0;
         }
+        auto const front{ Layout::low_key( static_cast<typename Layout::key_type>( sorted_values.front() ) ) };
+        auto const back { Layout::low_key( static_cast<typename Layout::key_type>( sorted_values.back () ) ) };
         auto const was_empty{ handle_->cardinality_valid() && handle_->stored_cardinality() == 0 };
         handle_->adjust_cardinality( static_cast<std::int32_t>( additions ) );
         if ( was_empty ) {
-            handle_->set_endpoints( sorted_values.front(), sorted_values.back() );
+            handle_->set_endpoints( front, back );
         } else if ( handle_->endpoints_valid() ) {
-            handle_->set_endpoints(
-                std::min( handle_->min_value(), sorted_values.front() ),
-                std::max( handle_->max_value(), sorted_values.back()  )
-            );
+            handle_->set_endpoints( std::min( handle_->min_value(), front ), std::max( handle_->max_value(), back ) );
         }
         return additions;
     }
 
-    // The group form of remove(): the bits are cleared in one pass over the sorted, duplicate-free batch and the
-    // header's cardinality and endpoints are written once. Returns how many values were present.
-    std::size_t remove_sorted( std::span<low_type const> const sorted_values ) noexcept {
+    // The group form of remove(): the bits are cleared in one pass over the sorted batch (low parts or whole keys of
+    // this chunk; a value given twice is cleared once and counted once) and the header's cardinality and endpoints
+    // are written once. Returns how many values were present.
+    template <typename Value>
+    std::size_t remove_sorted( std::span<Value const> const sorted_values ) noexcept {
         // The caller drops a container that this empties, which the count must be able to tell; it is settled
         // before the bits change, since settling counts them.
         handle_->settle_cardinality();
         std::size_t removals{ 0 };
         for ( auto const value : sorted_values ) {
-            auto       & word{ words[ static_cast<std::size_t>( value ) >> 6U ] };
-            auto const   mask{ std::uint64_t{ 1 } << ( static_cast<unsigned>( value ) & 63U ) };
+            auto const   low{ Layout::low_key( static_cast<typename Layout::key_type>( value ) ) };
+            auto       & word{ words[ static_cast<std::size_t>( low ) >> 6U ] };
+            auto const   mask{ std::uint64_t{ 1 } << ( static_cast<unsigned>( low ) & 63U ) };
             removals += ( ( word & mask ) != 0 );
             word &= ~mask;
         }
@@ -2328,7 +2333,8 @@ public:
             // Only a removal that reaches an endpoint can move it.
             if (
                 handle_->endpoints_valid() &&
-                ( sorted_values.front() <= handle_->min_value() || sorted_values.back() >= handle_->max_value() )
+                ( Layout::low_key( static_cast<typename Layout::key_type>( sorted_values.front() ) ) <= handle_->min_value() ||
+                  Layout::low_key( static_cast<typename Layout::key_type>( sorted_values.back () ) ) >= handle_->max_value() )
             ) {
                 handle_->mark_endpoints_stale();
             }

@@ -210,6 +210,21 @@ template <typename Layout, typename CowPolicy>
     std::unreachable();
 }
 
+// container_remove_sorted() for a batch that has not been reduced to low parts: a bitset clears the bits of `keys` as
+// they come, every other kind asks `low_parts()` for the low parts with the duplicates dropped.
+template <typename Layout, typename CowPolicy, typename LowParts>
+[[nodiscard]] inline std::size_t container_remove_sorted_keys(
+    container_handle<Layout, CowPolicy> & container,
+    std::span<typename Layout::key_type const> const keys,
+    LowParts && low_parts,
+    std::size_t const bitset_threshold
+) {
+    if ( container.kind() == container_kind::bitset ) {
+        return container.as_bitset().remove_sorted( keys );
+    }
+    return container_remove_sorted( container, low_parts(), bitset_threshold );
+}
+
 // ---- symmetric difference ---------------------------------------------------------------------------------
 //
 // The result of an exclusive-or lands in the form the reference gives it: an array below `bitset_threshold`, a

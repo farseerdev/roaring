@@ -162,6 +162,20 @@ template <typename Layout, typename CowPolicy>
     std::unreachable();
 }
 
+// The group form of container_add() for a batch that has not been reduced to low parts: a bitset sets the bits of
+// `keys` as they come, every other kind asks `low_parts()` for the low parts with the duplicates dropped.
+template <typename Layout, typename CowPolicy, typename LowParts>
+[[nodiscard]] inline std::size_t container_add_sorted_keys(
+    container_handle<Layout, CowPolicy> & container,
+    std::span<typename Layout::key_type const> const keys,
+    LowParts && low_parts
+) {
+    if ( container.kind() == container_kind::bitset ) {
+        return container.as_bitset().add_sorted( keys );
+    }
+    return container_add_sorted( container, low_parts() );
+}
+
 template <typename Layout, typename CowPolicy>
 [[nodiscard]] inline bool container_remove(
     container_handle<Layout, CowPolicy> & container,

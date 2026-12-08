@@ -172,13 +172,14 @@ void FRSR_ROARING_BITMAP::add_many_sorted( std::span<key_type const> const sorte
             return;
         }
     }
-    for_each_chunk_group( sorted_values, [ & ]( chunk_type const chunk, std::span<low_type const> const lows ) {
+    for_each_chunk_group( sorted_values, [ & ]( chunk_type const chunk, std::span<key_type const> const keys, auto const low_parts ) {
         auto const at{ chunks_.lower_bound( chunk ) };
         if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
+            auto const lows{ low_parts() };
             chunks_.insert( at, chunk, make_policy_container_from_sorted_values( lows, array_to_bitset_threshold ) );
             size_ += lows.size();
         } else {
-            size_ += detail::container_add_sorted( chunks_.slot( at ), lows );
+            size_ += detail::container_add_sorted_keys( chunks_.slot( at ), keys, low_parts );
             promote_if_needed( chunks_.slot( at ) );
         }
     } );
@@ -194,13 +195,13 @@ void FRSR_ROARING_BITMAP::remove_many_sorted( std::span<key_type const> const so
             return;
         }
     }
-    for_each_chunk_group( sorted_values, [ & ]( chunk_type const chunk, std::span<low_type const> const lows ) {
+    for_each_chunk_group( sorted_values, [ & ]( chunk_type const chunk, std::span<key_type const> const keys, auto const low_parts ) {
         auto const at{ chunks_.lower_bound( chunk ) };
         if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
             return;
         }
         auto & slot{ chunks_.slot( at ) };
-        size_ -= static_cast<size_type>( detail::container_remove_sorted( slot, lows, array_to_bitset_threshold ) );
+        size_ -= static_cast<size_type>( detail::container_remove_sorted_keys( slot, keys, low_parts, array_to_bitset_threshold ) );
         if ( detail::container_size( slot ) == 0 ) {
             chunks_.erase( at );
         } else if ( !slot.holds_run() || !uses_default_container_set ) {

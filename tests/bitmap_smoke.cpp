@@ -469,6 +469,39 @@ TEST(FrsrRoaringSmoke, SortedBulkConstructionDropsDuplicates) {
     EXPECT_EQ( bitset.back(), 3U * 2'999U );
 }
 
+TEST(FrsrRoaringSmoke, SortedBatchesWithRepeatedValuesAreCountedOncePerKindOfChunk) {
+    // A batch of whole values that gives every value twice, added to and removed from an array chunk, a bitset chunk,
+    // a run chunk and a chunk that is not there yet: each value is counted once, and the bits of a bitset set or
+    // cleared by a value met twice stay exact.
+    auto const base{ []( std::uint32_t const chunk ) { return chunk << 16U; } };
+    TestBitmap bitmap;
+    for ( std::uint32_t value{ 0U }; value < 400U; value += 2U ) { std::ignore = bitmap.add( base( 0U ) + value ); }
+    for ( std::uint32_t value{ 0U }; value < 65'536U; value += 3U ) { std::ignore = bitmap.add( base( 1U ) + value ); }
+    bitmap.add_closed_range( base( 2U ) + 1'000U, base( 2U ) + 9'000U );
+    bitmap.optimize();
+    std::set<std::uint32_t> expected;
+    for ( auto const value : bitmap.to_vector() ) { expected.insert( value ); }
+    std::vector<std::uint32_t> batch;
+    for ( std::uint32_t chunk{ 0U }; chunk < 4U; ++chunk ) {
+        for ( std::uint32_t k{ 0U }; k < 3'000U; ++k ) {
+            auto const value{ base( chunk ) + k * 7U + chunk };
+            batch.push_back( value );
+            batch.push_back( value );
+            expected.insert( value );
+        }
+    }
+    bitmap.add_many_sorted( batch );
+    EXPECT_EQ( bitmap.validate(), nullptr );
+    EXPECT_EQ( bitmap.size(), expected.size() );
+    EXPECT_TRUE( std::ranges::equal( bitmap.to_vector(), expected ) );
+
+    for ( auto const value : batch ) { expected.erase( value ); }
+    bitmap.remove_many_sorted( batch );
+    EXPECT_EQ( bitmap.validate(), nullptr );
+    EXPECT_EQ( bitmap.size(), expected.size() );
+    EXPECT_TRUE( std::ranges::equal( bitmap.to_vector(), expected ) );
+}
+
 TEST(FrsrRoaringSmoke, PublicContainerTypesAreDirectlyUsable) {
     frsr::roaring::run<std::uint16_t> const segment{ 100U, 140U };
     EXPECT_EQ( segment.begin, 100U );
