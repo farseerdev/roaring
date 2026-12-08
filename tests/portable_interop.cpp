@@ -387,6 +387,143 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
     { auto b{ wide }; poke<std::uint32_t>( b, 8, 9 ); expect_rejected<Bitmap64>( b, "bucket keys not increasing" ); }
 }
 
+// One chunk holding the given runs as (begin, length - 1) pairs: the 12347 cookie, the run flag, the key and
+// cardinality, then the run count and the runs. A bitmap of fewer than four containers has no offset table.
+struct wire_run {
+    std::uint16_t begin;
+    std::uint16_t length_less_one;
+};
+
+Bytes one_run_chunk( std::vector<wire_run> const & runs ) {
+    std::uint32_t covered{ 0 };
+    for ( auto const & run : runs ) {
+        covered += std::uint32_t{ run.length_less_one } + 1U;
+    }
+    Bytes bytes( 4 + 1 + 4 + 2 + 4 * runs.size() );
+    auto at{ std::size_t{ 0 } };
+    auto const put{ [&]( std::uint32_t const value, std::size_t const width ) { std::memcpy( bytes.data() + at, &value, width ); at += width; } };
+    put( 12347U, 4 );                    // one container: the count less one is in the cookie's high half
+    put( 1U, 1 );                        // run flags
+    put( 0U, 2 );                        // key
+    put( ( covered - 1U ) & 0xFFFFU, 2 );// cardinality less one
+    put( static_cast<std::uint32_t>( runs.size() ), 2 );
+    for ( auto const & run : runs ) {
+        put( run.begin, 2 );
+        put( run.length_less_one, 2 );
+    }
+    return bytes;
+}
+
+std::vector<std::uint64_t> values_of_runs( std::vector<wire_run> const & runs ) {
+    std::vector<std::uint64_t> values;
+    for ( auto const & run : runs ) {
+        for ( std::uint32_t v{ run.begin }; v <= std::uint32_t{ run.begin } + run.length_less_one; ++v ) {
+            values.push_back( v );
+        }
+    }
+    return values;
+}
+
+// A list of `count` well-formed runs of 3 to 5 values a gap of 2 to 4 apart.
+std::vector<wire_run> separate_runs( std::size_t const count ) {
+    std::vector<wire_run> runs;
+    std::uint32_t begin{ 7 };
+    for ( std::size_t i{ 0 }; i < count; ++i ) {
+        auto const length{ static_cast<std::uint16_t>( 3 + i % 3 ) };
+        runs.push_back( { static_cast<std::uint16_t>( begin ), static_cast<std::uint16_t>( length - 1 ) } );
+        begin += length + 2 + i % 3;
+    }
+    return runs;
+}
+
+// Run counts that straddle every vector width and unroll a loader might use.
+constexpr std::size_t run_list_lengths[]{ 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 257 };
+
+TEST( FrsrRoaringPortable, ALongRunListLoadsAsItIs ) {
+    for ( auto const count : run_list_lengths ) {
+        auto const runs{ separate_runs( count ) };
+        auto const loaded{ Bitmap32::portable_deserialize( one_run_chunk( runs ) ) };
+        ASSERT_TRUE( loaded.has_value() ) << count;
+        EXPECT_EQ( loaded->statistics().run_containers, 1U ) << count;
+        EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << count;
+    }
+}
+
+TEST( FrsrRoaringPortable, RejectsAnOverlappingOrUnsortedRunAtAnyPosition ) {
+    for ( auto const count : run_list_lengths ) {
+        auto const valid{ separate_runs( count ) };
+        for ( std::size_t at{ 1 }; at < count; ++at ) {
+            auto const previous_end{ static_cast<std::uint16_t>( valid[ at - 1 ].begin + valid[ at - 1 ].length_less_one ) };
+            // Begins on the last value of the run before it, then one value earlier, then at the start of that run.
+            for ( auto const begin : { previous_end, static_cast<std::uint16_t>( previous_end - 1 ), valid[ at - 1 ].begin } ) {
+                auto runs{ valid };
+                runs[ at ].begin = begin;
+                EXPECT_FALSE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << "run " << at << " of " << count << " begins at " << begin;
+            }
+        }
+    }
+}
+
+TEST( FrsrRoaringPortable, RejectsARunEndingBeyondTheChunk ) {
+    for ( auto const count : run_list_lengths ) {
+        auto runs{ separate_runs( count ) };
+        ASSERT_TRUE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << count;
+        // The last run ends one value past the chunk, the cardinality in the header still matching the runs.
+        runs.back().begin = 65530;
+        runs.back().length_less_one = 6;
+        EXPECT_FALSE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << count;
+        // One value less and the run ends on the last value of the chunk, which is fine.
+        runs.back().length_less_one = 5;
+        EXPECT_TRUE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << count;
+    }
+}
+
+TEST( FrsrRoaringPortable, RejectsARunListWhoseValuesDoNotAddUp ) {
+    for ( auto const count : run_list_lengths ) {
+        auto bytes{ one_run_chunk( separate_runs( count ) ) };
+        poke<std::uint16_t>( bytes, 4 + 1 + 2, static_cast<std::uint16_t>( 1000 ) );
+        EXPECT_FALSE( Bitmap32::portable_deserialize( bytes ).has_value() ) << count;
+    }
+}
+
+TEST( FrsrRoaringPortable, RunsThatTouchAreJoinedAtAnyPosition ) {
+    for ( auto const count : run_list_lengths ) {
+        auto const valid{ separate_runs( count ) };
+        // Each run in turn is stretched back to start on the value after the end of the one before it, so the two
+        // touch and the list holds one run less once they are joined.
+        for ( std::size_t at{ 1 }; at < count; ++at ) {
+            auto runs{ valid };
+            auto const end_before{ std::uint32_t{ runs[ at - 1 ].begin } + runs[ at - 1 ].length_less_one };
+            auto const old_end{ std::uint32_t{ runs[ at ].begin } + runs[ at ].length_less_one };
+            runs[ at ].begin = static_cast<std::uint16_t>( end_before + 1U );
+            runs[ at ].length_less_one = static_cast<std::uint16_t>( old_end - runs[ at ].begin );
+            auto const loaded{ Bitmap32::portable_deserialize( one_run_chunk( runs ) ) };
+            ASSERT_TRUE( loaded.has_value() ) << "run " << at << " of " << count;
+            EXPECT_EQ( loaded->statistics().run_containers, 1U );
+            EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << "run " << at << " of " << count;
+            // CRoaring keeps the touching runs apart; the values it reads are the same.
+            auto const bytes{ one_run_chunk( runs ) };
+            auto const reference{ Reference32::deserialize( bytes ) };
+            ASSERT_TRUE( reference ) << "run " << at << " of " << count;
+            EXPECT_EQ( Reference32::values( reference ), frsr_values<Reference32>( *loaded ) );
+        }
+    }
+}
+
+TEST( FrsrRoaringPortable, ARunListOfTouchingRunsIsOneRun ) {
+    for ( auto const count : run_list_lengths ) {
+        std::vector<wire_run> runs;
+        for ( std::size_t i{ 0 }; i < count; ++i ) {
+            runs.push_back( { static_cast<std::uint16_t>( 10 + 4 * i ), 3 } );
+        }
+        auto const loaded{ Bitmap32::portable_deserialize( one_run_chunk( runs ) ) };
+        ASSERT_TRUE( loaded.has_value() ) << count;
+        EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << count;
+        EXPECT_EQ( loaded->size(), 4 * count ) << count;
+        EXPECT_EQ( loaded->statistics().run_containers, 1U ) << count;
+    }
+}
+
 // Whatever a damaged buffer decodes to must be a valid bitmap; mostly it must be refused.
 template <typename Ref>
 void fuzz( std::vector<Fixture> const & fixtures, std::size_t const rounds ) {

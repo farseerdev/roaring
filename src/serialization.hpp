@@ -16,6 +16,7 @@
 #include <frsr/roaring/containers.hpp>
 #include <frsr/roaring/run_container.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <bit>
@@ -680,6 +681,40 @@ template <typename T>
     return value;
 }
 
+// Turns the `count` runs stored at `in` as (begin, length - 1) into (begin, end) pairs at `out` and says whether they are
+// acceptable: every run starts beyond the end of the one before it and the last one ends within 16 bits (an end past
+// that in any other run would leave the next run starting at or before it). `covered` receives the number of values the
+// runs hold and `touching` whether a run starts right after the end of the one before it, which the caller then joins.
+// Each run is read as one 32-bit word and the loop carries nothing from one run to the next except a minimum and a
+// sum, and never leaves early, so the compiler takes several runs at a time; the previous run is read again from the
+// buffer instead of being carried.
+template <typename Run>
+[[nodiscard]] inline bool portable_decode_runs( std::byte const * const in, std::size_t const count, Run * const out, std::uint32_t & covered, bool & touching ) noexcept {
+    static_assert( sizeof( Run ) == sizeof( std::uint32_t ) && offsetof( Run, begin ) == 0 && sizeof( Run::begin ) == sizeof( std::uint16_t ), "a run is its begin then its end, 16 bits each" );
+    auto const word_at{ [ in ]( std::size_t const r ) noexcept { return portable_get<std::uint32_t>( in + 4U * r ); } };
+    auto const end_of { []( std::uint32_t const word ) noexcept { return ( word & 0xFFFFU ) + ( word >> 16 ); } };
+    auto const store  { [ out ]( std::size_t const r, std::uint32_t const begin, std::uint32_t const end ) noexcept {
+        std::uint32_t const pair{ begin | ( end << 16 ) };
+        std::memcpy( out + r, &pair, sizeof( pair ) );
+    } };
+
+    std::uint32_t const first{ word_at( 0 ) };
+    std::int32_t  gaps   { std::numeric_limits<std::int32_t>::max() };   // the least begin - previous end
+    std::uint32_t lengths{ first >> 16 };
+    store( 0, first & 0xFFFFU, end_of( first ) );
+    for ( std::size_t r{ 1 }; r < count; ++r ) {
+        auto const word{ word_at( r ) };
+        std::uint32_t const begin{ word & 0xFFFFU };
+        std::uint32_t const length{ word >> 16 };
+        store( r, begin, begin + length );
+        gaps     = std::min( gaps, static_cast<std::int32_t>( begin ) - static_cast<std::int32_t>( end_of( word_at( r - 1U ) ) ) );
+        lengths += length;
+    }
+    covered  = lengths + static_cast<std::uint32_t>( count );
+    touching = gaps == 1;
+    return gaps >= 1 && end_of( word_at( count - 1U ) ) <= 0xFFFFU;
+}
+
 // Whether the values are strictly ascending. The compiler turns the obvious loop into one that
 // carries the previous lane across vectors and widens every mask to 32 bits, which costs more than
 // the copy of the values it checks; this compares the neighbouring pairs of a whole vector at a time
@@ -981,23 +1016,23 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             auto view{ container.as_run() };
             view.runs.resize_uninitialized( static_cast<std::uint32_t>( run_count ) );
             auto * const dst{ view.runs.data() };
-            std::uint32_t covered{ 0 };
-            std::int32_t previous_end{ -1 };
-            std::size_t written{ 0 };
-            for ( std::size_t r{ 0 }; r < run_count; ++r, p += 4 ) {
-                std::int32_t const begin{ portable_get<std::uint16_t>( p ) };
-                std::int32_t const run_end{ begin + portable_get<std::uint16_t>( p + 2 ) };
-                if ( run_end > 0xFFFF || begin <= previous_end ) {
-                    return false;   // out of the 16-bit domain, unsorted or overlapping
+            std::uint32_t covered;
+            bool touching;
+            if ( !portable_decode_runs( p, run_count, dst, covered, touching ) ) {
+                return false;   // out of the 16-bit domain, unsorted or overlapping
+            }
+            p += run_count * 4U;
+            std::size_t written{ run_count };
+            if ( touching ) {
+                // Adjacent runs are one run here (the writer is allowed to leave them split).
+                written = 1;
+                for ( std::size_t r{ 1 }; r < run_count; ++r ) {
+                    if ( dst[ r ].begin == dst[ written - 1 ].end + 1 ) {
+                        dst[ written - 1 ].end = dst[ r ].end;
+                    } else {
+                        dst[ written++ ] = dst[ r ];
+                    }
                 }
-                covered += static_cast<std::uint32_t>( run_end - begin + 1 );
-                if ( begin == previous_end + 1 && written != 0 ) {
-                    // Adjacent runs are one run here (the writer is allowed to leave them split).
-                    dst[ written - 1 ].end = static_cast<low_type>( run_end );
-                } else {
-                    dst[ written++ ] = { static_cast<low_type>( begin ), static_cast<low_type>( run_end ) };
-                }
-                previous_end = run_end;
             }
             if ( covered != cardinality ) {
                 return false;
