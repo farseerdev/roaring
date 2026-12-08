@@ -458,8 +458,8 @@ template <typename Layout>
         return run_count_from_words_v4( words.data(), words.size(), cap );
     }
 #endif
-    // Eight words a step, the top bit of the word before read from the words themselves, so no word waits for the
-    // one before it and the step compiles to vector code; the sum is compared against `cap` once a step.
+    // A block of words a step, the top bit of the word before read from the words themselves, so no word waits for the
+    // one before it; the sum is compared against `cap` once a block.
     auto const n{ words.size() };
     if ( n == 0 ) {
         return 0;
@@ -469,6 +469,23 @@ template <typename Layout>
     } };
     auto run_count{ static_cast<std::size_t>( std::popcount( words[ 0 ] & ~( words[ 0 ] << 1U ) ) ) };
     std::size_t i{ 1 };
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+    // The counted loop over sixty-four words, summed in 32 bits, is the form the compiler turns into vector code on AArch64;
+    // eight words a step were counted a word at a time through the scalar registers there, which took a fifth longer than
+    // the reference's loop. (The words after the first, in blocks of 64 and then of 8: a bitset of 1024 words has 1023.)
+    auto const count_blocks{ [ & ]< std::size_t BlockWords >() noexcept {
+        for ( ; i + BlockWords <= n && run_count < cap; i += BlockWords ) {
+            std::uint32_t sum{ 0 };
+            for ( std::size_t j{ 0 }; j < BlockWords; ++j ) {
+                sum += static_cast<std::uint32_t>( starts_of( i + j ) );
+            }
+            run_count += sum;
+        }
+    } };
+    count_blocks.template operator()<64>();
+    count_blocks.template operator()<8>();
+#else
+    // Eight words a step compile to vector code here; sixty-four took a twentieth longer (clang and g++, AVX2).
     for ( ; i + 8 <= n && run_count < cap; i += 8 ) {
         std::size_t sum{ 0 };
         for ( std::size_t j{ 0 }; j < 8; ++j ) {
@@ -476,6 +493,7 @@ template <typename Layout>
         }
         run_count += sum;
     }
+#endif
     for ( ; i < n && run_count < cap; ++i ) {
         run_count += starts_of( i );
     }
