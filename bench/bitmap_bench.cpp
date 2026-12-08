@@ -7,10 +7,12 @@
 #include <bit>
 #include <chrono>
 #include <cinttypes>
+#include <cerrno>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -25,6 +27,16 @@
 #include <string_view>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <linux/perf_event.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#elif defined(__APPLE__)
+#include <libproc.h>
+#include <unistd.h>
+#endif
 
 #if FRSR_ROARING_HAS_CROARING
 #include <roaring/roaring.h>
@@ -8455,6 +8467,7 @@ struct run_options {
     bool print_median = false;   // the second column prints the median instead of the mean
     double min_time_ms = 0;      // raise reps so the timed work adds up to at least this long
     FILE *dump = nullptr;        // one line per sample
+    bool counters = false;       // each result line also carries the instructions and cycles of the timed run() calls
 };
 
 // The band an entry measures is its name with the arm label taken out of the second path segment. The label is that
@@ -8680,6 +8693,8 @@ struct live_entry {
     int64_t total_checksum = 0;
     int64_t run_checksum = 0;
     bool checksum_mismatch = false;
+    std::int64_t counted_instructions = 0;       // summed over the timed run() calls, the cost of reading the counters taken out
+    std::int64_t counted_cycles = 0;
 };
 
 // FRSR_BENCH_PAD=n moves where the next entry's fixture lands among the blocks the allocator has handed out: n small
@@ -8707,6 +8722,187 @@ static void pad_heap_for_placement() {
     }
 }
 
+// ------------------------------------------------------------------------
+// Instructions and cycles of the timed run() calls alone (--counters).
+//
+// The totals of a whole process, or of two runs of different length, also hold everything a repetition does outside its timed
+// call: for an entry without reusable state that is building a fresh fixture and releasing it, which can cost several times
+// the timed call. Here the counters are read just before the first clock read and just after the second one, so exactly what
+// the clock covers is counted and nothing the repetition does around it. The setup, the teardown and the warm passes are not.
+//
+//   Linux  : a perf event group (instructions, cycles) of the calling thread, user mode only, read with the processor's
+//            counter instruction where the machine allows it and with a system call otherwise (a system call between
+//            the repetitions of a call of some tens of nanoseconds changes its time). A machine that gives no access to the
+//            counters (a virtual machine without them, a restrictive perf_event_paranoid) runs without them.
+//   macOS  : the instruction and cycle totals of the process from proc_pid_rusage, which need no privileges. They are the
+//            process's, so a second thread of the entry would be counted too. Every read is a system call, which changes the
+//            time of a call of a few hundred nanoseconds when it falls between two repetitions, so an entry with reusable
+//            state is bracketed once per slice of repetitions and what the loop around the calls executes is taken out.
+//   others : not available.
+//
+// Reading the counters executes code of its own between the bracket and the timed call. A bracket around an empty call
+// is measured first and its median is taken out of every repetition. Only the calling
+// thread is counted on Linux, so an entry that does its work on other threads reports about nothing.
+// ------------------------------------------------------------------------
+namespace region_counter {
+
+struct reading {
+    std::uint64_t instructions = 0;
+    std::uint64_t cycles = 0;
+};
+
+static bool g_on = false;
+static reading g_bracket_cost;   // what one bracket around an empty call reads
+// Where every read is a system call (macOS) and a read between two repetitions of a call of a few hundred nanoseconds
+// changes their time, an entry with reusable state is bracketed once per slice of repetitions instead. What the loop around
+// the calls executes (the clock reads, the sample, the checksum test) is then in the count, and is taken out by what
+// the same loop executes around an empty call: g_rep_cost for each repetition, g_slice_cost for the two reads.
+static bool g_slice_mode = false;
+static reading g_rep_cost;
+static reading g_slice_cost;
+
+#if defined(__linux__)
+static int g_leader = -1;
+static perf_event_mmap_page const * g_page[2]{};   // the events' pages; null when the counters cannot be read from user mode
+static bool g_user_mode = false;
+
+// One counter read without a system call, as perf_event_open(2) describes: the page's offset plus the hardware counter, read again if the
+// kernel changed the page meanwhile. False when the event is not on a hardware counter at the moment.
+static bool read_in_user_mode(perf_event_mmap_page const * const page, std::uint64_t &value) {
+#if defined(__x86_64__)
+    std::uint32_t seq;
+    do {
+        seq = __atomic_load_n(&page->lock, __ATOMIC_ACQUIRE);
+        auto const index = __atomic_load_n(&page->index, __ATOMIC_RELAXED);
+        auto const offset = __atomic_load_n(&page->offset, __ATOMIC_RELAXED);
+        auto const width = __atomic_load_n(&page->pmc_width, __ATOMIC_RELAXED);
+        if (!page->cap_user_rdpmc || index == 0 || width == 0 || width > 64) { return false; }
+        std::uint32_t low, high;
+        asm volatile("rdpmc" : "=a"(low), "=d"(high) : "c"(index - 1) : "memory");
+        auto const counter = static_cast<std::int64_t>(((std::uint64_t{ high } << 32) | low) << (64 - width)) >> (64 - width);
+        value = static_cast<std::uint64_t>(offset + counter);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    } while (__atomic_load_n(&page->lock, __ATOMIC_RELAXED) != seq);
+    return true;
+#else
+    (void)page; (void)value;
+    return false;
+#endif
+}
+
+static bool open_counters(std::string &why) {
+    perf_event_attr attr{};
+    attr.type = PERF_TYPE_HARDWARE;
+    attr.size = sizeof(attr);
+    attr.config = PERF_COUNT_HW_INSTRUCTIONS;
+    attr.pinned = 1;
+    attr.exclude_kernel = 1;
+    attr.exclude_hv = 1;
+    attr.read_format = PERF_FORMAT_GROUP;
+    int const leader = static_cast<int>(syscall(SYS_perf_event_open, &attr, 0, -1, -1, 0));
+    if (leader < 0) {
+        why = std::string{ "perf_event_open: " } + std::strerror(errno);
+        return false;
+    }
+    attr.config = PERF_COUNT_HW_CPU_CYCLES;
+    attr.pinned = 0;
+    int const member = static_cast<int>(syscall(SYS_perf_event_open, &attr, 0, -1, leader, 0));
+    if (member < 0) {
+        why = std::string{ "perf_event_open (cycles): " } + std::strerror(errno);
+        ::close(leader);
+        return false;
+    }
+    g_leader = leader;
+    // A read of the group is a system call, and the code it runs, the cache lines and the predictor state it displaces change the time of a call
+    // that is short enough to be hurt by them (some tens of nanoseconds). Where the hardware counters can be read from user mode that is what is done.
+    long const page_size = ::sysconf(_SC_PAGESIZE);
+    int const fds[2] = { leader, member };
+    for (int i = 0; i < 2; ++i) {
+        void * const page = ::mmap(nullptr, static_cast<std::size_t>(page_size), PROT_READ, MAP_SHARED, fds[i], 0);
+        g_page[i] = page == MAP_FAILED ? nullptr : static_cast<perf_event_mmap_page const *>(page);
+    }
+    std::uint64_t probe;
+    g_user_mode = g_page[0] != nullptr && g_page[1] != nullptr && read_in_user_mode(g_page[0], probe) && read_in_user_mode(g_page[1], probe);
+    return true;
+}
+
+static reading read_counters() {
+    if (g_user_mode) {
+        reading r;
+        if (read_in_user_mode(g_page[0], r.instructions) && read_in_user_mode(g_page[1], r.cycles)) { return r; }
+    }
+    struct { std::uint64_t count; std::uint64_t values[2]; } group{};
+    if (::read(g_leader, &group, sizeof(group)) != static_cast<ssize_t>(sizeof(group))) { return {}; }
+    return { group.values[0], group.values[1] };
+}
+#elif defined(__APPLE__)
+static bool open_counters(std::string &why) {
+    rusage_info_v4 usage{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&usage)) != 0 || usage.ri_instructions == 0) {
+        why = "proc_pid_rusage reports no instruction count";
+        return false;
+    }
+    return true;
+}
+
+static reading read_counters() {
+    rusage_info_v4 usage{};
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, reinterpret_cast<rusage_info_t *>(&usage)) != 0) { return {}; }
+    return { usage.ri_instructions, usage.ri_cycles };
+}
+#else
+static bool open_counters(std::string &why) {
+    why = "not available on this platform";
+    return false;
+}
+
+static reading read_counters() { return {}; }
+#endif
+
+// How the counters are read, for the note printed at the start.
+static char const * how() {
+#if defined(__linux__)
+    return g_user_mode ? "read from user mode" : "read with a system call";
+#else
+    return "read with a system call; an entry with reusable state once per slice of repetitions";
+#endif
+}
+
+// The reading at one end of a bracket; nothing but a test of a flag when the counters are off.
+static reading now() { return g_on ? read_counters() : reading{}; }
+
+// Opens the counters and measures the bracket around an empty call. Returns false, with the reason, when they are not available.
+static bool start(std::string &why) {
+    if (!open_counters(why)) { return false; }
+    g_on = true;
+#if defined(__APPLE__)
+    g_slice_mode = true;
+#endif
+    constexpr int brackets = 4001;
+    std::function<std::int64_t(void *)> const empty{ [](void *) -> std::int64_t { return 0; } };
+    std::vector<std::uint64_t> instructions, cycles;
+    volatile std::int64_t sink = 0;
+    for (int i = 0; i < brackets; ++i) {
+        auto const before = read_counters();
+        auto const start_time = Clock::now();
+        sink = sink + empty(nullptr);
+        auto const end_time = Clock::now();
+        auto const after = read_counters();
+        sink = sink + (end_time - start_time).count();
+        instructions.push_back(after.instructions - before.instructions);
+        cycles.push_back(after.cycles - before.cycles);
+    }
+    auto const median = [](std::vector<std::uint64_t> &v) {
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+        return v[v.size() / 2];
+    };
+    g_bracket_cost = { median(instructions), median(cycles) };
+    why.clear();
+    return true;
+}
+
+} // namespace region_counter
+
 static void prepare(live_entry &l, std::uint32_t const rounds, run_options const &opts) {
     Entry const &e = *l.p->e;
     pad_heap_for_placement();
@@ -8717,6 +8913,8 @@ static void prepare(live_entry &l, std::uint32_t const rounds, run_options const
     l.total_checksum = 0;
     l.run_checksum = 0;
     l.checksum_mismatch = false;
+    l.counted_instructions = 0;
+    l.counted_cycles = 0;
 
     if (e.reusable_state) {
         l.state = e.setup();
@@ -8765,14 +8963,22 @@ static void prepare(live_entry &l, std::uint32_t const rounds, run_options const
 
 static void run_slice(live_entry &l, int64_t const count) {
     Entry const &e = *l.p->e;
+    bool const per_slice = region_counter::g_slice_mode && e.reusable_state;
+    auto const slice_before = per_slice ? region_counter::read_counters() : region_counter::reading{};
     for (int64_t rep = 0; rep < count; ++rep) {
         if (!e.reusable_state) {
             l.state = e.setup();
         }
 
+        auto const counters_before = per_slice ? region_counter::reading{} : region_counter::now();
         auto start = Clock::now();
         int64_t checksum = e.run(l.state);
         auto end = Clock::now();
+        auto const counters_after = per_slice ? region_counter::reading{} : region_counter::now();
+        if (region_counter::g_on && !per_slice) {
+            l.counted_instructions += static_cast<std::int64_t>(counters_after.instructions - counters_before.instructions - region_counter::g_bracket_cost.instructions);
+            l.counted_cycles += static_cast<std::int64_t>(counters_after.cycles - counters_before.cycles - region_counter::g_bracket_cost.cycles);
+        }
 
         if (l.sample_ns.empty()) {
             l.run_checksum = checksum;
@@ -8787,6 +8993,48 @@ static void run_slice(live_entry &l, int64_t const count) {
             l.state = nullptr;
         }
     }
+    if (per_slice) {
+        auto const slice_after = region_counter::read_counters();
+        auto const reps = static_cast<std::uint64_t>(count);
+        l.counted_instructions += static_cast<std::int64_t>(slice_after.instructions - slice_before.instructions - reps * region_counter::g_rep_cost.instructions - region_counter::g_slice_cost.instructions);
+        l.counted_cycles += static_cast<std::int64_t>(slice_after.cycles - slice_before.cycles - reps * region_counter::g_rep_cost.cycles - region_counter::g_slice_cost.cycles);
+    }
+}
+
+// Measures what run_slice executes around an empty call, for the entries it brackets once per slice: the same loop at two lengths gives
+// the cost of one repetition and, with it, the cost of the two reads.
+static void calibrate_slice_cost() {
+    if (!region_counter::g_slice_mode) { return; }
+    Entry empty;
+    empty.run = [](void *) -> int64_t { return 0; };
+    empty.reusable_state = true;
+    planned_entry const planned{ &empty, false, false, 0, 0, 0 };
+    live_entry l;
+    l.p = &planned;
+    constexpr int64_t short_slice = 1000, long_slice = 5000;
+    l.sample_ns.reserve(static_cast<std::size_t>(long_slice));
+    auto const raw = [&](int64_t const count) {
+        l.sample_ns.clear();
+        l.counted_instructions = 0;
+        l.counted_cycles = 0;
+        run_slice(l, count);
+        return region_counter::reading{ static_cast<std::uint64_t>(l.counted_instructions), static_cast<std::uint64_t>(l.counted_cycles) };
+    };
+    std::vector<std::uint64_t> ri, rc, ai, ac;
+    for (int i = 0; i < 9; ++i) {
+        auto const shorter = raw(short_slice);
+        auto const longer = raw(long_slice);
+        ri.push_back((longer.instructions - shorter.instructions) / static_cast<std::uint64_t>(long_slice - short_slice));
+        rc.push_back((longer.cycles - shorter.cycles) / static_cast<std::uint64_t>(long_slice - short_slice));
+        ai.push_back(shorter.instructions);
+        ac.push_back(shorter.cycles);
+    }
+    auto const median = [](std::vector<std::uint64_t> &v) {
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2), v.end());
+        return v[v.size() / 2];
+    };
+    region_counter::g_rep_cost = { median(ri), median(rc) };
+    region_counter::g_slice_cost = { median(ai) - short_slice * region_counter::g_rep_cost.instructions, median(ac) - short_slice * region_counter::g_rep_cost.cycles };
 }
 
 static void finish(live_entry &l) {
@@ -8849,10 +9097,16 @@ static void report(live_entry &l, std::uint32_t const rounds, std::vector<int64_
     // The same 6 decimals mean_us and median_us carry: this is the column the
     // analysis tools read, and at %.4f a sub-microsecond call gives them a ratio
     // over one significant digit - or over a zero, once it rounds to 0.0000.
-    printf("%s%s\t%.6f us/op\tchecksum=%ld\tmean_us=%.6f\tmedian_us=%.6f\tp10_us=%.6f\tp90_us=%.6f\tmad_us=%.6f\tsamples=%zu\ttimed_ms=%.3f\trun_checksum=%s\trounds=%u\n",
+    printf("%s%s\t%.6f us/op\tchecksum=%ld\tmean_us=%.6f\tmedian_us=%.6f\tp10_us=%.6f\tp90_us=%.6f\tmad_us=%.6f\tsamples=%zu\ttimed_ms=%.3f\trun_checksum=%s\trounds=%u",
            e.name.c_str(), suffix, time_per_op_us, (long)l.total_checksum, mean_us, median_ns * ns_to_us_per_op,
            quantile(sorted, 0.1) * ns_to_us_per_op, quantile(sorted, 0.9) * ns_to_us_per_op, mad_ns * ns_to_us_per_op,
            sorted.size(), static_cast<double>(total_time_ns) / 1e6, run_checksum, rounds);
+    // With --counters, per operation like the times: the mean over every timed call.
+    if (region_counter::g_on) {
+        double const ops = static_cast<double>(inner_reps) * static_cast<double>(e.ops_per_run);
+        printf("\tins_per_op=%.3f\tcyc_per_op=%.3f", static_cast<double>(l.counted_instructions) / ops, static_cast<double>(l.counted_cycles) / ops);
+    }
+    printf("\n");
 }
 
 // Runs the plan and returns the number of entries run. The per-member buffers are reserved before the first unit,
@@ -12203,6 +12457,8 @@ int main(int argc, char *argv[]) {
             exact = true;
         } else if (arg == "--aa") {
             opts.aa = true;
+        } else if (arg == "--counters") {
+            opts.counters = true;
         } else if (arg == "--print-plan") {
             plan_only = true;
         } else if (takes("--filter")) {
@@ -12309,6 +12565,16 @@ int main(int argc, char *argv[]) {
             if (opts.order == run_order::shuffled) { printf(" seed=%llu", static_cast<unsigned long long>(opts.seed)); }
             if (side_by_side(opts.order)) { printf(" (each result line carries the rounds its band ran)"); }
             printf("\n");
+        }
+        if (opts.counters) {
+            std::string why;
+            if (region_counter::start(why)) {
+                calibrate_slice_cost();
+                fprintf(stderr, "# counters: instructions and cycles of the timed run() calls (%s); one bracket around an empty call costs %llu instructions, %llu cycles (taken out)\n",
+                        region_counter::how(), static_cast<unsigned long long>(region_counter::g_bracket_cost.instructions), static_cast<unsigned long long>(region_counter::g_bracket_cost.cycles));
+            } else {
+                fprintf(stderr, "# counters: not available (%s); running without them\n", why.c_str());
+            }
         }
         run_count = execute(plan, opts);
         if (opts.dump != nullptr) { std::fclose(opts.dump); }
