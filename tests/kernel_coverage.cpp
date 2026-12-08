@@ -1483,6 +1483,39 @@ TEST( KernelCoverage, InPlaceUnionOfSmallArraysWithSpareRoom ) {
     }
 }
 
+// In-place unions of arrays of very different lengths, with the length ratio on either side of the ones at which the merge
+// changes direction (4 and 30), in both orders, sharing none, half or all of the shorter one.
+TEST( KernelCoverage, InPlaceUnionOfSkewedArrays ) {
+    std::mt19937_64 rng{ 0x5CE7 };
+    for ( auto const [ shorter, longer ] : { std::pair{ 500U, 2000U }, std::pair{ 128U, 2000U }, std::pair{ 128U, 3500U }, std::pair{ 100U, 3000U }, std::pair{ 100U, 3001U },
+                                             std::pair{ 100U, 3100U }, std::pair{ 8U, 256U }, std::pair{ 32U, 2000U }, std::pair{ 3U, 2000U }, std::pair{ 1000U, 3999U }, std::pair{ 700U, 2800U } } ) {
+        for ( int const overlap : { 0, 1, 2 } ) {   // none, half, all of the shorter one held by the longer
+            for ( bool const longer_held : { true, false } ) {
+                SCOPED_TRACE( ::testing::Message() << shorter << " and " << longer << ", overlap " << overlap << ( longer_held ? ", the longer one held" : ", the shorter one held" ) );
+                auto const vb{ make_pattern( pattern::random, longer, rng ) };
+                std::vector<std::uint16_t> va;
+                if ( overlap == 2 ) {
+                    for ( std::size_t i{ 0 }; i < vb.size() && va.size() < shorter; i += std::max<std::size_t>( 1, vb.size() / shorter ) ) { va.push_back( vb[ i ] ); }
+                } else {
+                    va = make_pattern( pattern::random, shorter, rng );
+                    if ( overlap == 1 ) { for ( std::size_t i{ 0 }; i < va.size() / 2; ++i ) { va[ i ] = vb[ i * ( vb.size() / va.size() ) ]; } va = sorted_unique( std::move( va ) ); }
+                }
+                Values32 held32( ( longer_held ? vb : va ).begin(), ( longer_held ? vb : va ).end() );
+                Values32 other32( ( longer_held ? va : vb ).begin(), ( longer_held ? va : vb ).end() );
+                auto const expected{ set_union_of( held32, other32 ) };
+                auto const held{ build_with_layout<Bitmap32>( held32, layout::spare_capacity, rng ) };
+                auto const other{ build_with_layout<Bitmap32>( other32, layout::bulk, rng ) };
+                auto t{ held };
+                t |= other;
+                EXPECT_TRUE( matches( t, expected ) );
+                auto u{ build_with_layout<LazyCowBitmap32>( held32, layout::spare_capacity, rng ) };
+                u |= build_with_layout<LazyCowBitmap32>( other32, layout::bulk, rng );
+                EXPECT_TRUE( matches( u, expected ) );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // An array against a list of runs, with few and many runs to each array value: the run list is stepped through a run at a
 // time for a few runs and searched for more, whichever way the walk is arranged.
