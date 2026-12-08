@@ -2321,7 +2321,25 @@ enum class stretch_form : std::uint8_t { per_value, stepped, whole };
 
 // The array values per run from which the difference steps over its stretches, and from which it crosses them whole.
 inline constexpr std::size_t values_per_run_for_difference_steps{ 8 };
+// A stretch crossed whole costs a gallop each way and a block copy, whose few compares mispredict on AArch64 where the
+// reference's loop (one branch a value, taken in long stretches) does not: with 32 to 128 values to a run the whole form took
+// a tenth longer than the reference's loop and a tenth longer than the stepped form, so there the stretches are crossed by the
+// stepped form up to 128 values a run.
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr std::size_t values_per_run_for_difference_whole{ 128 };
+#else
 inline constexpr std::size_t values_per_run_for_difference_whole{ 32 };
+#endif
+
+// With a few array values to a run the intersection keeps a value when the run it reached begins at or before it, as the
+// difference drops it when it does not (the per-value form of filter_array_run_into_with): one store and one compare a value
+// and no branch, where the branchy form gallops over the few values before a run, which costs more than it skips and
+// mispredicts. On AArch64 the branchless form took two thirds to four fifths of the time of the branchy one.
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr bool intersect_few_values_per_run_without_branches{ true };
+#else
+inline constexpr bool intersect_few_values_per_run_without_branches{ false };
+#endif
 
 // The covered values the stepped difference steps over before it gallops past the rest of the run.
 inline constexpr std::size_t covered_steps_before_gallop{ 8 };
@@ -2456,6 +2474,12 @@ template <typename Layout, typename OutVector, typename CowPolicy, typename Keep
             // whether the run covers a value is a coin toss here: the value is written and kept only when it is not
             out[ written ] = value;
             written += value < static_cast<low_type>( run.begin );
+            ++ap;
+            continue;
+        }
+        if constexpr ( keep_matches && Form == stretch_form::per_value && intersect_few_values_per_run_without_branches ) {
+            out[ written ] = value;
+            written += value >= static_cast<low_type>( run.begin );
             ++ap;
             continue;
         }
@@ -2740,6 +2764,13 @@ template <typename Layout, typename CowPolicy, bool LongStretches>
         }
         auto const & run{ runs[ run_ix ] };
         bool const in_run{ value >= static_cast<low_type>( run.begin ) };
+        if constexpr ( !LongStretches && intersect_few_values_per_run_without_branches ) {
+            // few values to a run: each is stored and kept or not by its compare, with no branch (see filter_array_run_into_with)
+            base[ out ] = value;
+            out += static_cast<std::size_t>( in_run == keep_matches );
+            ++in;
+            continue;
+        }
         if ( in_run == keep_matches ) {
             // the kept stretch: the values up to the end of the run (intersection) or to the start of the next run (difference)
             if constexpr ( LongStretches ) {

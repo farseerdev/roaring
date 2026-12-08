@@ -1553,6 +1553,45 @@ TEST( KernelCoverage, ArrayAgainstRunsAtEveryDistance ) {
     }
 }
 
+// The array values to a run decide how an array and a list of runs are walked (value by value, in stretches of a run, or a
+// stretch at a time bounded by gallops); every count of values to a run on either side of those limits, in both
+// orientations, materialized and in place, for the intersection and the difference, against the oracle. The runs cover half of
+// every period, the array values are random, and the edges (a value on the first and the last value of a run, below the
+// first run and past the last) are always among them.
+TEST( KernelCoverage, ArrayAgainstRunsAtEveryNumberOfValuesPerRun ) {
+    std::mt19937_64 rng{ 0xA77A };
+    for ( std::uint32_t const runs : { 1U, 3U, 16U, 100U } ) {
+        auto const period{ 60'000U / runs };
+        Values32 run_values;
+        Bitmap32 run_bitmap;
+        for ( std::uint32_t r{ 0 }; r < runs; ++r ) {
+            auto const first{ 500U + r * period };
+            run_bitmap.add_closed_range( first, first + period / 2U - 1U );
+            for ( std::uint32_t v{ first }; v < first + period / 2U; ++v ) { run_values.push_back( v ); }
+        }
+        run_bitmap.optimize();
+        ASSERT_EQ( run_bitmap.statistics().run_containers, 1U );
+        for ( std::uint32_t const per_run : { 1U, 2U, 3U, 4U, 7U, 8U, 9U, 15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U, 129U, 255U } ) {
+            auto const wanted{ std::min<std::size_t>( 4'000U, static_cast<std::size_t>( per_run ) * runs ) };
+            Values32 array_values{ 3U, 500U, 500U + period / 2U - 1U, 500U + period / 2U, 59'999U + 500U, 65'000U };
+            while ( array_values.size() < wanted + 6U ) { array_values.push_back( static_cast<std::uint32_t>( rng() % 65'536U ) ); }
+            array_values = sorted_unique( std::move( array_values ) );
+            if ( array_values.size() > 4'000U ) { array_values.resize( 4'000U ); }
+            SCOPED_TRACE( ::testing::Message() << array_values.size() << " values against " << runs << " runs" );
+            Bitmap32 array_bitmap;
+            for ( auto const v : array_values ) { std::ignore = array_bitmap.add( v ); }
+            ASSERT_EQ( array_bitmap.statistics().array_containers, 1U );
+            auto const expected_and{ set_intersection_of( array_values, run_values ) };
+            auto const expected_sub{ set_difference_of( array_values, run_values ) };
+            EXPECT_TRUE( matches( array_bitmap & run_bitmap, expected_and ) );
+            EXPECT_TRUE( matches( run_bitmap & array_bitmap, expected_and ) );
+            EXPECT_TRUE( matches( array_bitmap - run_bitmap, expected_sub ) );
+            { auto t{ array_bitmap }; t &= run_bitmap; EXPECT_TRUE( matches( t, expected_and ) ); }
+            { auto t{ array_bitmap }; t -= run_bitmap; EXPECT_TRUE( matches( t, expected_sub ) ); }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // shrink_to_fit after mass removal, then every kind of mutation.
 // ---------------------------------------------------------------------------
