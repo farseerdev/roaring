@@ -1418,6 +1418,37 @@ TEST( KernelCoverage, RunUnionsWithRunsAndArraysRandom ) {
 }
 
 // ---------------------------------------------------------------------------
+// Intersections of arrays that hold runs of consecutive values at every offset against each other: the vector kernels meet
+// blocks of eight values that are equal, partly equal and not equal, whatever the offset of the second array.
+// ---------------------------------------------------------------------------
+
+TEST( KernelCoverage, ArrayIntersectionsOfConsecutiveValuesAtEveryOffset ) {
+    constexpr std::uint32_t chunk{ 5U << 16 };
+    for ( std::uint32_t const length_a : { 8U, 9U, 15U, 16U, 17U, 40U, 63U, 100U, 257U } ) {
+        for ( std::uint32_t const length_b : { 8U, 9U, 16U, 17U, 33U, 100U, 300U } ) {
+            for ( std::int32_t offset{ -20 }; offset <= 40; ++offset ) {
+                SCOPED_TRACE( ::testing::Message() << length_a << " values against " << length_b << " at offset " << offset );
+                Bitmap32 a, b;
+                Values32 va, vb;
+                for ( std::uint32_t i{ 0 }; i < length_a; ++i ) { va.push_back( chunk + 100 + i ); }
+                for ( std::uint32_t i{ 0 }; i < length_b; ++i ) { vb.push_back( chunk + static_cast<std::uint32_t>( 100 + offset ) + i ); }
+                // a value at a time: the chunks stay arrays
+                for ( auto const v : va ) { std::ignore = a.add( v ); }
+                for ( auto const v : vb ) { std::ignore = b.add( v ); }
+                auto const expected{ set_intersection_of( va, vb ) };
+                EXPECT_TRUE( matches( a & b, expected ) ) << "operator&";
+                EXPECT_TRUE( matches( b & a, expected ) ) << "operator&, the other way";
+                { auto t{ a }; t &= b; EXPECT_TRUE( matches( t, expected ) ) << "operator&="; }
+                { auto t{ b }; t &= a; EXPECT_TRUE( matches( t, expected ) ) << "operator&=, the other way"; }
+                EXPECT_EQ( a.and_cardinality( b ), expected.size() );
+                EXPECT_EQ( b.and_cardinality( a ), expected.size() );
+                EXPECT_EQ( a.xor_cardinality( b ), va.size() + vb.size() - 2 * expected.size() );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // shrink_to_fit after mass removal, then every kind of mutation.
 // ---------------------------------------------------------------------------
 // Run-list intersection counting: a run of one list that ends before the other's run ends must not
