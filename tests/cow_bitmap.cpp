@@ -15,6 +15,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <memory>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -184,6 +186,56 @@ TYPED_TEST( CowBitmapBatch, SortedBatchIntoCopyLeavesOriginalIntact ) {
     copy.add_many_sorted( { dense.data(), dense.size() } );
     EXPECT_EQ( copy.size(), expected.size() + dense.size() );
     EXPECT_EQ( grand.to_vector(), expected );
+}
+
+// A copy walks the chunk table taking a count on every shared payload, and a release walk gives the counts back; both
+// look ahead a few entries for the counts of the payloads still to come. Tables of every length from none up to past
+// that look-ahead, whose chunks are small arrays, large arrays, runs and bitsets in turn, are copied, written through
+// either side and released in an order that is not the order they were made in: every survivor keeps what it holds.
+template <typename Bitmap>
+class CowBitmapTableWalks : public ::testing::Test {};
+
+using table_walk_bitmaps = ::testing::Types<
+    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>,
+    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_unsynchronized_refcount>
+>;
+TYPED_TEST_SUITE( CowBitmapTableWalks, table_walk_bitmaps );
+
+TYPED_TEST( CowBitmapTableWalks, CopiesAndReleasesOfTablesOfEveryLength ) {
+    for ( std::uint32_t chunks{ 0 }; chunks <= 40; ++chunks ) {
+        std::vector<std::uint32_t> values;
+        for ( std::uint32_t chunk{ 0 }; chunk < chunks; ++chunk ) {
+            auto const base{ chunk << 16 };
+            switch ( chunk % 4 ) {
+                case 0: for ( std::uint32_t i{ 0 }; i < 5; ++i )    { values.push_back( base + i * 11 ); } break;        // a few values
+                case 1: for ( std::uint32_t i{ 0 }; i < 900; ++i )  { values.push_back( base + i * 13 ); } break;        // an array
+                case 2: for ( std::uint32_t i{ 0 }; i < 2000; ++i ) { values.push_back( base + 100 + i ); } break;       // a run
+                default: for ( std::uint32_t i{ 0 }; i < 6000; ++i ) { values.push_back( base + i * 7 ); } break;        // a bitset
+            }
+        }
+        SCOPED_TRACE( ::testing::Message() << chunks << " chunks" );
+        auto first{ std::make_unique<TypeParam>() };
+        for ( auto const v : values ) { std::ignore = first->add( v ); }
+        ASSERT_EQ( first->to_vector(), values );
+        auto second{ std::make_unique<TypeParam>( *first ) };
+        auto third{ std::make_unique<TypeParam>( *second ) };
+        // a write through the middle copy clones what it touches; the other two keep every value they had
+        auto expected_second{ values };
+        if ( chunks != 0 ) {
+            ASSERT_TRUE( second->add( 1U ) );   // the first chunk holds 0, 11, 22, ...
+            expected_second.insert( expected_second.begin() + 1, 1U );
+        }
+        EXPECT_EQ( second->to_vector(), expected_second );
+        EXPECT_EQ( first->to_vector(), values );
+        EXPECT_EQ( third->to_vector(), values );
+        first.reset();
+        EXPECT_EQ( second->to_vector(), expected_second );
+        EXPECT_EQ( third->to_vector(), values );
+        auto fourth{ std::make_unique<TypeParam>( *third ) };
+        third.reset();
+        second.reset();
+        EXPECT_EQ( fourth->to_vector(), values );
+    }
 }
 
 } // namespace

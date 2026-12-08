@@ -454,8 +454,17 @@ public:
         reserve( other.size_ );
         std::memcpy( keys_, other.keys_, std::size_t{ other.size_ } * sizeof( chunk_type ) );
         // size_ tracks each constructed handle so a throwing clone leaves the table consistent.
-        for ( ; size_ < other.size_; ++size_ ) {
-            new ( slots_ + size_ ) handle_type{ other.slots_[ size_ ] };
+        auto const count{ other.size_ };
+        auto const * const from{ other.slots_ };
+        if constexpr ( count_prefetch_distance != 0 ) {
+            // the entries that have another this far ahead of them ask for its count first
+            for ( ; size_ + count_prefetch_distance < count; ++size_ ) {
+                from[ size_ + count_prefetch_distance ].prefetch_payload_count();
+                new ( slots_ + size_ ) handle_type{ from[ size_ ] };
+            }
+        }
+        for ( ; size_ < count; ++size_ ) {
+            new ( slots_ + size_ ) handle_type{ from[ size_ ] };
         }
     }
 
@@ -702,8 +711,18 @@ private:
 
     // The walk that destroys the entries, with every handle's release inlined into it.
     [[ gnu::flatten, gnu::always_inline ]] void destroy_walk() noexcept {
-        for ( index_type i{ 0 }; i < size_; ++i ) {
-            slots_[ i ].~handle_type();
+        auto const count{ size_ };
+        auto * const slots{ slots_ };
+        index_type i{ 0 };
+        if constexpr ( count_prefetch_distance != 0 ) {
+            // the entries that have another this far ahead of them ask for its count first
+            for ( ; i + count_prefetch_distance < count; ++i ) {
+                slots[ i + count_prefetch_distance ].prefetch_payload_count();
+                slots[ i ].~handle_type();
+            }
+        }
+        for ( ; i < count; ++i ) {
+            slots[ i ].~handle_type();
         }
         size_ = 0;
     }
