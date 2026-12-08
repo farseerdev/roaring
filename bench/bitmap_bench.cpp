@@ -11100,6 +11100,148 @@ static void register_optimize_bands() {
 
 } // namespace optimize_bands
 
+// ---- portable deserialization of run-heavy bitmaps ----------------------------------------------------------------
+// Both arms load the same portable bytes, written by CRoaring from bitmaps whose every chunk is a run container, and
+// both end holding one run container per chunk. One op is one load of the whole buffer and the release of what it
+// built, the way the PortableDeserialize cells count it. The shapes differ in how many runs a chunk carries:
+//   few_long          4 runs of 8192 values
+//   medium            200 runs of 64 values
+//   many_short        2000 runs of 8 values (a run container stays one up to 2047 runs when it is built by ranges)
+//   scattered_singles about 5000 runs, mostly single values: one short range, run-optimized, then values added to the
+//                     run container, which keeps its kind however many runs they make (as in the OptimizeConvert cells)
+// and the buffer carries 1, 64 or 512 chunks.
+namespace deserialize_runs {
+
+using bytes_t = std::vector<char>;
+
+struct shape {
+    char const * name;
+    std::uint32_t runs;
+    std::uint32_t length;
+    std::uint32_t gap;
+    std::uint32_t singles;   // values scattered over the chunk after the ranges are run-optimized
+};
+
+inline constexpr std::array<shape, 4> shapes{ { { "few_long", 4, 8192, 8192, 0 },
+                                                { "medium", 200, 64, 192, 0 },
+                                                { "many_short", 2000, 8, 24, 0 },
+                                                { "scattered_singles", 1, 100, 0, 5000 } } };
+inline constexpr std::array<std::uint32_t, 3> chunk_counts{ 1, 64, 512 };
+
+struct band {
+    shape s;
+    std::uint32_t chunks;
+    std::uint64_t cardinality;
+    std::shared_ptr<bytes_t const> bytes;
+};
+
+[[nodiscard]] static band make_band( shape const & s, std::uint32_t const chunks ) {
+    croaring_handle const h{ roaring_bitmap_create() };
+    for ( std::uint32_t c = 0; c < chunks; ++c ) {
+        for ( std::uint32_t k = 0; k < s.runs; ++k ) {
+            auto const first = ( c << 16 ) + k * ( s.length + s.gap );
+            roaring_bitmap_add_range_closed( h.r, first, first + s.length - 1U );
+        }
+    }
+    if ( s.singles != 0 ) {
+        roaring_bitmap_run_optimize( h.r );
+        std::mt19937_64 rng{ 20261208U };
+        for ( std::uint32_t c = 0; c < chunks; ++c ) {
+            for ( std::uint32_t k = 0; k < s.singles; ++k ) {
+                roaring_bitmap_add( h.r, ( c << 16 ) + 200U + static_cast<std::uint32_t>( rng() % 65336U ) );
+            }
+        }
+    }
+    auto out = std::make_shared<bytes_t>( roaring_bitmap_portable_size_in_bytes( h.r ) );
+    roaring_bitmap_portable_serialize( h.r, out->data() );
+    return { s, chunks, roaring_bitmap_get_cardinality( h.r ), std::move( out ) };
+}
+
+[[nodiscard]] static std::string entry_name( char const * const label, band const & b ) {
+    return "kernel/" + std::string( label ) + "PortableDeserializeRuns/" + b.s.name + "/chunks=" + std::to_string( b.chunks );
+}
+
+// Enough repetitions for a sample to span many clock ticks however small the buffer is.
+[[nodiscard]] static std::int64_t reps_of( band const & b ) { return std::max<std::int64_t>( 3, 4096 / b.chunks ); }
+
+template <class Arm>
+struct frsr_registrar {
+    using Bitmap = typename Arm::bitmap;
+
+    static void run( band const & b ) {
+        Entry e;
+        e.name        = entry_name( Arm::label(), b );
+        e.description = "frsr::roaring::bitmap<uint32_t>::portable_deserialize() of a buffer of run containers.";
+        e.setup = [b]() -> void * {
+            auto const check = Bitmap::portable_deserialize( std::as_bytes( std::span{ *b.bytes } ) );
+            if ( !check || check->size() != b.cardinality || check->statistics().run_containers != b.chunks ) {
+                std::fprintf( stderr, "%s: the buffer does not load to the expected cardinality and run containers\n", entry_name( Arm::label(), b ).c_str() );
+                std::abort();
+            }
+            return new std::shared_ptr<bytes_t const>( b.bytes );
+        };
+        e.run = []( void * sv ) -> int64_t {
+            auto const & bytes = **static_cast<std::shared_ptr<bytes_t const> *>( sv );
+            auto const loaded = Bitmap::portable_deserialize( std::as_bytes( std::span{ bytes } ) );
+            return loaded ? static_cast<int64_t>( bytes.size() ) : -1;
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<std::shared_ptr<bytes_t const> *>( sv ); };
+        e.ops_per_run    = 1;
+        e.inner_reps     = reps_of( b );
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+template <class Arm>
+struct cpp_registrar {
+    static void run( band const & b ) {
+        Entry e;
+        e.name        = entry_name( Arm::label(), b );
+        e.description = "CRoaring roaring_bitmap_portable_deserialize_safe() of a buffer of run containers, then the release of the result.";
+        e.setup = [b]() -> void * {
+            auto * const check = roaring_bitmap_portable_deserialize_safe( b.bytes->data(), b.bytes->size() );
+            roaring_statistics_t stats{};
+            if ( check != nullptr ) {
+                roaring_bitmap_statistics( check, &stats );
+            }
+            if ( check == nullptr || roaring_bitmap_get_cardinality( check ) != b.cardinality || stats.n_run_containers != b.chunks ) {
+                std::fprintf( stderr, "%s: the buffer does not load to the expected cardinality and run containers\n", entry_name( Arm::label(), b ).c_str() );
+                std::abort();
+            }
+            roaring_bitmap_free( check );
+            return new std::shared_ptr<bytes_t const>( b.bytes );
+        };
+        e.run = []( void * sv ) -> int64_t {
+            auto const & bytes = **static_cast<std::shared_ptr<bytes_t const> *>( sv );
+            auto * const r = roaring_bitmap_portable_deserialize_safe( bytes.data(), bytes.size() );
+            if ( r == nullptr ) {
+                return -1;
+            }
+            roaring_bitmap_set_copy_on_write( r, Arm::cow );
+            roaring_bitmap_free( r );
+            return static_cast<int64_t>( bytes.size() );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<std::shared_ptr<bytes_t const> *>( sv ); };
+        e.ops_per_run    = 1;
+        e.inner_reps     = reps_of( b );
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+static void register_deserialize_runs() {
+    for ( auto const & s : shapes ) {
+        for ( auto const chunks : chunk_counts ) {
+            band const b{ make_band( s, chunks ) };
+            arms::for_each_frsr<frsr_registrar>( b );
+            arms::for_each_croaring<cpp_registrar>( b );
+        }
+    }
+}
+
+} // namespace deserialize_runs
+
 // ---- random-order contains --------------------------------------------------------------------------
 struct probe_set {
     values64 stored;                  // sorted
@@ -11894,6 +12036,7 @@ static void register_benchmarks() {
     bitset_minus_run::register_bitset_minus_run();
     lazy_conversion::register_lazy_conversion();
     optimize_bands::register_optimize_bands();
+    deserialize_runs::register_deserialize_runs();
     register_random_contains_bands();
     array_skew::register_array_skew();
 }
