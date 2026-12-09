@@ -822,7 +822,8 @@ public:
 
     // Combines the pair of containers that hold the key `left_key`: `left_container` is the walked bitmap's, at `left`.
     // One arm for each pair of container kinds, chosen by a switch on the pair as the reference does; each arm is a function
-    // of its own, so that the walk's frame holds none of their state. A pair that no arm is written for is built by generic().
+    // of its own, so that the walk's frame holds none of their state (the array-by-array arm is taken inline by the materializing
+    // walk, see arm()). A pair that no arm is written for is built by generic().
     void pair( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {
         if constexpr ( in_place && keep_unmatched_left ) {
             result_->size_ -= detail::container_size( left_container );
@@ -845,7 +846,7 @@ public:
         } };
         switch ( pair_of( left_container.kind(), right_container.kind() ) ) {
             case pair_of( container_kind::array, container_kind::array ):
-                array_array( left, left_key, left_container, right_container, mutate_left );
+                arm<&combine_walk::array_array>( left, left_key, left_container, right_container, mutate_left );
                 return;
             case pair_of( container_kind::bitset, container_kind::bitset ):
                 bitset_bitset( left, left_key, left_container, right_container, mutate_left );
@@ -993,6 +994,23 @@ private:
         result.handle = nullptr;
     }
 
+    // How the walk reaches an arm that is most of the work of a pair and is short enough to sit in the walk's own
+    // frame. The materializing walk meets many pairs in a call and takes the arm inline: a call to it per pair would
+    // add its prologue and epilogue to every pair. The in-place walk is often one pair in a call, and a call to the arm
+    // keeps the arm's registers and locals out of the walk's frame, which every call of the walk then pays for.
+    template <auto Arm, typename... Args>
+    void arm( Args &&... args ) {
+        if constexpr ( in_place ) {
+            outlined<Arm>( std::forward<Args>( args )... );
+        } else {
+            ( this->*Arm )( std::forward<Args>( args )... );
+        }
+    }
+    template <auto Arm, typename... Args>
+    [[ gnu::noinline ]] void outlined( Args &&... args ) {
+        ( this->*Arm )( std::forward<Args>( args )... );
+    }
+
     [[ gnu::noinline ]] void run_run( chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {
         auto const & lhs{ std::as_const( left_container ) };
         // A full-domain side leaves the other: share its payload.
@@ -1068,7 +1086,7 @@ private:
         }
     }
 
-    [[ gnu::noinline ]] void array_array( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container, bool const mutate_left ) {
+    [[ gnu::always_inline ]] void array_array( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container, bool const mutate_left ) {
         // The materializing arm below needs min(|la|,|ra|) + one SIMD vector of
         // result capacity. When the recycled scratch cannot hold that, it has to
         // GROW the payload — an allocation per pair, which at small container
