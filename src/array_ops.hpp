@@ -1058,7 +1058,7 @@ template <typename T>
 // [croaring-ref] deps/croaring/src/containers/array.c:array_container_intersect
 // [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16_nonempty
 template <typename T>
-[[ nodiscard ]] inline bool sorted_arrays_intersect(
+[[ nodiscard, gnu::always_inline ]] inline bool sorted_arrays_intersect(
     T const * a, std::size_t const sa,
     T const * b, std::size_t const sb
 ) noexcept {
@@ -2739,7 +2739,9 @@ template <typename Layout, typename CowPolicy, bool LongStretches>
     auto const card{ static_cast<std::size_t>( arr.values.size() ) };
     std::size_t out{ 0 };
     std::size_t in { 0 };
-    auto const finish{ [ & ] {
+    // Closes the filter. It is called from the two places the walk can end, and a call to it is a visible part of a
+    // pair when the arrays are short, so it is part of the kernel's own body.
+    auto const finish{ [ & ] [[ gnu::always_inline ]] () {
         if ( !keep_matches ) {
             // past the last run: every remaining value misses
             std::memmove( base + out, base + in, ( card - in ) * sizeof( *base ) );
