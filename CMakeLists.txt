@@ -439,6 +439,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/bitmap_concurrent_reads.cpp
         tests/kernel_coverage.cpp
         tests/run_add_sorted.cpp
+        tests/portable_run_decode.cpp
         tests/andnot_keeps_runs.cpp
         tests/bitset_minus_run_inplace.cpp
         tests/difference_walk.cpp

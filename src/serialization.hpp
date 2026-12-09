@@ -14,9 +14,11 @@
 
 #include <frsr/roaring/bitmap.hpp>
 #include <frsr/roaring/containers.hpp>
+#include <frsr/roaring/hw_info.hpp>
 #include <frsr/roaring/run_container.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <bit>
@@ -681,38 +683,95 @@ template <typename T>
     return value;
 }
 
+// A run list is read, checked and converted a vector of eight runs (32 bytes) at a time: one 256-bit register on x86 with
+// AVX2, a pair of 128-bit registers on Arm (which does better with two than with one); a build with 128-bit registers only
+// works on four runs at a time.
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr std::size_t portable_run_vector_bytes{ 32 };
+#else
+inline constexpr std::size_t portable_run_vector_bytes{ hw_info::simd_register_bytes >= 32 ? 32 : 16 };
+#endif
+using portable_run_words16 = std::uint16_t __attribute__(( vector_size( portable_run_vector_bytes ) ));
+using portable_run_words32 = std::uint32_t __attribute__(( vector_size( portable_run_vector_bytes ) ));
+
 // Turns the `count` runs stored at `in` as (begin, length - 1) into (begin, end) pairs at `out` and says whether they are
-// acceptable: every run starts beyond the end of the one before it and the last one ends within 16 bits (an end past
-// that in any other run would leave the next run starting at or before it). `covered` receives the number of values the
-// runs hold and `touching` whether a run starts right after the end of the one before it, which the caller then joins.
-// Each run is read as one 32-bit word and the loop carries nothing from one run to the next except a minimum and a
-// sum, and never leaves early, so the compiler takes several runs at a time; the previous run is read again from the
-// buffer instead of being carried.
+// acceptable: every run starts beyond the end of the one before it and ends within 16 bits. `covered` receives the number of
+// values the runs hold, `touching` whether a run starts right after the end of the one before it, which the caller then joins.
+//
+// A run is one 32-bit word, so a vector holds the (begin, length) pairs of several runs. Its end is begin + length, saturating
+// at 65535, which the vector gets by adding its own begins shifted into the length lanes; a run that would end past 16 bits
+// ends at 65535 instead, and the run after it cannot start beyond that. The run after is read from two bytes early, which puts
+// its begin in the lane of this run's end, so one saturating subtraction gives the gap between the two (0 for "not beyond"),
+// and the loop carries only the smallest gap and a sum of the length lanes. That sum cannot wrap in a list that passes the
+// gap check, since the runs of a valid list hold at most 65536 values together. The last run has no run after it and is
+// checked on its own. A tail of fewer than a vector's runs is checked by one more vector that overlaps the last full one.
 template <typename Run>
 [[nodiscard]] inline bool portable_decode_runs( std::byte const * const in, std::size_t const count, Run * const out, std::uint32_t & covered, bool & touching ) noexcept {
     static_assert( sizeof( Run ) == sizeof( std::uint32_t ) && offsetof( Run, begin ) == 0 && sizeof( Run::begin ) == sizeof( std::uint16_t ), "a run is its begin then its end, 16 bits each" );
+    constexpr std::size_t lanes{ portable_run_vector_bytes / sizeof( Run ) };
+
     auto const word_at{ [ in ]( std::size_t const r ) noexcept { return portable_get<std::uint32_t>( in + 4U * r ); } };
-    auto const end_of { []( std::uint32_t const word ) noexcept { return ( word & 0xFFFFU ) + ( word >> 16 ); } };
     auto const store  { [ out ]( std::size_t const r, std::uint32_t const begin, std::uint32_t const end ) noexcept {
         std::uint32_t const pair{ begin | ( end << 16 ) };
         std::memcpy( out + r, &pair, sizeof( pair ) );
     } };
 
-    std::uint32_t const first{ word_at( 0 ) };
-    std::int32_t  gaps   { std::numeric_limits<std::int32_t>::max() };   // the least begin - previous end
-    std::uint32_t lengths{ first >> 16 };
-    store( 0, first & 0xFFFFU, end_of( first ) );
-    for ( std::size_t r{ 1 }; r < count; ++r ) {
-        auto const word{ word_at( r ) };
-        std::uint32_t const begin{ word & 0xFFFFU };
-        std::uint32_t const length{ word >> 16 };
-        store( r, begin, begin + length );
-        gaps     = std::min( gaps, static_cast<std::int32_t>( begin ) - static_cast<std::int32_t>( end_of( word_at( r - 1U ) ) ) );
-        lengths += length;
+    std::uint32_t last_end;
+    std::int32_t  gap;
+    std::uint32_t lengths;
+    if ( count <= lanes ) {
+        auto const first{ word_at( 0 ) };
+        std::uint32_t end{ ( first & 0xFFFFU ) + ( first >> 16 ) };
+        store( 0, first & 0xFFFFU, end );
+        gap     = std::numeric_limits<std::int32_t>::max();
+        lengths = first >> 16;
+        for ( std::size_t r{ 1 }; r < count; ++r ) {
+            auto const word{ word_at( r ) };
+            std::uint32_t const begin{ word & 0xFFFFU };
+            gap      = std::min( gap, static_cast<std::int32_t>( begin ) - static_cast<std::int32_t>( end ) );
+            end      = begin + ( word >> 16 );
+            lengths += word >> 16;
+            store( r, begin, end );
+        }
+        last_end = end;
+    } else {
+        portable_run_words16 length_sums{};
+        portable_run_words16 gaps       { ~portable_run_words16{} };
+        // Converts and checks the runs from `r` for a vector's width.
+        auto const convert{ [ & ]( std::size_t const r ) noexcept {
+            auto const words  { portable_get<portable_run_words16>( in + 4U * r ) };
+            auto const next   { portable_get<portable_run_words16>( in + 4U * ( r + 1U ) - 2U ) };
+            auto const begins { std::bit_cast<portable_run_words16>( std::bit_cast<portable_run_words32>( words ) << 16 ) };
+            auto const ends   { words + ( begins < ~words ? begins : ~words ) };
+            std::memcpy( out + r, &ends, sizeof( ends ) );
+            auto const gap    { next - ( next < ends ? next : ends ) };
+            gaps = gap < gaps ? gap : gaps;
+            return words;
+        } };
+        std::size_t const full{ ( count - 1U ) / lanes };
+#pragma GCC unroll 4
+        for ( std::size_t block{ 0 }; block < full; ++block ) {
+            length_sums += convert( block * lanes );
+        }
+        // The runs from `full * lanes` on are still to be summed: the last vector of the list, less the lanes already counted.
+        constexpr auto window{ []() constexpr noexcept {
+            std::array<std::uint32_t, 2U * lanes> words{};
+            std::fill( words.begin() + lanes, words.end(), ~std::uint32_t{ 0 } );
+            return words;
+        }() };
+        auto const to_sum{ count - full * lanes };
+        convert( count - lanes - 1U );
+        length_sums += std::bit_cast<portable_run_words16>( portable_get<portable_run_words32>( in + 4U * ( count - lanes ) ) & portable_get<portable_run_words32>( reinterpret_cast<std::byte const *>( window.data() + to_sum ) ) );
+
+        auto const last{ word_at( count - 1U ) };
+        last_end = ( last & 0xFFFFU ) + ( last >> 16 );
+        store( count - 1U, last & 0xFFFFU, last_end );
+        gap     = static_cast<std::int32_t>( vector_reduce_min( std::bit_cast<portable_run_words32>( gaps ) >> 16 ) );
+        lengths = static_cast<std::uint32_t>( vector_reduce_add( std::bit_cast<portable_run_words32>( length_sums ) >> 16 ) );
     }
     covered  = lengths + static_cast<std::uint32_t>( count );
-    touching = gaps == 1;
-    return gaps >= 1 && end_of( word_at( count - 1U ) ) <= 0xFFFFU;
+    touching = gap == 1;
+    return gap >= 1 && last_end <= 0xFFFFU;
 }
 
 // Whether the values are strictly ascending. The compiler turns the obvious loop into one that
