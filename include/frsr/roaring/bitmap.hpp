@@ -1273,7 +1273,7 @@ public:
     // *this is only read and matched results are appended to *out (intersect_into).
     // bit_andnot keeps unmatched left chunks; bit_and drops them (and early-outs
     // once the right side is exhausted). Materializing bit_andnot is unsupported
-    // (no caller; the arr\arr arm below is in-place only).
+    // (no caller; the array-by-array arm is in-place only).
     // `Form` is the form of a run container minus an array, for bit_andnot (see detail::difference_form); no other
     // operation reads it.
     template <detail::set_operation Op, bool InPlace, detail::difference_form Form = detail::difference_form::reference>
@@ -2261,6 +2261,10 @@ private:
         detail::word_array<layout_type> const & words
     );
 
+    // The state of a merge walk and what it does with a matched pair of chunks (defined with combine()).
+    template <detail::set_operation Op, bool InPlace, detail::difference_form Form>
+    class combine_walk;
+
     template <detail::difference_form Form = detail::difference_form::reference>
     [[nodiscard]] static handle_type combine_containers_for_policy(
         handle_type const & lhs,
@@ -2278,6 +2282,8 @@ private:
     // it lies, so a result already in its slot (an in-place kernel's) is neither moved out nor
     // back when it stays a bitset.
     static void demote_sparse_bitset( handle_type & container, chunk_store_type & store );
+    // The demotion itself: the bitset holds fewer values than an array can.
+    [[gnu::noinline]] static void demote_bitset( handle_type & container, chunk_store_type & store );
 
     // Same-key bitset×bitset materialized combine, bypassing the 2-D std::visit in
     // combine_containers (whose bitset×bitset arm just forwards to combine_bitset_bitset
