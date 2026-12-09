@@ -1058,7 +1058,7 @@ template <typename T>
 // [croaring-ref] deps/croaring/src/containers/array.c:array_container_intersect
 // [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16_nonempty
 template <typename T>
-[[ nodiscard ]] inline bool sorted_arrays_intersect(
+[[ nodiscard, gnu::always_inline ]] inline bool sorted_arrays_intersect(
     T const * a, std::size_t const sa,
     T const * b, std::size_t const sb
 ) noexcept {
