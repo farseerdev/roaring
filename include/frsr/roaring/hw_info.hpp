@@ -88,10 +88,24 @@ template <typename V>
     return static_cast<std::uint64_t>( __builtin_reduce_add( v ) );
 #else
     std::uint64_t sum{ 0 };
-    for ( std::size_t lane{ 0 }; lane < sizeof( V ) / sizeof( std::uint64_t ); ++lane ) {
+    for ( std::size_t lane{ 0 }; lane < sizeof( V ) / sizeof( v[ 0 ] ); ++lane ) {
         sum += static_cast<std::uint64_t>( v[ lane ] );
     }
     return sum;
+#endif
+}
+
+// The smallest lane, widened to 64 bits.
+template <typename V>
+[[nodiscard]] inline std::uint64_t vector_reduce_min( V const v ) noexcept {
+#if defined( __has_builtin ) && __has_builtin( __builtin_reduce_min )
+    return static_cast<std::uint64_t>( __builtin_reduce_min( v ) );
+#else
+    auto least{ v[ 0 ] };
+    for ( std::size_t lane{ 1 }; lane < sizeof( V ) / sizeof( v[ 0 ] ); ++lane ) {
+        least = v[ lane ] < least ? v[ lane ] : least;
+    }
+    return static_cast<std::uint64_t>( least );
 #endif
 }
 
