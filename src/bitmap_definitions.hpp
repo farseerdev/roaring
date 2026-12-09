@@ -1037,7 +1037,7 @@ private:
         emit( left_key, detail::make_container_from_runs<layout_type, CowPolicy>( std::move( merged ), array_to_bitset_threshold ), static_cast<size_type>( cardinality ) );
     }
 
-    [[ gnu::noinline ]] void run_bitset_and( chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {   // outlined: see the arm above
+    [[ gnu::noinline ]] void run_bitset_and( chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {
         auto const & run_side   { left_container.holds_run() ? std::as_const( left_container ) : right_container };
         auto const & bitset_side{ left_container.holds_run() ? right_container : std::as_const( left_container ) };
         auto container{ intersect_run_bitset_by_coverage( run_side, bitset_side, result_->chunks_ ) };
@@ -1046,8 +1046,10 @@ private:
         }
     }
 
-    [[ gnu::noinline ]] void bitset_minus_array_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {   // outlined: see the array∩run arm above
-        auto left_bitset{ left_container.as_bitset() };
+    // The arms that change the left container where it lies are reached only when pair() has found its payload to be this bitmap's
+    // alone, so they write it without the copy-on-write test.
+    [[ gnu::noinline ]] void bitset_minus_array_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {
+        auto left_bitset{ detail::as_bitset_already_private( left_container ) };
         detail::difference_bitset_array_inplace<layout_type>( left_bitset, right_container.as_array() );
         if ( auto const count{ left_bitset.size() }; count != 0 ) {
             settle( left_container );
@@ -1056,8 +1058,8 @@ private:
         }
     }
 
-    [[ gnu::noinline ]] void bitset_minus_run_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {   // outlined: see the array∩run arm above
-        auto left_bitset{ left_container.as_bitset() };
+    [[ gnu::noinline ]] void bitset_minus_run_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {
+        auto left_bitset{ detail::as_bitset_already_private( left_container ) };
         detail::apply_runs_to_bitset_inplace<false, layout_type>( left_bitset, right_container.as_run() );
         if ( auto const count{ left_bitset.size() }; count != 0 ) {
             settle( left_container );
@@ -1085,7 +1087,7 @@ private:
         if ( op == detail::set_operation::bit_and && mutate_left &&
              intersect_result_count <= detail::kInplaceIntersectMaxElements &&
              result_->chunks_.retired_capacity( detail::container_kind::array ) < intersect_result_count + 8U ) {
-            detail::intersect_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+            detail::intersect_array_array_inplace<layout_type>( detail::as_array_already_private( left_container ), right_container.as_array() );
             if ( auto const count{ detail::container_size( left_container ) }; count != 0 ) {
                 result_->size_ += count;
                 rewrite.keep( left );
@@ -1114,7 +1116,7 @@ private:
                 commit_result( left_key, result, count );
             }
         } else if ( mutate_left ) {
-            detail::difference_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+            detail::difference_array_array_inplace<layout_type>( detail::as_array_already_private( left_container ), right_container.as_array() );
             if ( left_container.count() != 0 ) {
                 auto container{ make_fast_container( std::move( left_container ) ) };
                 emit( left_key, std::move( container ), detail::container_size( container ) );
@@ -1139,7 +1141,7 @@ private:
 
     [[ gnu::noinline ]] void bitset_bitset( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container, bool const mutate_left ) {
         if ( mutate_left ) {
-            auto left_bitset{ left_container.as_bitset() };
+            auto left_bitset{ detail::as_bitset_already_private( left_container ) };
             detail::combine_bitset_bitset_inplace<layout_type>( left_bitset, right_container.as_bitset(), op );
             if ( auto const count{ left_bitset.size() }; count != 0 ) {
                 settle( left_container );
@@ -1221,7 +1223,7 @@ private:
         // combine_containers visit machinery, whose per-pair dispatch +
         // scratch + representation re-decision dominates N-way-AND-fold
         // shapes over run-encoded (storage-optimize()d) operands.
-        auto left_array{ left_container.as_array() };
+        auto left_array{ detail::as_array_already_private( left_container ) };
         detail::filter_array_run_inplace<layout_type>( left_array, right_container.as_run(), op == detail::set_operation::bit_and );
         if ( !left_array.values.empty() ) {
             left_array.sync_header();
@@ -1302,7 +1304,7 @@ private:
             // [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:run_bitset_container_intersection
             auto const form{ detail::run_bitset_form_of<layout_type>( right_container.as_run().runs.size(), detail::container_size( right_container ), array_to_bitset_threshold ) };
             if ( form == detail::run_bitset_form::dense_runs || form == detail::run_bitset_form::clone_and_recount ) {
-                auto left_bitset{ left_container.as_bitset() };
+                auto left_bitset{ detail::as_bitset_already_private( left_container ) };
                 detail::intersect_bitset_runs_inplace<layout_type>( left_bitset, right_container.as_run(), form == detail::run_bitset_form::dense_runs );
                 if ( auto const count{ left_bitset.size() }; count != 0 ) {
                     result_->size_ += count;
@@ -2987,20 +2989,26 @@ auto FRSR_ROARING_BITMAP::and_many_emit_blocks( handle_type const & acc, chunk_t
 
 FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::demote_sparse_bitset( handle_type & container, chunk_store_type & store ) -> void {
-    if ( container.holds_bitset() ) {
-        auto const cardinality{ container.cardinality() };
-        if ( cardinality == 0 ) {
-            store.try_retire( std::move( container ) );
-            container = handle_type{};
-        } else if ( cardinality < array_to_bitset_threshold ) {
-            auto array{ detail::array_from_bitset<layout_type, CowPolicy>(
-                std::as_const( container ).as_bitset(),
-                cardinality,
-                store.take_retired( detail::container_kind::array )
-            ) };
-            store.try_retire( std::move( container ) );
-            container = std::move( array );
-        }
+    // A bitset that stays one pays for this test alone.
+    if ( container.holds_bitset() && container.cardinality() < array_to_bitset_threshold ) {
+        demote_bitset( container, store );
+    }
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::demote_bitset( handle_type & container, chunk_store_type & store ) -> void {
+    auto const cardinality{ container.cardinality() };
+    if ( cardinality == 0 ) {
+        store.try_retire( std::move( container ) );
+        container = handle_type{};
+    } else {
+        auto array{ detail::array_from_bitset<layout_type, CowPolicy>(
+            std::as_const( container ).as_bitset(),
+            cardinality,
+            store.take_retired( detail::container_kind::array )
+        ) };
+        store.try_retire( std::move( container ) );
+        container = std::move( array );
     }
 }
 

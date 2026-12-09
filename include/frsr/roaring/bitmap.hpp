@@ -2282,6 +2282,8 @@ private:
     // it lies, so a result already in its slot (an in-place kernel's) is neither moved out nor
     // back when it stays a bitset.
     static void demote_sparse_bitset( handle_type & container, chunk_store_type & store );
+    // The demotion itself: the bitset holds fewer values than an array can.
+    [[gnu::noinline]] static void demote_bitset( handle_type & container, chunk_store_type & store );
 
     // Same-key bitset×bitset materialized combine, bypassing the 2-D std::visit in
     // combine_containers (whose bitset×bitset arm just forwards to combine_bitset_bitset
