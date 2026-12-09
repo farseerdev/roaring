@@ -323,6 +323,12 @@ public:
         return handle;
     }
 
+    // An array or run container holding `count` elements that the caller is about to write in full: the payload is one
+    // allocation of exactly that size (none when the elements fit the handle's own body), with no growth step and no
+    // copy of the empty payload it replaces. The header (cardinality, endpoints) is the caller's to set.
+    [[nodiscard]] static container_handle make_array_uninitialized( std::uint32_t const count ) { return make_payload_uninitialized<low_type>( container_kind::array, count ); }
+    [[nodiscard]] static container_handle make_run_uninitialized  ( std::uint32_t const count ) { return make_payload_uninitialized<run_type>( container_kind::run, count ); }
+
     // Zero-initialized word block, cardinality 0.
     [[nodiscard]] static container_handle make_bitset_zeroed() {
         auto handle{ make_bitset_uninitialized() };
@@ -636,6 +642,20 @@ public:
     }
 
 private:
+    template <typename E>
+    [[nodiscard]] static container_handle make_payload_uninitialized( container_kind const kind, std::uint32_t const count ) {
+        container_handle handle;
+        handle.kind_  = kind;
+        handle.count_ = count;
+        if ( count > inline_capacity<E> ) {
+#if FRSR_ROARING_PAYLOAD_ALLOC_STATS
+            payload_alloc_stats().grow_first.fetch_add( 1, std::memory_order_relaxed );
+#endif
+            handle.spill_to( allocate_payload( std::size_t{ count } * sizeof( E ) ), count );
+        }
+        return handle;
+    }
+
     static constexpr std::uint8_t spilled_flag          { 0x01 };
     static constexpr std::uint8_t endpoints_stale_flag  { 0x02 };
     static constexpr std::uint8_t cardinality_stale_flag{ 0x04 };

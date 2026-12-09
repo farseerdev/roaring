@@ -1071,10 +1071,8 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             if ( run_count == 0 || available() < run_count * 4U ) {
                 return false;
             }
-            container = handle_type::make_run();
-            auto view{ container.as_run() };
-            view.runs.resize_uninitialized( static_cast<std::uint32_t>( run_count ) );
-            auto * const dst{ view.runs.data() };
+            container = handle_type::make_run_uninitialized( static_cast<std::uint32_t>( run_count ) );
+            auto * const dst{ static_cast<typename handle_type::run_type *>( container.payload_data_raw() ) };
             std::uint32_t covered;
             bool touching;
             if ( !portable_decode_runs( p, run_count, dst, covered, touching ) ) {
@@ -1096,7 +1094,7 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             if ( covered != cardinality ) {
                 return false;
             }
-            view.runs.resize_uninitialized( static_cast<std::uint32_t>( written ) );
+            container.set_count( static_cast<std::uint32_t>( written ) );
             container.set_cardinality( cardinality );
             container.set_endpoints( dst[ 0 ].begin, dst[ written - 1 ].end );
         } else if ( cardinality > portable_array_max_cardinality ) {
@@ -1120,12 +1118,11 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             if ( !strictly_ascending( p, cardinality ) ) {
                 return false;
             }
-            container = handle_type::make_array();
-            auto array{ container.as_array() };
-            array.values.resize_uninitialized( cardinality );
-            std::memcpy( array.values.data(), p, std::size_t{ cardinality } * sizeof( std::uint16_t ) );
+            container = handle_type::make_array_uninitialized( cardinality );
+            std::memcpy( container.payload_data_raw(), p, std::size_t{ cardinality } * sizeof( std::uint16_t ) );
+            container.set_cardinality( cardinality );
+            container.set_endpoints( portable_get<std::uint16_t>( p ), portable_get<std::uint16_t>( p + std::size_t{ cardinality - 1U } * sizeof( std::uint16_t ) ) );
             p += std::size_t{ cardinality } * sizeof( std::uint16_t );
-            array.sync_header();
         }
         total += cardinality;
         result.chunks_.push_back( static_cast<chunk_type>( high_bits | key ), std::move( container ) );
