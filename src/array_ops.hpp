@@ -2739,7 +2739,9 @@ template <typename Layout, typename CowPolicy, bool LongStretches>
     auto const card{ static_cast<std::size_t>( arr.values.size() ) };
     std::size_t out{ 0 };
     std::size_t in { 0 };
-    auto const finish{ [ & ] {
+    // Closes the filter. It is called from the two places the walk can end, and a call to it is a visible part of a
+    // pair when the arrays are short, so it is part of the kernel's own body.
+    auto const finish{ [ & ] [[ gnu::always_inline ]] () {
         if ( !keep_matches ) {
             // past the last run: every remaining value misses
             std::memmove( base + out, base + in, ( card - in ) * sizeof( *base ) );
