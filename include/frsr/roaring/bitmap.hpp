@@ -2450,7 +2450,7 @@ private:
         // A new chunk enters the table empty and is given its value there. Where one value does not fit the handle (no
         // inline buffer) its container is given the value first, so that a failed allocation leaves no empty chunk.
         constexpr bool value_fits_handle{ handle_type::template inline_capacity<low_type> != 0 };
-        auto const with_value{ [ low ] {
+        auto const with_value{ [ low ] [[ gnu::always_inline ]] () {
             handle_type container;
             if constexpr ( !value_fits_handle ) {
                 std::ignore = detail::container_add( container, low );
@@ -2461,7 +2461,7 @@ private:
         // ra_get_index probes the same key first): the chunk of an ascending run of adds is the last one, and a
         // chunk above it is an append.
         // [croaring-ref] deps/croaring/src/roaring_array.c:ra_get_index
-        auto const append{ [ & ] {
+        auto const append{ [ & ] [[ gnu::always_inline ]] () {
             chunks_.push_back( chunk, with_value() );
             return chunks_.last();
         } };
