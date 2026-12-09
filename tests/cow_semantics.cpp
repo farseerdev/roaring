@@ -264,6 +264,54 @@ TYPED_TEST( RefcountedCow, LastOwnerFreesPayload ) {
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
 }
 
+// A container made for a payload the caller writes in full is one allocation of exactly that many elements (none while
+// they fit the handle's own body), and what is written through the payload pointer is what the container then holds.
+TYPED_TEST( RefcountedCow, AnUninitializedContainerIsOneExactAllocation ) {
+    using handle = handle_t<TypeParam>;
+    using run    = typename handle::run_type;
+    auto const live_before{ g_live_allocations.load() };
+    for ( std::uint32_t const count : { 1U, 2U, 3U, 4U, 5U, 8U, 9U, 64U, 4000U } ) {
+        {
+            auto const before{ g_total_allocations.load() };
+            auto array{ handle::make_array_uninitialized( count ) };
+            auto const allocations{ count > handle::template inline_capacity<low_type> ? 1U : 0U };
+            FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load() - before, allocations );
+            ASSERT_EQ( array.spilled(), allocations != 0 ) << count;
+            ASSERT_EQ( array.count(), count );
+            if ( array.spilled() ) {
+                EXPECT_EQ( array.template payload_capacity<low_type>(), count );
+            }
+            auto * const values{ static_cast<low_type *>( array.payload_data_raw() ) };
+            for ( std::uint32_t i{ 0 }; i < count; ++i ) { values[ i ] = static_cast<low_type>( 3U * i ); }
+            array.set_cardinality( count );
+            array.set_endpoints( values[ 0 ], values[ count - 1 ] );
+            EXPECT_EQ( array.cardinality(), count );
+            EXPECT_EQ( array.max_value(), static_cast<low_type>( 3U * ( count - 1U ) ) );
+            EXPECT_TRUE( std::as_const( array ).as_array().contains( static_cast<low_type>( 3U * ( count - 1U ) ) ) ) << count;
+            EXPECT_FALSE( std::as_const( array ).as_array().contains( static_cast<low_type>( 3U * ( count - 1U ) + 1U ) ) ) << count;
+        }
+        {
+            auto const before{ g_total_allocations.load() };
+            auto runs{ handle::make_run_uninitialized( count ) };
+            auto const allocations{ count > handle::template inline_capacity<run> ? 1U : 0U };
+            FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load() - before, allocations );
+            ASSERT_EQ( runs.spilled(), allocations != 0 ) << count;
+            ASSERT_EQ( runs.count(), count );
+            if ( runs.spilled() ) {
+                EXPECT_EQ( runs.template payload_capacity<run>(), count );
+            }
+            auto * const pairs{ static_cast<run *>( runs.payload_data_raw() ) };
+            for ( std::uint32_t i{ 0 }; i < count; ++i ) { pairs[ i ] = { static_cast<low_type>( 4U * i ), static_cast<low_type>( 4U * i + 1U ) }; }
+            runs.set_cardinality( 2U * count );
+            runs.set_endpoints( pairs[ 0 ].begin, pairs[ count - 1 ].end );
+            EXPECT_EQ( runs.cardinality(), 2U * count );
+            EXPECT_TRUE( std::as_const( runs ).as_run().contains( static_cast<low_type>( 4U * ( count - 1U ) + 1U ) ) ) << count;
+            EXPECT_FALSE( std::as_const( runs ).as_run().contains( static_cast<low_type>( 4U * ( count - 1U ) + 2U ) ) ) << count;
+        }
+    }
+    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
+}
+
 TYPED_TEST( RefcountedCow, InlinePayloadCopiesByValue ) {
     if constexpr ( FRSR_ROARING_NO_SBO ) { GTEST_SKIP() << "asserts inline-payload behaviour; FRSR_ROARING_NO_SBO deliberately removes it"; }
     low_type const values[]{ 1, 2, 3, 4 };
