@@ -24,6 +24,7 @@
 #include <bit>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #if defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
@@ -1061,7 +1062,10 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
         std::uint32_t const cardinality{ std::uint32_t{ portable_get<std::uint16_t>( descriptive + 4U * k + 2U ) } + 1U };
         bool const is_run{ has_run && ( ( std::to_integer<unsigned>( run_flags[ k / 8U ] ) >> ( k % 8U ) ) & 1U ) != 0 };
 
-        handle_type container;
+        // The container is built where it stays, in the table's next slot, which becomes an entry once it is complete (the
+        // table was given room for `count` entries above, or grows by itself); a container that fails a check is destroyed there.
+        auto * const slot{ result.chunks_.open_back() };
+        auto const refuse{ [ slot ]() noexcept { std::destroy_at( slot ); return false; } };
         if ( is_run ) {
             if ( available() < sizeof( std::uint16_t ) ) {
                 return false;
@@ -1071,12 +1075,12 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             if ( run_count == 0 || available() < run_count * 4U ) {
                 return false;
             }
-            container = handle_type::make_run_uninitialized( static_cast<std::uint32_t>( run_count ) );
+            auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_run_uninitialized( static_cast<std::uint32_t>( run_count ) ) ) };
             auto * const dst{ static_cast<typename handle_type::run_type *>( container.payload_data_raw() ) };
             std::uint32_t covered;
             bool touching;
             if ( !portable_decode_runs( p, run_count, dst, covered, touching ) ) {
-                return false;   // out of the 16-bit domain, unsorted or overlapping
+                return refuse();   // out of the 16-bit domain, unsorted or overlapping
             }
             p += run_count * 4U;
             std::size_t written{ run_count };
@@ -1090,23 +1094,23 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
                         dst[ written++ ] = dst[ r ];
                     }
                 }
+                container.set_count( static_cast<std::uint32_t>( written ) );
             }
             if ( covered != cardinality ) {
-                return false;
+                return refuse();
             }
-            container.set_count( static_cast<std::uint32_t>( written ) );
             container.set_cardinality( cardinality );
             container.set_endpoints( dst[ 0 ].begin, dst[ written - 1 ].end );
         } else if ( cardinality > portable_array_max_cardinality ) {
             if ( available() < portable_bitset_bytes ) {
                 return false;
             }
-            container = handle_type::make_bitset_uninitialized();
+            auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_bitset_uninitialized() ) };
             std::memcpy( container.payload_data_raw(), p, portable_bitset_bytes );
             p += portable_bitset_bytes;
             auto const * const words{ static_cast<std::uint64_t const *>( container.payload_data_raw() ) };
             if ( popcount_words( words, layout_type::word_count ) != cardinality ) {
-                return false;
+                return refuse();
             }
             container.set_cardinality( cardinality );
         } else {
@@ -1118,14 +1122,14 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             if ( !strictly_ascending( p, cardinality ) ) {
                 return false;
             }
-            container = handle_type::make_array_uninitialized( cardinality );
+            auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_array_uninitialized( cardinality ) ) };
             std::memcpy( container.payload_data_raw(), p, std::size_t{ cardinality } * sizeof( std::uint16_t ) );
             container.set_cardinality( cardinality );
             container.set_endpoints( portable_get<std::uint16_t>( p ), portable_get<std::uint16_t>( p + std::size_t{ cardinality - 1U } * sizeof( std::uint16_t ) ) );
             p += std::size_t{ cardinality } * sizeof( std::uint16_t );
         }
         total += cardinality;
-        result.chunks_.push_back( static_cast<chunk_type>( high_bits | key ), std::move( container ) );
+        result.chunks_.commit_back( static_cast<chunk_type>( high_bits | key ) );
     }
     cursor = p;
     return true;

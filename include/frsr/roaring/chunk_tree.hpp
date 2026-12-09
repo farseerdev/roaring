@@ -352,6 +352,17 @@ public:
     // be empty and last until then); opening again without committing hands back the same slot.
     // `moved` tells whether the existing entries moved to make room.
     [[nodiscard]] Handle * open_back( bool & moved ) {
+        if ( tail_ != nullptr ) [[likely]] {
+            auto & hd{ head( tail_ ) };
+            if ( hd.size < hd.cap ) [[likely]] {   // room in the last leaf: the slot is the one after its last entry
+                moved = false;
+                return &slot_at( tail_, hd.size );
+            }
+        }
+        return open_back_in_new_leaf( moved );
+    }
+    // open_back() of a tree that is empty or whose last leaf is full.
+    [[nodiscard, gnu::noinline]] Handle * open_back_in_new_leaf( bool & moved ) {
         moved = false;
         if ( root_ == nullptr ) {
             root_ = tail_ = make_leaf( 4 );
