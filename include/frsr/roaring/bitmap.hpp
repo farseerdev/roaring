@@ -1273,7 +1273,7 @@ public:
     // *this is only read and matched results are appended to *out (intersect_into).
     // bit_andnot keeps unmatched left chunks; bit_and drops them (and early-outs
     // once the right side is exhausted). Materializing bit_andnot is unsupported
-    // (no caller; the arr\arr arm below is in-place only).
+    // (no caller; the array-by-array arm is in-place only).
     // `Form` is the form of a run container minus an array, for bit_andnot (see detail::difference_form); no other
     // operation reads it.
     template <detail::set_operation Op, bool InPlace, detail::difference_form Form = detail::difference_form::reference>
@@ -2260,6 +2260,10 @@ private:
     [[nodiscard]] static handle_type make_container_from_words_for_policy(
         detail::word_array<layout_type> const & words
     );
+
+    // The state of a merge walk and what it does with a matched pair of chunks (defined with combine()).
+    template <detail::set_operation Op, bool InPlace, detail::difference_form Form>
+    class combine_walk;
 
     template <detail::difference_form Form = detail::difference_form::reference>
     [[nodiscard]] static handle_type combine_containers_for_policy(

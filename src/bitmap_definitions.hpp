@@ -798,6 +798,539 @@ void FRSR_ROARING_BITMAP::settle_bitset_cardinality( handle_type & slot ) noexce
     }
 }
 
+// The state of one pass of the in-place or materializing merge walk of combine(), and what it does with a pair of chunks
+// that hold the same key. The walk itself (the cursors, the keys, the chunks only one side holds) stays in combine() with
+// its cursors in registers; a matched pair is handed to pair(), which picks the arm for the kinds of the two containers.
+// Every arm is a function of its own that takes what it reads and writes as arguments, so that the walk's frame holds
+// the state of none of them.
+FRSR_ROARING_BITMAP_TEMPLATE
+template <detail::set_operation Op, bool InPlace, detail::difference_form Form>
+class FRSR_ROARING_BITMAP::combine_walk {
+public:
+    using cursor = typename chunk_store_type::cursor;
+
+    static constexpr auto op                 { Op };
+    static constexpr auto in_place           { InPlace };
+    static constexpr auto keep_unmatched_left{ Op == detail::set_operation::bit_andnot };
+
+    // `result` is the bitmap the combined containers go to: `self` when the walk rewrites it in place.
+    combine_walk( bitmap & self, bitmap & result ) : rewrite{ self.chunks_ }, result_{ &result } {}
+    combine_walk( combine_walk const & ) = delete;
+
+    // The in-place rewrite of the walked bitmap's own table (see chunk_store::rewriter).
+    typename chunk_store_type::rewriter rewrite;
+
+    // Combines the pair of containers that hold the key `left_key`: `left_container` is the walked bitmap's, at `left`.
+    // One arm for each pair of container kinds, chosen by a switch on the pair as the reference does; each arm is a function
+    // of its own, so that the walk's frame holds none of their state. A pair that no arm is written for is built by generic().
+    void pair( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {
+        if constexpr ( in_place && keep_unmatched_left ) {
+            result_->size_ -= detail::container_size( left_container );
+        }
+#if FRSR_ROARING_COMBINE_STATS
+        detail::combine_stats().record_pair( left_container, right_container, op );
+#endif
+        // A shared left payload is never mutated in place: cloning it only to
+        // overwrite the clone costs a full payload copy on top of the kernel,
+        // where computing straight into a fresh result costs the kernel alone.
+        // So the in-place kernels run only when we are the sole holder,
+        // and a shared left container takes the materializing arm for its pair —
+        // emitted into our own table exactly as the materializing arms already
+        // do in in-place mode. This is the rule CRoaring applies to a
+        // SHARED_CONTAINER_TYPE operand (container_and rather than container_iand).
+        bool const mutate_left{ in_place && left_container.payload_is_unshared() };
+        using detail::container_kind;
+        constexpr auto pair_of{ []( container_kind const left_kind, container_kind const right_kind ) constexpr noexcept {
+            return static_cast<unsigned>( left_kind ) * 3U + static_cast<unsigned>( right_kind );
+        } };
+        switch ( pair_of( left_container.kind(), right_container.kind() ) ) {
+            case pair_of( container_kind::array, container_kind::array ):
+                array_array( left, left_key, left_container, right_container, mutate_left );
+                return;
+            case pair_of( container_kind::bitset, container_kind::bitset ):
+                bitset_bitset( left, left_key, left_container, right_container, mutate_left );
+                return;
+            case pair_of( container_kind::array, container_kind::bitset ):
+                if ( mutate_left ) {
+                    array_bitset_filter_inplace( left, left_container, right_container );
+                } else {
+                    array_bitset_into( left_key, left_container, right_container );
+                }
+                return;
+            case pair_of( container_kind::bitset, container_kind::array ):
+                if constexpr ( op == detail::set_operation::bit_and ) {
+                    array_bitset_into( left_key, right_container, left_container );
+                    return;
+                } else if ( mutate_left ) {
+                    bitset_minus_array_inplace( left, left_container, right_container );
+                    return;
+                }
+                break;
+            case pair_of( container_kind::array, container_kind::run ):
+                if ( mutate_left ) {
+                    array_run_filter_inplace( left, left_container, right_container );
+                    return;
+                }
+                if constexpr ( op == detail::set_operation::bit_and ) {
+                    array_run_into( left_key, left_container, right_container );
+                    return;
+                }
+                break;
+            case pair_of( container_kind::run, container_kind::array ):
+                if constexpr ( op == detail::set_operation::bit_and ) {
+                    array_run_into( left_key, right_container, left_container );
+                    return;
+                }
+                break;
+            case pair_of( container_kind::run, container_kind::run ):
+                if constexpr ( op == detail::set_operation::bit_and ) {
+                    run_run( left_key, left_container, right_container );
+                    return;
+                }
+                break;
+            case pair_of( container_kind::bitset, container_kind::run ):
+                if constexpr ( op == detail::set_operation::bit_and ) {
+                    bitset_and_run( left, left_key, left_container, right_container, mutate_left );
+                    return;
+                } else if ( mutate_left ) {
+                    bitset_minus_run_inplace( left, left_container, right_container );
+                    return;
+                }
+                break;
+            case pair_of( container_kind::run, container_kind::bitset ):
+                if constexpr ( op == detail::set_operation::bit_and ) {
+                    run_bitset_and( left_key, left_container, right_container );
+                    return;
+                }
+                break;
+        }
+        generic( left_key, left_container, right_container );
+    }
+
+private:
+    // The walk's one rule for the kind of a result: a difference leaves no bitset
+    // an array can hold (the reference's rule — its andnot kernels return an
+    // array below the limit), demoted spine-side so the vacated payload is
+    // retired for take_retired reuse. An intersection's bitsets are NOT demoted
+    // (measured): the in-place fold walk is where the run-heavy witness's
+    // AND-fold accumulator lives — demoting it to array cost ~12% regardless of
+    // threshold or run∩bitset exemption (the demoted accumulator loses the dense
+    // arms for every subsequent fold pair). Subtraction traffic is not
+    // fold-accumulator traffic. emit() applies it to every result it stores;
+    // an arm that changes the left container where it lies applies it before
+    // keeping the slot.
+    void settle( handle_type & container ) {
+        if constexpr ( op == detail::set_operation::bit_andnot ) {
+            demote_sparse_bitset( container, result_->chunks_ );
+        }
+    }
+
+    // Store a finished result container for the current left_key. In-place mode
+    // rewrites the already-consumed prefix of our own chunk table; materializing
+    // mode appends to the (pre-reserved) destination.
+    void emit( chunk_type const key, handle_type && container, size_type const count ) {
+        settle( container );
+#if FRSR_ROARING_COMBINE_STATS
+        detail::combine_stats().record_result( container );
+#endif
+        result_->size_ += count;
+        if ( in_place ) {
+            // Retire (not free) the consumed slot being overwritten: its
+            // payload becomes the next pair's / next call's result buffer
+            // via take_retired (scratch-reuse path).
+            rewrite.put( key, std::move( container ) );
+        } else {
+            result_->chunks_.push_back( key, std::move( container ) );
+        }
+    }
+
+    // A result container an arm fills itself (rather than receiving one by
+    // value from a helper) is built where it can stay. Materializing mode builds
+    // it in the destination's next slot — intersect_into reserved one per
+    // possible match — and commits it where it lies. In-place mode cannot: its
+    // destination slot may be the very operand the kernel is reading, so it
+    // builds in `staged_` and emit() moves the finished result into the
+    // rewritten prefix. An opened slot stays put until committed, since nothing
+    // appends to the destination's live table in between (retire() and
+    // demote_sparse_bitset() push only to its retired table). `staged_` owns no
+    // payload while no result is open, so it is bare storage: each opened result
+    // constructs a handle in it, and none is ever destroyed there (a committed
+    // result is moved out and an abandoned one emptied), which keeps a handle
+    // construction and destruction off every call that opens no result.
+    union staged_storage {
+        handle_type handle;
+        staged_storage() noexcept {}
+        ~staged_storage() {}
+    };
+
+    // Owns the result under construction until commit_result() hands it on.
+    // Leaving scope uncommitted (an empty result, or a kernel whose payload
+    // growth threw) empties it, so no payload is left in a slot past the
+    // destination's size, nor in `staged_`.
+    struct result_under_construction {
+        handle_type * handle;
+        explicit result_under_construction( handle_type & result ) noexcept : handle{ &result } {}
+        result_under_construction( result_under_construction const & ) = delete;
+        ~result_under_construction() noexcept {
+            if ( handle != nullptr ) { *handle = handle_type{}; }
+        }
+    };
+
+    [[nodiscard]] result_under_construction open_result( detail::container_kind const kind ) {
+        return result_under_construction{ result_->chunks_.take_retired_into( in_place ? &staged_.handle : result_->chunks_.open_back(), kind ) };
+    }
+
+    void commit_result( chunk_type const key, result_under_construction & result, size_type const count ) {
+        if ( in_place ) {
+            emit( key, std::move( *result.handle ), count );
+        } else {
+#if FRSR_ROARING_COMBINE_STATS
+            detail::combine_stats().record_result( *result.handle );
+#endif
+            result_->size_ += count;
+            result_->chunks_.commit_back( key );
+        }
+        result.handle = nullptr;
+    }
+
+    [[ gnu::noinline ]] void run_run( chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {
+        auto const & lhs{ std::as_const( left_container ) };
+        // A full-domain side leaves the other: share its payload.
+        if ( detail::container_is_known_full<layout_type, CowPolicy>( lhs ) ) {
+            if ( auto const count{ static_cast<size_type>( detail::container_size( right_container ) ) }; count != 0 ) {
+                emit( left_key, handle_type{ right_container }, count );
+            }
+            return;
+        }
+        if ( detail::container_is_known_full<layout_type, CowPolicy>( right_container ) ) {
+            if ( auto const count{ static_cast<size_type>( detail::container_size( lhs ) ) }; count != 0 ) {
+                emit( left_key, handle_type{ lhs }, count );
+            }
+            return;
+        }
+        // A retired payload is offered by kind, and only the array and bitset kinds are
+        // parked, so a run result starts from an empty run handle.
+        result_under_construction result{ *std::construct_at( in_place ? &staged_.handle : result_->chunks_.open_back(), handle_type::make_run() ) };
+        auto result_run{ result.handle->as_run() };
+        auto const cardinality{ detail::intersect_run_run_into<layout_type>( lhs.as_run(), right_container.as_run(), result_run.runs ) };
+        if ( cardinality == 0 ) {
+            return;
+        }
+        auto const run_count{ result_run.runs.size() };
+        auto const run_bytes{ run_count * sizeof( typename detail::run_container<layout_type>::run ) };
+        auto const array_bytes{ cardinality * sizeof( typename layout_type::low_type ) };
+        constexpr auto bitset_bytes{ layout_type::word_count * sizeof( std::uint64_t ) };
+        if ( run_bytes <= array_bytes && !( cardinality >= array_to_bitset_threshold && bitset_bytes <= run_bytes ) ) {
+            result.handle->set_cardinality( static_cast<std::uint32_t>( cardinality ) );
+            result.handle->set_endpoints( result_run.runs.front().begin, result_run.runs.back().end );
+            commit_result( left_key, result, static_cast<size_type>( cardinality ) );
+            return;
+        }
+        // The runs are not the smallest form: the size decision the other run results
+        // take, over the runs just written.
+        detail::run_container<layout_type> merged;
+        merged.runs.reserve( static_cast<std::uint32_t>( run_count ) );
+        for ( auto const & current : std::as_const( result_run.runs ) ) { merged.runs.push_back( current ); }
+        merged.cardinality = static_cast<typename detail::run_container<layout_type>::cardinality_type>( cardinality );
+        *result.handle = handle_type{};
+        result.handle = nullptr;  // the slot is free for the emit below
+        emit( left_key, detail::make_container_from_runs<layout_type, CowPolicy>( std::move( merged ), array_to_bitset_threshold ), static_cast<size_type>( cardinality ) );
+    }
+
+    [[ gnu::noinline ]] void run_bitset_and( chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {   // outlined: see the arm above
+        auto const & run_side   { left_container.holds_run() ? std::as_const( left_container ) : right_container };
+        auto const & bitset_side{ left_container.holds_run() ? right_container : std::as_const( left_container ) };
+        auto container{ intersect_run_bitset_by_coverage( run_side, bitset_side, result_->chunks_ ) };
+        if ( auto const container_count{ detail::container_size( container ) }; container_count != 0 ) {
+            emit( left_key, std::move( container ), container_count );
+        }
+    }
+
+    [[ gnu::noinline ]] void bitset_minus_array_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {   // outlined: see the array∩run arm above
+        auto left_bitset{ left_container.as_bitset() };
+        detail::difference_bitset_array_inplace<layout_type>( left_bitset, right_container.as_array() );
+        if ( auto const count{ left_bitset.size() }; count != 0 ) {
+            settle( left_container );
+            result_->size_ += count;
+            rewrite.keep( left );
+        }
+    }
+
+    [[ gnu::noinline ]] void bitset_minus_run_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {   // outlined: see the array∩run arm above
+        auto left_bitset{ left_container.as_bitset() };
+        detail::apply_runs_to_bitset_inplace<false, layout_type>( left_bitset, right_container.as_run() );
+        if ( auto const count{ left_bitset.size() }; count != 0 ) {
+            settle( left_container );
+            result_->size_ += count;
+            rewrite.keep( left );
+        }
+    }
+
+    [[ gnu::noinline ]] void array_array( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container, bool const mutate_left ) {
+        // The materializing arm below needs min(|la|,|ra|) + one SIMD vector of
+        // result capacity. When the recycled scratch cannot hold that, it has to
+        // GROW the payload — an allocation per pair, which at small container
+        // cardinalities costs far more than the whole intersection. The in-place
+        // kernel writes the result into the left slot's own payload, needs no
+        // result buffer at all, and so is taken exactly in that case; when the
+        // recycled buffer already fits, the materializing arm is the cheaper of
+        // the two (it stores matches straight out instead of through the
+        // overwrite-hazard staging the in-place kernel must use).
+        // [croaring-ref] deps/croaring/src/array_util.c:intersect_vector16_inplace
+        // The in-place kernel pays a fixed per-block staging overhead (it cannot
+        // store matches straight into a payload it is still reading), so it only
+        // repays the avoided allocation while the blocks are few: measured, it
+        // wins by ~30% at 64-element operands and loses by ~30% at ~1000.
+        auto const intersect_result_count{ std::min( left_container.count(), right_container.count() ) };
+        if ( op == detail::set_operation::bit_and && mutate_left &&
+             intersect_result_count <= detail::kInplaceIntersectMaxElements &&
+             result_->chunks_.retired_capacity( detail::container_kind::array ) < intersect_result_count + 8U ) {
+            detail::intersect_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+            if ( auto const count{ detail::container_size( left_container ) }; count != 0 ) {
+                result_->size_ += count;
+                rewrite.keep( left );
+            }
+        } else if ( op == detail::set_operation::bit_and ) {
+            // Intersect directly into a fresh result array's storage: array∩array
+            // is always an array (|result| ≤ min(|la|,|ra|) < bitset threshold).
+            // A fresh handle is mandatory anyway — the SIMD kernels store full
+            // vectors past the true count, so the result cannot alias the input —
+            // and writing it inline skips the reusable-scratch buffer plus the
+            // scratch→container copy (CRoaring likewise writes the result inline).
+            // std::as_const avoids an unneeded write-barrier clone under a
+            // refcounted CowPolicy. Seeding from a retired scratch slot makes
+            // the inline write land in a reused payload (scratch-reuse path).
+            auto result{ open_result( detail::container_kind::array ) };
+            auto result_array{ result.handle->as_array() };
+            detail::combine_array_array_into<layout_type>(
+                std::as_const( left_container ).as_array(),
+                right_container.as_array(),
+                detail::set_operation::bit_and,
+                result_array.values
+            );
+            if ( !result_array.values.empty() ) {
+                result_array.sync_header();
+                auto const count{ static_cast<size_type>( result_array.values.size() ) };
+                commit_result( left_key, result, count );
+            }
+        } else if ( mutate_left ) {
+            detail::difference_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+            if ( left_container.count() != 0 ) {
+                auto container{ make_fast_container( std::move( left_container ) ) };
+                emit( left_key, std::move( container ), detail::container_size( container ) );
+            }
+        } else {
+            // array \ array with a shared left payload: write the survivors into
+            // a fresh handle (what difference_into does for every pair).
+            auto result{ open_result( detail::container_kind::array ) };
+            auto result_array{ result.handle->as_array() };
+            detail::difference_array_array_to_vector<layout_type>(
+                std::as_const( left_container ).as_array(),
+                right_container.as_array(),
+                result_array.values
+            );
+            if ( !result_array.values.empty() ) {
+                result_array.sync_header();
+                auto const count{ static_cast<size_type>( result_array.values.size() ) };
+                commit_result( left_key, result, count );
+            }
+        }
+    }
+
+    [[ gnu::noinline ]] void bitset_bitset( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container, bool const mutate_left ) {
+        if ( mutate_left ) {
+            auto left_bitset{ left_container.as_bitset() };
+            detail::combine_bitset_bitset_inplace<layout_type>( left_bitset, right_container.as_bitset(), op );
+            if ( auto const count{ left_bitset.size() }; count != 0 ) {
+                settle( left_container );
+                result_->size_ += count;
+                rewrite.keep( left );
+            }
+        } else {
+            // Direct-init (not assignment into a pre-declared handle): the prvalue
+            // return is elided straight into `container`, halving the
+            // copy_fields_from traffic vs move-assigning into an already-live handle.
+            auto container{ [ & ]() -> handle_type {
+                // Opt-in (tuning.hpp): a materializing AND counts the common bits first and, below the
+                // array limit, extracts them straight from the operands' words, as the reference does,
+                // instead of writing an intermediate bitset. The in-place walk keeps its accumulators.
+                if constexpr ( detail::kAndDemotesSparseBitsets ) {
+                    if ( !in_place && op == detail::set_operation::bit_and ) {
+                        auto const left_bitset { std::as_const( left_container ).as_bitset() };
+                        auto const right_bitset{ right_container.as_bitset() };
+                        auto const cardinality { detail::and_popcount_words( left_bitset.words.begin(), right_bitset.words.begin(), left_bitset.words.size() ) };
+                        if ( cardinality < array_to_bitset_threshold ) {
+                            auto array{ detail::intersect_bitset_bitset_to_array<layout_type, CowPolicy>(
+                                left_bitset, right_bitset, cardinality, result_->chunks_.take_retired( detail::container_kind::array )
+                            ) };
+                            if constexpr ( uses_default_container_set ) {
+                                return array;
+                            } else {
+                                return optimize_container_for_policy( std::move( array ) );
+                            }
+                        }
+                    }
+                }
+                return combine_bitset_bitset_for_policy(
+                    std::as_const( left_container ).as_bitset(),
+                    right_container.as_bitset(),
+                    op,
+                    result_->chunks_.take_retired( detail::container_kind::bitset )
+                );
+            }() };
+            if ( auto const bitset_size{ detail::container_size( container ) }; bitset_size != 0 ) {
+                emit( left_key, std::move( container ), bitset_size );
+            }
+        }
+    }
+
+    // The two arms that filter our own array in place are short and are the common pairs of the in-place walks over
+    // mixed containers, so they are left to the inliner: a call to either would be a visible part of the pair.
+    void array_bitset_filter_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {
+        // In-place array∩bitset / array\bitset: the result is a subset of our
+        // own array payload, so filter it in place instead of building a fresh
+        // container through combine_containers. The mutable as_array() write
+        // barrier keeps this alloc-free when we are the sole referent (rc == 1,
+        // the common case for an accumulator after its first combine); a shared
+        // array clones once — the same one allocation the generic path would
+        // pay — then compacts. Result ⊆ the array ⇒ always still an array, so
+        // no representation re-decision (deferred to optimize(), exactly as the
+        // bitset_bitset defers). Mirrors that arm's slot handling;
+        // only the kernel (and the filter polarity, keyed off op) differs.
+        // (Materializing mode must not mutate *this — it takes the generic arm.)
+        // mutate_left has already established sole ownership, so the payload
+        // is written without a second write-barrier test; and a filter that
+        // drops nothing leaves the same set, whose header is still exact.
+        auto left_array{ detail::as_array_already_private( left_container ) };
+        auto const unfiltered_count{ left_array.values.size() };
+        detail::filter_array_bitset_inplace<layout_type>( left_array, right_container.as_bitset(), op == detail::set_operation::bit_and );
+        if ( !left_array.values.empty() ) {
+            if ( left_array.values.size() != unfiltered_count ) {
+                left_array.sync_header();
+            }
+            result_->size_ += left_array.values.size();
+            rewrite.keep( left );
+        }
+    }
+
+    void array_run_filter_inplace( cursor const left, handle_type & left_container, handle_type const & right_container ) {
+        // In-place array∩run / array\run: same contract as
+        // array_bitset_filter_inplace (result ⊆ our own array payload — compact in
+        // place, alloc-free at rc == 1, always still an array). Without
+        // this arm every RUN-involved pair falls through to the generic
+        // combine_containers visit machinery, whose per-pair dispatch +
+        // scratch + representation re-decision dominates N-way-AND-fold
+        // shapes over run-encoded (storage-optimize()d) operands.
+        auto left_array{ left_container.as_array() };
+        detail::filter_array_run_inplace<layout_type>( left_array, right_container.as_run(), op == detail::set_operation::bit_and );
+        if ( !left_array.values.empty() ) {
+            left_array.sync_header();
+            result_->size_ += left_array.values.size();
+            rewrite.keep( left );
+        }
+    }
+
+    [[ gnu::noinline ]] void array_bitset_into( chunk_type const left_key, handle_type const & array_side, handle_type const & bitset_side ) {
+        // Materializing array∩bitset (either orientation — the in-place
+        // left-array case is array_bitset_filter_inplace's):
+        // the result is an array ⊆ the array side, so write it inline into a
+        // fresh handle, CRoaring-style, instead of paying the generic
+        // visit/variant dispatch plus representation re-decision of
+        // combine_containers (the dominant per-pair overhead in profiles).
+        // Saturated bitset (its header keeps an exact count, see
+        // bitset_ops.hpp's repair note): the intersection IS the array
+        // side — share it via a CoW handle copy instead of probing every
+        // key against all-ones words (the all-survive regime is the
+        // filter kernel's slowest — store-to-load aliasing on the
+        // coinciding cursors). Same shape as the full-domain-run test of array_run_into.
+        if ( op == detail::set_operation::bit_and && detail::container_is_known_full<layout_type, CowPolicy>( bitset_side ) ) {
+            if ( auto const count{ static_cast<size_type>( array_side.as_array().values.size() ) }; count != 0 ) {
+                emit( left_key, handle_type{ array_side }, count );
+            }
+            return;
+        }
+        auto result{ open_result( detail::container_kind::array ) };
+        auto result_array{ result.handle->as_array() };
+        detail::filter_array_bitset_into<layout_type>(
+            array_side.as_array(),
+            bitset_side.as_bitset(),
+            op == detail::set_operation::bit_and,
+            result_array.values
+        );
+        if ( !result_array.values.empty() ) {
+            result_array.sync_header();
+            auto const count{ static_cast<size_type>( result_array.values.size() ) };
+            commit_result( left_key, result, count );
+        }
+    }
+
+    // array-side ∩ run-side (the run on either side; an in-place left array is array_run_filter_inplace's): the result is
+    // an array ⊆ the array side — written inline into a fresh/retired handle instead of paying the generic visit dispatch +
+    // scratch + representation re-decision. This is the dominant fold pair when the ACCUMULATOR is run-encoded (a shallow
+    // copy of a storage-optimize()d bitmap, a downstream N-way AND fold seed): run-left probe counts ran ~30x the
+    // array-left ones on the run-heavy witness model. Both sides are only read (std::as_const), so a shared left
+    // container needs no clone. Kept out of the walk's body: it is cold for array/bitset-dominated workloads, where
+    // keeping it inline cost the bitset-heavy witness ~4% (spine i-cache footprint), the same mechanism as the AVX-512
+    // in-place dispatch finding in bitset_ops.hpp.
+    [[ gnu::noinline ]] void array_run_into( chunk_type const left_key, handle_type const & array_side, handle_type const & run_side ) {
+        // Full-domain run (a storage-optimize()d saturated chunk — the common accumulator seed): the intersection IS the
+        // array side, so share its payload via a CoW handle copy instead of galloping and memcpy-ing it into a fresh
+        // container (CRoaring clones here; the CoW copy is strictly cheaper). Mirrors intersect_run_run's is_full fast path
+        // and the saturated-bitset arm of array_bitset_into.
+        if ( detail::container_is_known_full<layout_type, CowPolicy>( run_side ) ) {
+            if ( auto const count{ static_cast<size_type>( array_side.as_array().values.size() ) }; count != 0 ) {
+                emit( left_key, handle_type{ array_side }, count );
+            }
+            return;
+        }
+        auto result{ open_result( detail::container_kind::array ) };
+        auto result_array{ result.handle->as_array() };
+        detail::filter_array_run_into<layout_type>( array_side.as_array(), run_side.as_run(), result_array.values );
+        if ( !result_array.values.empty() ) {
+            result_array.sync_header();
+            auto const count{ static_cast<size_type>( result_array.values.size() ) };
+            commit_result( left_key, result, count );
+        }
+    }
+
+    // bitset ∩ run
+    [[ gnu::noinline ]] void bitset_and_run( cursor const left, chunk_type const left_key, handle_type & left_container, handle_type const & right_container, bool const mutate_left ) {
+        if ( uses_default_container_set && mutate_left ) {
+            // In-place bitset∩run, where run_bitset_and would begin by copying the bitset into a block of
+            // its own (the forms that do): the bits outside the runs are cleared in our own 8 KB block instead, and
+            // the result stays a bitset, as bitset_bitset leaves it.
+            // [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:run_bitset_container_intersection
+            auto const form{ detail::run_bitset_form_of<layout_type>( right_container.as_run().runs.size(), detail::container_size( right_container ), array_to_bitset_threshold ) };
+            if ( form == detail::run_bitset_form::dense_runs || form == detail::run_bitset_form::clone_and_recount ) {
+                auto left_bitset{ left_container.as_bitset() };
+                detail::intersect_bitset_runs_inplace<layout_type>( left_bitset, right_container.as_run(), form == detail::run_bitset_form::dense_runs );
+                if ( auto const count{ left_bitset.size() }; count != 0 ) {
+                    result_->size_ += count;
+                    rewrite.keep( left );
+                }
+                return;
+            }
+        }
+        run_bitset_and( left_key, left_container, right_container );
+    }
+
+    // Whatever no other arm takes: the pair is combined into a container of its own, by the visit over the kinds.
+    [[ gnu::noinline ]] void generic( chunk_type const left_key, handle_type & left_container, handle_type const & right_container ) {
+        auto container{ combine_containers_for_policy<Form>(
+            left_container,
+            right_container,
+            op
+        ) };
+        auto const container_size{ detail::container_size( container ) };
+        if ( container_size != 0 ) {
+            emit( left_key, std::move( container ), container_size );
+        }
+    }
+
+    bitmap *       result_;
+    staged_storage staged_;
+};
+
 FRSR_ROARING_BITMAP_TEMPLATE
 template <detail::set_operation Op, bool InPlace, detail::difference_form Form>
 auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) -> bitmap & {
@@ -815,100 +1348,19 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
 #endif
     assert( ( in_place || !keep_unmatched_left ) && "materializing subtract has no caller/arm" );
 
-    typename chunk_store_type::rewriter rewrite{ chunks_ };
+    combine_walk<Op, InPlace, Form> walk{ *this, in_place ? *this : *out };
     auto left{ chunks_.begin() };
     auto right{ other.chunks_.begin() };
     // A walk that keeps the chunks the other side does not hold keeps their count too: it takes each chunk it
     // meets out of the count and puts back what remains, and reads nothing of the others. A walk that drops them
     // counts what it keeps.
     if ( in_place && !keep_unmatched_left ) { size_ = 0; }
-    auto & result_size { in_place ? size_    : out->size_    };
-    auto & result_chunks{ in_place ? chunks_ : out->chunks_ };
     if ( !in_place ) {
         // One slot per possible match (chunk keys are unique on both sides): result
         // containers are built in their destination slots (chunk_store::open_back),
         // which must not relocate.
-        result_chunks.reserve( std::min( chunks_.size(), other.chunks_.size() ) );
+        out->chunks_.reserve( std::min( chunks_.size(), other.chunks_.size() ) );
     }
-    // The walk's one rule for the kind of a result: a difference leaves no bitset
-    // an array can hold (the reference's rule — its andnot kernels return an
-    // array below the limit), demoted spine-side so the vacated payload is
-    // retired for take_retired reuse. An intersection's bitsets are NOT demoted
-    // (measured): the in-place fold walk is where the run-heavy witness's
-    // AND-fold accumulator lives — demoting it to array cost ~12% regardless of
-    // threshold or run∩bitset exemption (the demoted accumulator loses the dense
-    // arms for every subsequent fold pair). Subtraction traffic is not
-    // fold-accumulator traffic. emit() applies it to every result it stores;
-    // an arm that changes the left container where it lies applies it before
-    // keeping the slot.
-    auto const settle{ [&]( handle_type & container ) {
-        if constexpr ( op == detail::set_operation::bit_andnot ) {
-            demote_sparse_bitset( container, result_chunks );
-        }
-    } };
-    // Store a finished result container for the current left_key. In-place mode
-    // rewrites the already-consumed prefix of our own chunk table; materializing
-    // mode appends to the (pre-reserved) destination.
-    auto const emit{ [&]( auto const key, handle_type && container, size_type const count ) {
-        settle( container );
-#if FRSR_ROARING_COMBINE_STATS
-        detail::combine_stats().record_result( container );
-#endif
-        result_size += count;
-        if ( in_place ) {
-            // Retire (not free) the consumed slot being overwritten: its
-            // payload becomes the next pair's / next call's result buffer
-            // via take_retired (scratch-reuse path).
-            rewrite.put( key, std::move( container ) );
-        } else {
-            result_chunks.push_back( key, std::move( container ) );
-        }
-    } };
-    // A result container an arm fills itself (rather than receiving one by
-    // value from a helper) is built where it can stay. Materializing mode builds
-    // it in the destination's next slot — intersect_into reserved one per
-    // possible match — and commits it where it lies. In-place mode cannot: its
-    // destination slot may be the very operand the kernel is reading, so it
-    // builds in `staged` and emit() moves the finished result into the
-    // rewritten prefix. An opened slot stays put until committed, since nothing
-    // appends to the destination's live table in between (retire() and
-    // demote_sparse_bitset() push only to its retired table). `staged` owns no
-    // payload while no result is open, so it is bare storage: each opened result
-    // constructs a handle in it, and none is ever destroyed there (a committed
-    // result is moved out and an abandoned one emptied), which keeps a handle
-    // construction and destruction off every call that opens no result.
-    union staged_storage {
-        handle_type handle;
-        staged_storage() noexcept {}
-        ~staged_storage() {}
-    } staged;
-    // Owns the result under construction until commit_result() hands it on.
-    // Leaving scope uncommitted (an empty result, or a kernel whose payload
-    // growth threw) empties it, so no payload is left in a slot past the
-    // destination's size, nor in `staged`.
-    struct result_under_construction {
-        handle_type * handle;
-        explicit result_under_construction( handle_type & result ) noexcept : handle{ &result } {}
-        result_under_construction( result_under_construction const & ) = delete;
-        ~result_under_construction() noexcept {
-            if ( handle != nullptr ) { *handle = handle_type{}; }
-        }
-    };
-    auto const open_result{ [&]( detail::container_kind const kind ) {
-        return result_under_construction{ result_chunks.take_retired_into( in_place ? &staged.handle : result_chunks.open_back(), kind ) };
-    } };
-    auto const commit_result{ [&]( auto const key, result_under_construction & result, size_type const count ) {
-        if ( in_place ) {
-            emit( key, std::move( *result.handle ), count );
-        } else {
-#if FRSR_ROARING_COMBINE_STATS
-            detail::combine_stats().record_result( *result.handle );
-#endif
-            result_size += count;
-            result_chunks.commit_back( key );
-        }
-        result.handle = nullptr;
-    } };
 
     try {
         while ( left != chunks_.end() ) {
@@ -927,13 +1379,13 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
                 }
                 if ( right == other.chunks_.end() ) {
                     // bit_andnot: nothing to the right can match — the remainder stays as it is.
-                    rewrite.keep_rest( left );
+                    walk.rewrite.keep_rest( left );
                     break;
                 }
                 // bit_andnot: the chunks below the other side's next key stay as they are, however many they are:
                 // the walk gallops to that key instead of meeting them one by one.
                 auto const next{ chunks_.lower_bound( other.chunks_.key( right ), left ) };
-                rewrite.keep_until( left, next );
+                walk.rewrite.keep_until( left, next );
                 left = next;
                 continue;
             }
@@ -941,413 +1393,7 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
             // The materializing form reads this bitmap only (a const one, reached through intersect_into), whose table may
             // be shared: it is read through the const table, and none of the arms that write it runs.
             auto       & left_container { InPlace || !table_sharing ? chunks_.slot( left ) : const_cast<handle_type &>( std::as_const( chunks_ ).slot( left ) ) };
-            auto const & right_container{ other.chunks_.slot( right ) };
-            if constexpr ( in_place && keep_unmatched_left ) {
-                size_ -= detail::container_size( left_container );
-            }
-    #if FRSR_ROARING_COMBINE_STATS
-            detail::combine_stats().record_pair( left_container, right_container, op );
-    #endif
-            // A shared left payload is never mutated in place: cloning it only to
-            // overwrite the clone costs a full payload copy on top of the kernel,
-            // where computing straight into a fresh result costs the kernel alone.
-            // So the in-place kernels below run only when we are the sole holder,
-            // and a shared left container takes the materializing arm for its pair —
-            // emitted into our own table exactly as the materializing arms already
-            // do in in-place mode. This is the rule CRoaring applies to a
-            // SHARED_CONTAINER_TYPE operand (container_and rather than container_iand).
-            bool const mutate_left{ in_place && left_container.payload_is_unshared() };
-            if ( left_container.holds_array() && right_container.holds_array() ) {
-                // The materializing arm below needs min(|la|,|ra|) + one SIMD vector of
-                // result capacity. When the recycled scratch cannot hold that, it has to
-                // GROW the payload — an allocation per pair, which at small container
-                // cardinalities costs far more than the whole intersection. The in-place
-                // kernel writes the result into the left slot's own payload, needs no
-                // result buffer at all, and so is taken exactly in that case; when the
-                // recycled buffer already fits, the materializing arm is the cheaper of
-                // the two (it stores matches straight out instead of through the
-                // overwrite-hazard staging the in-place kernel must use).
-                // [croaring-ref] deps/croaring/src/array_util.c:intersect_vector16_inplace
-                // The in-place kernel pays a fixed per-block staging overhead (it cannot
-                // store matches straight into a payload it is still reading), so it only
-                // repays the avoided allocation while the blocks are few: measured, it
-                // wins by ~30% at 64-element operands and loses by ~30% at ~1000.
-                auto const intersect_result_count{ std::min( left_container.count(), right_container.count() ) };
-                if ( op == detail::set_operation::bit_and && mutate_left &&
-                     intersect_result_count <= detail::kInplaceIntersectMaxElements &&
-                     result_chunks.retired_capacity( detail::container_kind::array ) < intersect_result_count + 8U ) {
-                    detail::intersect_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
-                    if ( auto const count{ detail::container_size( left_container ) }; count != 0 ) {
-                        size_ += count;
-                        rewrite.keep( left );
-                    }
-                } else if ( op == detail::set_operation::bit_and ) {
-                    // Intersect directly into a fresh result array's storage: array∩array
-                    // is always an array (|result| ≤ min(|la|,|ra|) < bitset threshold).
-                    // A fresh handle is mandatory anyway — the SIMD kernels store full
-                    // vectors past the true count, so the result cannot alias the input —
-                    // and writing it inline skips the reusable-scratch buffer plus the
-                    // scratch→container copy (CRoaring likewise writes the result inline).
-                    // std::as_const avoids an unneeded write-barrier clone under a
-                    // refcounted CowPolicy. Seeding from a retired scratch slot makes
-                    // the inline write land in a reused payload (scratch-reuse path).
-                    auto result{ open_result( detail::container_kind::array ) };
-                    auto result_array{ result.handle->as_array() };
-                    detail::combine_array_array_into<layout_type>(
-                        std::as_const( left_container ).as_array(),
-                        right_container.as_array(),
-                        detail::set_operation::bit_and,
-                        result_array.values
-                    );
-                    if ( !result_array.values.empty() ) {
-                        result_array.sync_header();
-                        auto const count{ static_cast<size_type>( result_array.values.size() ) };
-                        commit_result( left_key, result, count );
-                    }
-                } else if ( mutate_left ) {
-                    detail::difference_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
-                    if ( left_container.count() != 0 ) {
-                        auto container{ make_fast_container( std::move( left_container ) ) };
-                        emit( left_key, std::move( container ), detail::container_size( container ) );
-                    }
-                } else {
-                    // array \ array with a shared left payload: write the survivors into
-                    // a fresh handle (what difference_into does for every pair).
-                    auto result{ open_result( detail::container_kind::array ) };
-                    auto result_array{ result.handle->as_array() };
-                    detail::difference_array_array_to_vector<layout_type>(
-                        std::as_const( left_container ).as_array(),
-                        right_container.as_array(),
-                        result_array.values
-                    );
-                    if ( !result_array.values.empty() ) {
-                        result_array.sync_header();
-                        auto const count{ static_cast<size_type>( result_array.values.size() ) };
-                        commit_result( left_key, result, count );
-                    }
-                }
-                ++left;
-                continue;
-            }
-            if ( left_container.holds_bitset() && right_container.holds_bitset() ) {
-                if ( mutate_left ) {
-                    auto left_bitset{ left_container.as_bitset() };
-                    detail::combine_bitset_bitset_inplace<layout_type>( left_bitset, right_container.as_bitset(), op );
-                    if ( auto const count{ left_bitset.size() }; count != 0 ) {
-                        settle( left_container );
-                        size_ += count;
-                        rewrite.keep( left );
-                    }
-                } else {
-                    // Direct-init (not assignment into a pre-declared handle): the prvalue
-                    // return is elided straight into `container`, halving the
-                    // copy_fields_from traffic vs move-assigning into an already-live handle.
-                    auto container{ [ & ]() -> handle_type {
-                        // Opt-in (tuning.hpp): a materializing AND counts the common bits first and, below the
-                        // array limit, extracts them straight from the operands' words, as the reference does,
-                        // instead of writing an intermediate bitset. The in-place walk keeps its accumulators.
-                        if constexpr ( detail::kAndDemotesSparseBitsets ) {
-                            if ( !in_place && op == detail::set_operation::bit_and ) {
-                                auto const left_bitset { std::as_const( left_container ).as_bitset() };
-                                auto const right_bitset{ right_container.as_bitset() };
-                                auto const cardinality { detail::and_popcount_words( left_bitset.words.begin(), right_bitset.words.begin(), left_bitset.words.size() ) };
-                                if ( cardinality < array_to_bitset_threshold ) {
-                                    auto array{ detail::intersect_bitset_bitset_to_array<layout_type, CowPolicy>(
-                                        left_bitset, right_bitset, cardinality, result_chunks.take_retired( detail::container_kind::array )
-                                    ) };
-                                    if constexpr ( uses_default_container_set ) {
-                                        return array;
-                                    } else {
-                                        return optimize_container_for_policy( std::move( array ) );
-                                    }
-                                }
-                            }
-                        }
-                        return combine_bitset_bitset_for_policy(
-                            std::as_const( left_container ).as_bitset(),
-                            right_container.as_bitset(),
-                            op,
-                            result_chunks.take_retired( detail::container_kind::bitset )
-                        );
-                    }() };
-                    if ( auto const bitset_size{ detail::container_size( container ) }; bitset_size != 0 ) {
-                        emit( left_key, std::move( container ), bitset_size );
-                    }
-                }
-                ++left;
-                continue;
-            }
-            if ( mutate_left && left_container.holds_array() && right_container.holds_bitset() ) {
-                // In-place array∩bitset / array\bitset: the result is a subset of our
-                // own array payload, so filter it in place instead of building a fresh
-                // container through combine_containers. The mutable as_array() write
-                // barrier keeps this alloc-free when we are the sole referent (rc == 1,
-                // the common case for an accumulator after its first combine); a shared
-                // array clones once — the same one allocation the generic path would
-                // pay — then compacts. Result ⊆ the array ⇒ always still an array, so
-                // no representation re-decision (deferred to optimize(), exactly as the
-                // bitset∩bitset arm above defers). Mirrors that arm's slot handling;
-                // only the kernel (and the filter polarity, keyed off op) differs.
-                // (Materializing mode must not mutate *this — it takes the generic arm.)
-                // mutate_left has already established sole ownership, so the payload
-                // is written without a second write-barrier test; and a filter that
-                // drops nothing leaves the same set, whose header is still exact.
-                auto left_array{ detail::as_array_already_private( left_container ) };
-                auto const unfiltered_count{ left_array.values.size() };
-                detail::filter_array_bitset_inplace<layout_type>( left_array, right_container.as_bitset(), op == detail::set_operation::bit_and );
-                if ( !left_array.values.empty() ) {
-                    if ( left_array.values.size() != unfiltered_count ) {
-                        left_array.sync_header();
-                    }
-                    size_ += left_array.values.size();
-                    rewrite.keep( left );
-                }
-                ++left;
-                continue;
-            }
-            if ( mutate_left && left_container.holds_array() && right_container.holds_run() ) {
-                // In-place array∩run / array\run: same contract as the array-vs-
-                // bitset arm above (result ⊆ our own array payload — compact in
-                // place, alloc-free at rc == 1, always still an array). Without
-                // this arm every RUN-involved pair falls through to the generic
-                // combine_containers visit machinery, whose per-pair dispatch +
-                // scratch + representation re-decision dominates N-way-AND-fold
-                // shapes over run-encoded (storage-optimize()d) operands.
-                auto left_array{ left_container.as_array() };
-                detail::filter_array_run_inplace<layout_type>( left_array, right_container.as_run(), op == detail::set_operation::bit_and );
-                if ( !left_array.values.empty() ) {
-                    left_array.sync_header();
-                    size_ += left_array.values.size();
-                    rewrite.keep( left );
-                }
-                ++left;
-                continue;
-            }
-            bool const left_is_array { left_container.holds_array()  };
-            bool const right_is_array{ right_container.holds_array() };
-            if ( ( op == detail::set_operation::bit_and &&
-                   ( ( left_is_array && right_container.holds_bitset() ) ||
-                     ( left_container.holds_bitset() && right_is_array ) ) ) ||
-                 ( op == detail::set_operation::bit_andnot && left_is_array && right_container.holds_bitset() ) ) {
-                // Materializing array∩bitset (either orientation — the in-place
-                // left-array case is already consumed by the alloc-free arm above):
-                // the result is an array ⊆ the array side, so write it inline into a
-                // fresh handle, CRoaring-style, instead of paying the generic
-                // visit/variant dispatch plus representation re-decision of
-                // combine_containers (the dominant per-pair overhead in profiles).
-                auto const & array_side { left_is_array ? std::as_const( left_container ) : right_container };
-                auto const & bitset_side{ left_is_array ? right_container : std::as_const( left_container ) };
-                // Saturated bitset (its header keeps an exact count, see
-                // bitset_ops.hpp's repair note): the intersection IS the array
-                // side — share it via a CoW handle copy instead of probing every
-                // key against all-ones words (the all-survive regime is the
-                // filter kernel's slowest — store-to-load aliasing on the
-                // coinciding cursors). Same shape as the full-domain-run arm below.
-                if ( op == detail::set_operation::bit_and && detail::container_is_known_full<layout_type, CowPolicy>( bitset_side ) ) {
-                    if ( auto const count{ static_cast<size_type>( array_side.as_array().values.size() ) }; count != 0 ) {
-                        emit( left_key, handle_type{ array_side }, count );
-                    }
-                    ++left;
-                    continue;
-                }
-                auto result{ open_result( detail::container_kind::array ) };
-                auto result_array{ result.handle->as_array() };
-                detail::filter_array_bitset_into<layout_type>(
-                    array_side.as_array(),
-                    bitset_side.as_bitset(),
-                    op == detail::set_operation::bit_and,
-                    result_array.values
-                );
-                if ( !result_array.values.empty() ) {
-                    result_array.sync_header();
-                    auto const count{ static_cast<size_type>( result_array.values.size() ) };
-                    commit_result( left_key, result, count );
-                }
-                ++left;
-                continue;
-            }
-            if ( op == detail::set_operation::bit_and &&
-                 ( ( left_container.holds_run() && right_is_array ) ||
-                   ( left_is_array && right_container.holds_run() ) ) ) {
-                // array-side ∩ run-side (run on either side; the in-place left-array
-                // case is already consumed by the alloc-free arm above): the result is
-                // an array ⊆ the array side — write it inline into a fresh/retired
-                // handle instead of paying the generic visit dispatch + scratch +
-                // representation re-decision. This is the dominant fold pair when the
-                // ACCUMULATOR is run-encoded (a shallow copy of a storage-optimize()d
-                // bitmap, a downstream N-way AND fold seed): run-left probe counts ran
-                // ~30x the array-left ones on the run-heavy witness model. Both sides are only
-                // read (std::as_const), so a shared left container needs no clone.
-                // Outlined: cold for array/bitset-dominated workloads — keeping these
-                // bodies inline in the walk cost the bitset-heavy witness ~4% (spine
-                // i-cache footprint), same mechanism as the AVX-512 in-place dispatch
-                // finding in bitset_ops.hpp.
-                auto const & array_side{ left_is_array ? std::as_const( left_container ) : right_container };
-                auto const & run_side  { left_is_array ? right_container : std::as_const( left_container ) };
-                // Full-domain run (a storage-optimize()d saturated chunk — the
-                // common accumulator seed): the intersection IS the array side, so
-                // share its payload via a CoW handle copy instead of galloping and
-                // memcpy-ing it into a fresh container (CRoaring clones here; the
-                // CoW copy is strictly cheaper). Mirrors intersect_run_run's
-                // is_full fast path and the saturated-bitset arm above, and like that arm it
-                // stays in the walk: only the kernel below is outlined.
-                if ( detail::container_is_known_full<layout_type, CowPolicy>( run_side ) ) {
-                    if ( auto const count{ static_cast<size_type>( array_side.as_array().values.size() ) }; count != 0 ) {
-                        emit( left_key, handle_type{ array_side }, count );
-                    }
-                    ++left;
-                    continue;
-                }
-                [ & ] [[ gnu::noinline ]] () {
-                    auto result{ open_result( detail::container_kind::array ) };
-                    auto result_array{ result.handle->as_array() };
-                    detail::filter_array_run_into<layout_type>( array_side.as_array(), run_side.as_run(), result_array.values );
-                    if ( !result_array.values.empty() ) {
-                        result_array.sync_header();
-                        auto const count{ static_cast<size_type>( result_array.values.size() ) };
-                        commit_result( left_key, result, count );
-                    }
-                }();
-                ++left;
-                continue;
-            }
-            if ( op == detail::set_operation::bit_and && left_container.holds_run() && right_container.holds_run() ) {
-                // run ∩ run: the merge writes its runs straight into a fresh result payload (the
-                // reference's shape: the intersection lands in the destination run container, then
-                // one size decision), instead of building a standalone run_container and copying
-                // it into a handle — two allocations and a copy per pair, most of the cost of a
-                // pair of short run lists. Outlined like the other run arms.
-                // [croaring-ref] deps/croaring/src/roaring.c:container_and (run, run)
-                [ & ] [[ gnu::noinline ]] () {
-                    auto const & lhs{ std::as_const( left_container ) };
-                    // A full-domain side leaves the other: share its payload.
-                    if ( detail::container_is_known_full<layout_type, CowPolicy>( lhs ) ) {
-                        if ( auto const count{ static_cast<size_type>( detail::container_size( right_container ) ) }; count != 0 ) {
-                            emit( left_key, handle_type{ right_container }, count );
-                        }
-                        return;
-                    }
-                    if ( detail::container_is_known_full<layout_type, CowPolicy>( right_container ) ) {
-                        if ( auto const count{ static_cast<size_type>( detail::container_size( lhs ) ) }; count != 0 ) {
-                            emit( left_key, handle_type{ lhs }, count );
-                        }
-                        return;
-                    }
-                    // A retired payload is offered by kind, and only the array and bitset kinds are
-                    // parked, so a run result starts from an empty run handle.
-                    result_under_construction result{ *std::construct_at( in_place ? &staged.handle : result_chunks.open_back(), handle_type::make_run() ) };
-                    auto result_run{ result.handle->as_run() };
-                    auto const cardinality{ detail::intersect_run_run_into<layout_type>( lhs.as_run(), right_container.as_run(), result_run.runs ) };
-                    if ( cardinality == 0 ) {
-                        return;
-                    }
-                    auto const run_count{ result_run.runs.size() };
-                    auto const run_bytes{ run_count * sizeof( typename detail::run_container<layout_type>::run ) };
-                    auto const array_bytes{ cardinality * sizeof( typename layout_type::low_type ) };
-                    constexpr auto bitset_bytes{ layout_type::word_count * sizeof( std::uint64_t ) };
-                    if ( run_bytes <= array_bytes && !( cardinality >= array_to_bitset_threshold && bitset_bytes <= run_bytes ) ) {
-                        result.handle->set_cardinality( static_cast<std::uint32_t>( cardinality ) );
-                        result.handle->set_endpoints( result_run.runs.front().begin, result_run.runs.back().end );
-                        commit_result( left_key, result, static_cast<size_type>( cardinality ) );
-                        return;
-                    }
-                    // The runs are not the smallest form: the size decision the other run results
-                    // take, over the runs just written.
-                    detail::run_container<layout_type> merged;
-                    merged.runs.reserve( static_cast<std::uint32_t>( run_count ) );
-                    for ( auto const & current : std::as_const( result_run.runs ) ) { merged.runs.push_back( current ); }
-                    merged.cardinality = static_cast<typename detail::run_container<layout_type>::cardinality_type>( cardinality );
-                    *result.handle = handle_type{};
-                    result.handle = nullptr;  // the slot is free for the emit below
-                    emit( left_key, detail::make_container_from_runs<layout_type, CowPolicy>( std::move( merged ), array_to_bitset_threshold ), static_cast<size_type>( cardinality ) );
-                }();
-                ++left;
-                continue;
-            }
-            if ( uses_default_container_set && mutate_left && op == detail::set_operation::bit_and && left_container.holds_bitset() && right_container.holds_run() ) {
-                // In-place bitset∩run, where the materializing arm below would begin by copying the bitset into a block of
-                // its own (the forms that do): the bits outside the runs are cleared in our own 8 KB block instead, and
-                // the result stays a bitset, as the bitset∩bitset arm above leaves it.
-                // [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:run_bitset_container_intersection
-                auto const form{ detail::run_bitset_form_of<layout_type>( right_container.as_run().runs.size(), detail::container_size( right_container ), array_to_bitset_threshold ) };
-                if ( form == detail::run_bitset_form::dense_runs || form == detail::run_bitset_form::clone_and_recount ) {
-                    [ & ] [[ gnu::noinline ]] () {   // outlined: see the array∩run arm above
-                        auto left_bitset{ left_container.as_bitset() };
-                        detail::intersect_bitset_runs_inplace<layout_type>( left_bitset, right_container.as_run(), form == detail::run_bitset_form::dense_runs );
-                        if ( auto const count{ left_bitset.size() }; count != 0 ) {
-                            size_ += count;
-                            rewrite.keep( left );
-                        }
-                    }();
-                    ++left;
-                    continue;
-                }
-            }
-            if ( op == detail::set_operation::bit_and &&
-                 ( ( left_container.holds_run   () && right_container.holds_bitset() ) ||
-                   ( left_container.holds_bitset() && right_container.holds_run   () ) ) ) {
-                // run ∩ bitset (either orientation): masked source words land directly
-                // in a fresh/retired bitset payload with the popcount fused into the
-                // fill — the generic path pays a zero-initialized stack word_array, an
-                // 8 KB container-build copy, a separate popcount pass, and the visit
-                // dispatch. The other dominant pair of the run-encoded-accumulator
-                // fold shape (see the array-side ∩ run-side arm above).
-                [ & ] [[ gnu::noinline ]] () {   // outlined: see the arm above
-                    auto const & run_side   { left_container.holds_run() ? std::as_const( left_container ) : right_container };
-                    auto const & bitset_side{ left_container.holds_run() ? right_container : std::as_const( left_container ) };
-                    auto container{ intersect_run_bitset_by_coverage( run_side, bitset_side, result_chunks ) };
-                    if ( auto const container_count{ detail::container_size( container ) }; container_count != 0 ) {
-                        emit( left_key, std::move( container ), container_count );
-                    }
-                }();
-                ++left;
-                continue;
-            }
-            if ( mutate_left && op == detail::set_operation::bit_andnot &&
-                 left_container.holds_bitset() && right_container.holds_array() ) {
-                // In-place bitset\array: clear the array's bits from our own 8 KB
-                // block (exact cardinality bookkeeping, no allocation; the mutable
-                // as_bitset() write barrier clones once at rc > 1, as elsewhere).
-                [ & ] [[ gnu::noinline ]] () {   // outlined: see the array∩run arm above
-                    auto left_bitset{ left_container.as_bitset() };
-                    detail::difference_bitset_array_inplace<layout_type>( left_bitset, right_container.as_array() );
-                    if ( auto const count{ left_bitset.size() }; count != 0 ) {
-                        settle( left_container );
-                        size_ += count;
-                        rewrite.keep( left );
-                    }
-                }();
-                ++left;
-                continue;
-            }
-            if ( mutate_left && op == detail::set_operation::bit_andnot &&
-                 left_container.holds_bitset() && right_container.holds_run() ) {
-                // In-place bitset\run: clear the runs' ranges in our own 8 KB block with
-                // an exact cardinality update, instead of copying the block, clearing the
-                // ranges in the copy and building a fresh container. The result is settled
-                // like the bitset\array arm's.
-                // [croaring-ref] deps/croaring/src/containers/mixed_andnot.c:bitset_run_container_iandnot
-                [ & ] [[ gnu::noinline ]] () {   // outlined: see the array∩run arm above
-                    auto left_bitset{ left_container.as_bitset() };
-                    detail::apply_runs_to_bitset_inplace<false, layout_type>( left_bitset, right_container.as_run() );
-                    if ( auto const count{ left_bitset.size() }; count != 0 ) {
-                        settle( left_container );
-                        size_ += count;
-                        rewrite.keep( left );
-                    }
-                }();
-                ++left;
-                continue;
-            }
-            auto container{ combine_containers_for_policy<Form>(
-                left_container,
-                right_container,
-                op
-            ) };
-            auto const container_size{ detail::container_size( container ) };
-            if ( container_size != 0 ) {
-                emit( left_key, std::move( container ), container_size );
-            }
+            walk.pair( left, left_key, left_container, other.chunks_.slot( right ) );
             ++left;
         }
     } catch ( ... ) {
@@ -1363,19 +1409,18 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
                         if ( !keep_unmatched_left || uncounted ) {
                             size_ += kept;
                         }
-                        rewrite.keep( left );
+                        walk.rewrite.keep( left );
                     }
                     uncounted = false;
                 }
-                rewrite.finish();
+                walk.rewrite.finish();
             }
         }
         throw;
     }
 
     if ( in_place ) {
-        rewrite.finish();
-    } else {
+        walk.rewrite.finish();
     }
     return *this;
 }
