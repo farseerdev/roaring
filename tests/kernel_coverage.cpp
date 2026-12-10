@@ -457,6 +457,14 @@ void skewed_merges_case() {
                 edges.insert( edges.begin(), 0 );
                 edges.push_back( 65535 );
                 check( edges, spread, "chunk ends" );
+                // A gallop that opens within three values of the long side's end, or of its start, cannot probe three ahead.
+                for ( std::size_t const count : { std::size_t{ 1 }, std::size_t{ 2 }, std::size_t{ 3 }, std::size_t{ 4 }, std::size_t{ 5 } } ) {
+                    check( { spread.end() - static_cast<std::ptrdiff_t>( count ), spread.end() }, spread, "the long side's last values" );
+                    check( { spread.begin(), spread.begin() + static_cast<std::ptrdiff_t>( count ) }, spread, "the long side's first values" );
+                    auto both{ std::vector<std::uint16_t>( spread.begin(), spread.begin() + static_cast<std::ptrdiff_t>( count ) ) };
+                    both.insert( both.end(), spread.end() - static_cast<std::ptrdiff_t>( count ), spread.end() );
+                    check( both, spread, "the long side's first and last values" );
+                }
             }
         }
         check( {}, distinct_lows( rng, longer, 0, 65536 ), "empty" );
