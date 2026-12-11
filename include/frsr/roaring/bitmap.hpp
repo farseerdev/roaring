@@ -1954,26 +1954,7 @@ private:
 
     [[nodiscard]] static std::pair<std::size_t, std::size_t> frozen_payload_layout(
         handle_type const & container
-    ) noexcept {
-        switch ( container.kind() ) {
-            case detail::container_kind::array:
-                return {
-                    alignof( low_type ),
-                    static_cast<std::size_t>( container.count() ) * sizeof( low_type )
-                };
-            case detail::container_kind::run:
-                return {
-                    alignof( typename run_container_type::run ),
-                    static_cast<std::size_t>( container.count() ) * sizeof( typename run_container_type::run )
-                };
-            case detail::container_kind::bitset:
-                return {
-                    alignof( std::uint64_t ),
-                    static_cast<std::size_t>( layout_type::word_count ) * sizeof( std::uint64_t )
-                };
-        }
-        std::unreachable();
-    }
+    ) noexcept;
 
     [[nodiscard]] static constexpr std::size_t frozen_payload_alignment( frozen_chunk_index const & entry ) noexcept {
         switch ( static_cast<frozen_container_kind>( entry.container_kind ) ) {
