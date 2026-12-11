@@ -27,7 +27,7 @@
 #include <memory>
 #include <optional>
 #include <span>
-#if defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #endif
 
@@ -508,7 +508,7 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view::arra
     auto const lo{ array_block_search( values, num_blocks, value ) };
     if ( lo < num_blocks ) {
         auto const * const block{ values + static_cast<std::ptrdiff_t>( lo * gap ) };
-#if defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+#if defined(_M_X64) || defined(__x86_64__)
         __m128i const needle{ _mm_set1_epi16( static_cast<short>( value ) ) };
         __m128i const v0{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( block ) ) };
         __m128i const v1{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( block + 8 ) ) };
@@ -555,7 +555,7 @@ std::int32_t bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_vi
     auto const lo{ array_block_search( values, num_blocks, value ) };
     if ( lo < num_blocks ) {
         auto const * const block{ values + static_cast<std::ptrdiff_t>( lo * gap ) };
-#if defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+#if defined(_M_X64) || defined(__x86_64__)
         // The values are unsigned and the vector compare is signed: both sides are biased by 0x8000.
         __m128i const bias{ _mm_set1_epi16( static_cast<short>( 0x8000 ) ) };
         __m128i const needle{ _mm_xor_si128( _mm_set1_epi16( static_cast<short>( value ) ), bias ) };

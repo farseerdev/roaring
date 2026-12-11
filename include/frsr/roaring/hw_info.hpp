@@ -22,7 +22,7 @@ namespace frsr::roaring::detail {
 // Compile-time SIMD characteristics of the build target. The bitset word kernels
 // size their portable wide-vector tiles from these constants — one kernel, no
 // per-ISA duplication: the compiler lowers a wide gnu-vector op to that many native
-// instructions (AVX2 vpor, AVX-512 vpord, NEON orr, WASM v128.or). Try the portable
+// instructions (AVX2 vpor, AVX-512 vpord, NEON orr). Try the portable
 // route first; add a target-specific path only where it measurably wins.
 struct hw_info {
     static constexpr std::size_t simd_register_bytes{
@@ -30,7 +30,7 @@ struct hw_info {
         64
 #elif defined( __AVX2__ )
         32
-#elif defined( __SSE2__ ) || defined( _M_X64 ) || defined( __aarch64__ ) || defined( __ARM_NEON ) || defined( __wasm_simd128__ )
+#elif defined( __SSE2__ ) || defined( _M_X64 ) || defined( __aarch64__ ) || defined( __ARM_NEON )
         16
 #else
         8
@@ -58,30 +58,7 @@ struct hw_info {
 typedef std::uint64_t bitset_word_tile
     __attribute__(( vector_size( hw_info::bitset_tile_words * sizeof( std::uint64_t ) ), aligned( 1 ), may_alias ));
 
-// One native SIMD register of uint64 lanes (AVX2: 4, AVX-512: 8, SSE2/NEON: 2). The
-// Harley-Seal carry-save tree below operates one register at a time so its ~12 live
-// accumulators fit the register file; the wider bitset_word_tile is for the
-// cardinality-free lazy OR, where a single streaming store never spills.
-typedef std::uint64_t bitset_reg
-    __attribute__(( vector_size( hw_info::simd_register_bytes ), aligned( 1 ), may_alias ));
-
-// A lane-wise population count and a horizontal add over a gnu vector. Clang has
-// both as builtins; GCC has neither, so the operations are named once here and
-// written out where the builtin is missing. The Harley-Seal count below is their
-// only caller, and it counts uint64 lanes.
-template <typename V>
-[[nodiscard]] inline V vector_popcount( V const v ) noexcept {
-#if defined( __has_builtin ) && __has_builtin( __builtin_elementwise_popcount )
-    return __builtin_elementwise_popcount( v );
-#else
-    V x{ v };
-    x = x - ( ( x >> 1 ) & 0x5555'5555'5555'5555ULL );
-    x = ( x & 0x3333'3333'3333'3333ULL ) + ( ( x >> 2 ) & 0x3333'3333'3333'3333ULL );
-    x = ( x + ( x >> 4 ) ) & 0x0F0F'0F0F'0F0F'0F0FULL;
-    return ( x * 0x0101'0101'0101'0101ULL ) >> 56;
-#endif
-}
-
+// A horizontal add over a gnu vector. Clang has it as a builtin; GCC has not, so it is written out there.
 template <typename V>
 [[nodiscard]] inline std::uint64_t vector_reduce_add( V const v ) noexcept {
 #if defined( __has_builtin ) && __has_builtin( __builtin_reduce_add )
@@ -109,25 +86,6 @@ template <typename V>
 #endif
 }
 
-// Carry-save adder over one SIMD register: a full-adder on bit-vectors. Given a, b, c
-// each contributing 0/1 per bit position, writes the weight-2 part to h and the
-// weight-1 part to l. The kernel of the Harley-Seal population count.
-// [croaring-ref] deps/croaring/include/roaring/bitset_util.h:CSA
-template <typename V>
-[[ gnu::always_inline ]] inline void carry_save_add( V & h, V & l, V const a, V const b, V const c ) noexcept {
-    V const u{ a ^ b };
-    h = ( a & b ) | ( u & c );
-    l = u ^ c;
-}
-
-template <set_operation Op, typename V>
-[[ gnu::always_inline ]] inline V apply_bitwise_op( V const a, V const b ) noexcept {
-    if      constexpr ( Op == set_operation::bit_or  ) { return a | b;  }
-    else if constexpr ( Op == set_operation::bit_and ) { return a & b;  }
-    else if constexpr ( Op == set_operation::bit_xor ) { return a ^ b;  }
-    else                                               { static_assert( Op == set_operation::bit_andnot ); return a & ~b; }
-}
-
 // ---- x86 runtime dispatch (function multi-versioning) ----------------------
 // The shipped baselines are AVX-512-less (-march=skylake class) while current
 // server silicon has AVX-512 incl. VPOPCNTDQ/VBMI2, which roughly halves the 8 KB
@@ -135,9 +93,7 @@ template <set_operation Op, typename V>
 // 32-lane bitonic array merge and the compress-store decoders — CRoaring
 // runtime-dispatches the same kernels. clang does not allow target attributes on
 // templates, so the dispatchable kernels are plain functions over raw spans; the
-// templated entry points funnel into them when the CPU qualifies. When the whole
-// TU already targets the tier (-march=native builds) the same kernels compile as
-// ordinary inlinable functions and the runtime check folds to true.
+// templated entry points funnel into them when the CPU qualifies.
 //
 // ⚠ Site selection is MEASURED, not uniform (bisected on an AVX-512 x86 server,
 // 2026-07-19): dispatching the in-place bitset combine — which inlines into the
@@ -151,18 +107,10 @@ template <set_operation Op, typename V>
 // _MM_PERM_ENUM where clang takes a plain int, which is why those four call sites
 // name the enum; clang declares it as well.
 #if ( defined( __x86_64__ ) || defined( _M_X64 ) ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
-#   if defined( __AVX512VPOPCNTDQ__ ) && defined( __AVX512VBMI2__ ) && defined( __AVX512BW__ ) && defined( __AVX512VL__ ) && defined( __AVX512CD__ ) && defined( __AVX512DQ__ )
-#       define FRSR_ROARING_X86_V4_NATIVE   1
-#       define FRSR_ROARING_X86_V4_DISPATCH 0
-#   else
-#       define FRSR_ROARING_X86_V4_NATIVE   0
-#       define FRSR_ROARING_X86_V4_DISPATCH 1
-#   endif
+#   define FRSR_ROARING_X86_V4 1
 #else
-#   define FRSR_ROARING_X86_V4_NATIVE   0
-#   define FRSR_ROARING_X86_V4_DISPATCH 0
+#   define FRSR_ROARING_X86_V4 0
 #endif
-#define FRSR_ROARING_X86_V4 ( FRSR_ROARING_X86_V4_NATIVE || FRSR_ROARING_X86_V4_DISPATCH )
 
 #if FRSR_ROARING_X86_V4
 
@@ -172,7 +120,6 @@ template <set_operation Op, typename V>
 // that matters (Ice Lake+, Zen 4+) has both.
 #define FRSR_ROARING_X86_V4_TARGET "avx512f,avx512bw,avx512dq,avx512cd,avx512vl,avx512vpopcntdq,avx512vbmi2,bmi,bmi2"
 
-#if FRSR_ROARING_X86_V4_DISPATCH
 // Attribute set of a dispatched kernel: compiled for the tier, kept out of line so
 // the tier's code never leaks into the baseline caller. Its helpers take
 // FRSR_ROARING_X86_V4_HELPER instead: same target, forced inline — a helper with a
@@ -199,11 +146,6 @@ template <set_operation Op, typename V>
     }() };
     return value;
 }
-#else // native
-#   define FRSR_ROARING_X86_V4_KERNEL [[ gnu::hot ]]
-#   define FRSR_ROARING_X86_V4_HELPER [[ gnu::always_inline ]]
-[[nodiscard]] constexpr bool have_x86_v4() noexcept { return true; }
-#endif
 
 
 // ---------------------------------------------------------------------------
@@ -219,18 +161,10 @@ template <set_operation Op, typename V>
 // Separate tier because it is NOT part of x86-64-v4 and its availability does not
 // track the rest: absent on most Intel server parts, present on Zen 5. Where it is
 // missing the caller keeps the SSE4.2 kernel, which is why this is a pure addition.
-#if defined( __AVX512VP2INTERSECT__ )
-#   define FRSR_ROARING_VP2_NATIVE   1
-#   define FRSR_ROARING_VP2_DISPATCH 0
-#else
-#   define FRSR_ROARING_VP2_NATIVE   0
-#   define FRSR_ROARING_VP2_DISPATCH 1
-#endif
-#define FRSR_ROARING_VP2 ( FRSR_ROARING_VP2_NATIVE || FRSR_ROARING_VP2_DISPATCH )
+#define FRSR_ROARING_VP2 1
 
 #define FRSR_ROARING_VP2_TARGET FRSR_ROARING_X86_V4_TARGET ",avx512vp2intersect"
 
-#if FRSR_ROARING_VP2_DISPATCH
 #   define FRSR_ROARING_VP2_KERNEL [[ using gnu: target( FRSR_ROARING_VP2_TARGET ), noinline, hot ]]
 
 // CPUID.(EAX=07H,ECX=0):EDX[8]. Layered on have_x86_v4() rather than repeating it:
@@ -245,10 +179,6 @@ template <set_operation Op, typename V>
     }() };
     return value;
 }
-#else // native
-#   define FRSR_ROARING_VP2_KERNEL [[ gnu::hot ]]
-[[nodiscard]] constexpr bool have_vp2intersect() noexcept { return true; }
-#endif
 
 #endif // FRSR_ROARING_X86_V4
 

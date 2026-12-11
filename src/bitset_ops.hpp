@@ -278,7 +278,7 @@ alignas( 64 ) inline constexpr std::uint8_t byte_indices[ 64 ]{
 // a shift needs the 64 case told apart, which costs the word decoders a compare and a branch per word.
 [[nodiscard]] FRSR_ROARING_X86_V4_HELPER
 inline std::uint64_t low_lanes( unsigned const count ) noexcept {
-#if FRSR_ROARING_X86_V4_DISPATCH || defined( __BMI2__ )
+#if FRSR_ROARING_X86_V4 || defined( __BMI2__ )
     return _bzhi_u64( ~std::uint64_t{ 0 }, count );
 #else
     return count == 64U ? ~std::uint64_t{ 0 } : ( std::uint64_t{ 1 } << count ) - 1U;
@@ -1348,14 +1348,6 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 // popcount reduction together). The op switch stays outside the loop so each
 // variant is still a branchless, auto-vectorizable word kernel.
 // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_{or,and,andnot}
-
-// Defined below (uses bitset_reg / the Harley-Seal kernel from hw_info.hpp);
-// forward-declared here for combine_bitset_bitset_inplace's dispatch.
-template <typename Layout, set_operation Op>
-std::size_t fused_combine_inplace_popcount(
-    std::uint64_t * lhs_words, std::uint64_t const * rhs_words
-) noexcept;
-
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 void combine_bitset_bitset_inplace(
     bitset_ref<Layout, CowPolicy> lhs,
@@ -1369,26 +1361,6 @@ void combine_bitset_bitset_inplace(
     // fully populated chunk dominates the cost on dense operands; this shortcut is
     // also why CRoaring's in-place OR beats its in-place AND (which has no analog).
     if ( op == set_operation::bit_or && lhs.stored_cardinality() == Layout::word_count * 64U ) {
-        return;
-    }
-    if constexpr ( kFusedHarleySealPopcount ) {
-        auto       * const a{ lhs.words.as_array().data() };
-        auto const * const b{ rhs.words.as_array().data() };
-        switch ( op ) {
-            case set_operation::bit_or:
-                lhs.cardinality = static_cast<std::uint32_t>( fused_combine_inplace_popcount<Layout, set_operation::bit_or    >( a, b ) );
-                break;
-            case set_operation::bit_and:
-                lhs.cardinality = static_cast<std::uint32_t>( fused_combine_inplace_popcount<Layout, set_operation::bit_and   >( a, b ) );
-                break;
-            case set_operation::bit_andnot:
-                lhs.cardinality = static_cast<std::uint32_t>( fused_combine_inplace_popcount<Layout, set_operation::bit_andnot >( a, b ) );
-                break;
-            case set_operation::bit_xor:
-                lhs.cardinality = static_cast<std::uint32_t>( fused_combine_inplace_popcount<Layout, set_operation::bit_xor    >( a, b ) );
-                break;
-        }
-        lhs.mark_endpoints_stale();
         return;
     }
     auto       & a{ lhs.words.as_array() };
@@ -1435,73 +1407,6 @@ void combine_bitset_bitset_inplace(
     }
     lhs.cardinality = static_cast<std::uint32_t>( cardinality );
     lhs.mark_endpoints_stale();
-}
-
-// Fused in-place bitwise-combine + Harley-Seal population count: lhs[i] OP= rhs[i] for
-// every word, returning the result cardinality in ONE pass over the 8 KB block. The
-// carry-save tree folds 16 SIMD registers' worth of op-results into weighted counters
-// (ones/twos/.../sixteens) so a single vector popcount runs per 16 registers — the
-// instruction-count reduction CRoaring uses. Gated behind kFusedHarleySealPopcount
-// (off): faster in isolation, slower wired into the library on this target — see the
-// flag's comment. rhs is a distinct container from lhs, so it is restrict-qualified.
-// [croaring-ref] deps/croaring/include/roaring/bitset_util.h:avx2_harley_seal_popcount256andstore
-template <typename Layout, set_operation Op>
-[[ gnu::noinline, gnu::hot ]] std::size_t fused_combine_inplace_popcount(
-    std::uint64_t * lhs_words, std::uint64_t const * rhs_words
-) noexcept {
-    constexpr std::size_t lanes{ sizeof( bitset_reg ) / sizeof( std::uint64_t ) };
-    constexpr std::size_t n    { Layout::word_count };
-    constexpr std::size_t regs { n / lanes };
-    bitset_reg       *            const a{ reinterpret_cast<bitset_reg       *>( lhs_words ) };
-    bitset_reg const * __restrict const b{ reinterpret_cast<bitset_reg const *>( rhs_words ) };
-
-    bitset_reg total{}, ones{}, twos{}, fours{}, eights{}, sixteens{};
-    bitset_reg twosA, twosB, foursA, foursB, eightsA, eightsB;
-
-    // Apply the op to register i, store it back in place, and yield it for the tree.
-    auto const combine{ [ & ]( std::size_t const i ) -> bitset_reg {
-        bitset_reg const r{ apply_bitwise_op<Op>( a[ i ], b[ i ] ) };
-        a[ i ] = r;
-        return r;
-    } };
-
-    constexpr std::size_t limit{ regs - regs % 16 };
-    std::size_t i{ 0 };
-    for ( ; i < limit; i += 16 ) {
-        bitset_reg A1, A2;
-        A1 = combine( i +  0 ); A2 = combine( i +  1 ); carry_save_add( twosA, ones, ones, A1, A2 );
-        A1 = combine( i +  2 ); A2 = combine( i +  3 ); carry_save_add( twosB, ones, ones, A1, A2 );
-        carry_save_add( foursA, twos, twos, twosA, twosB );
-        A1 = combine( i +  4 ); A2 = combine( i +  5 ); carry_save_add( twosA, ones, ones, A1, A2 );
-        A1 = combine( i +  6 ); A2 = combine( i +  7 ); carry_save_add( twosB, ones, ones, A1, A2 );
-        carry_save_add( foursB,  twos,   twos,   twosA,  twosB  );
-        carry_save_add( eightsA, fours,  fours,  foursA, foursB );
-        A1 = combine( i +  8 ); A2 = combine( i +  9 ); carry_save_add( twosA, ones, ones, A1, A2 );
-        A1 = combine( i + 10 ); A2 = combine( i + 11 ); carry_save_add( twosB, ones, ones, A1, A2 );
-        carry_save_add( foursA, twos, twos, twosA, twosB );
-        A1 = combine( i + 12 ); A2 = combine( i + 13 ); carry_save_add( twosA, ones, ones, A1, A2 );
-        A1 = combine( i + 14 ); A2 = combine( i + 15 ); carry_save_add( twosB, ones, ones, A1, A2 );
-        carry_save_add( foursB,   twos,   twos,   twosA,   twosB   );
-        carry_save_add( eightsB,  fours,  fours,  foursA,  foursB  );
-        carry_save_add( sixteens, eights, eights, eightsA, eightsB );
-        total += vector_popcount( sixteens );
-    }
-    total <<= 4;
-    total += vector_popcount( eights ) << 3;
-    total += vector_popcount( fours  ) << 2;
-    total += vector_popcount( twos   ) << 1;
-    total += vector_popcount( ones   );
-    for ( ; i < regs; ++i ) {
-        total += vector_popcount( combine( i ) );
-    }
-    std::size_t cardinality{ static_cast<std::size_t>( vector_reduce_add( total ) ) };
-    // Scalar tail for layouts whose word_count is not a multiple of the register width.
-    for ( std::size_t w{ regs * lanes }; w < n; ++w ) {
-        std::uint64_t const r{ apply_bitwise_op<Op>( lhs_words[ w ], rhs_words[ w ] ) };
-        lhs_words[ w ] = r;
-        cardinality += static_cast<std::size_t>( std::popcount( r ) );
-    }
-    return cardinality;
 }
 
 // Lazy in-place bitset OR: lhs.words |= rhs.words, cardinality left STALE. Used by
@@ -1580,7 +1485,7 @@ template <typename Low>
 [[ gnu::always_inline ]] inline unsigned whole_register( Low const loaded ) noexcept {
     static_assert( sizeof( Low ) <= sizeof( unsigned ) );
     unsigned value{ loaded };
-#if defined( __GNUC__ ) && ( defined( __x86_64__ ) || defined( __i386__ ) )
+#if defined( __GNUC__ ) && defined( __x86_64__ )
     __asm__( "" : "+r"( value ) );
 #endif
     return value;

@@ -76,7 +76,7 @@
 #include <span>
 #include <type_traits>
 #include <utility>
-#if defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
@@ -1298,7 +1298,7 @@ template <typename E>
         // platform slower than plain binary search, which is exactly what happened
         // on AArch64 (array-container contains ran 1.6-3.0x the CRoaring arm,
         // while x86 sat at parity and dense/run-container shapes were unaffected).
-#if ( defined(_M_X64) || defined(__x86_64__) || defined(__i386__) )
+#if ( defined(_M_X64) || defined(__x86_64__) )
         if constexpr ( sizeof( E ) == 2 ) {
             __m128i const needle{ _mm_set1_epi16( static_cast<short>( value ) ) };
             __m128i const v0{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( blk ) ) };
