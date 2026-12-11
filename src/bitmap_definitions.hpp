@@ -9,6 +9,7 @@
 #include "bitset_ops.hpp"
 #include "array_ops.hpp"
 #include "run_ops.hpp"
+#include "chunk_tree_definitions.hpp"
 #include "container_ops.hpp"
 #include "interop_engine.hpp"
 #include "serialization.hpp"
