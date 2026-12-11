@@ -1180,4 +1180,28 @@ std::optional<bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>> bitmap<K
     return result;
 }
 
+// The alignment and size of the payload a container takes in the frozen form.
+template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy>
+    requires detail::valid_container_set<Key, ContainerSet>
+auto bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_payload_layout( handle_type const & container ) noexcept -> std::pair<std::size_t, std::size_t> {
+    switch ( container.kind() ) {
+        case detail::container_kind::array:
+            return {
+                alignof( low_type ),
+                static_cast<std::size_t>( container.count() ) * sizeof( low_type )
+            };
+        case detail::container_kind::run:
+            return {
+                alignof( typename run_container_type::run ),
+                static_cast<std::size_t>( container.count() ) * sizeof( typename run_container_type::run )
+            };
+        case detail::container_kind::bitset:
+            return {
+                alignof( std::uint64_t ),
+                static_cast<std::size_t>( layout_type::word_count ) * sizeof( std::uint64_t )
+            };
+    }
+    std::unreachable();
+}
+
 } // namespace frsr::roaring

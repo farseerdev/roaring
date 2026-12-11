@@ -188,6 +188,7 @@ endif()
 
 add_library(frsr_roaring STATIC
     src/library_configuration.cpp
+    src/chunk_tree.cpp
     src/bitmap_u16_value_eager.cpp
     src/bitmap_u16_value_lazy.cpp
     src/bitmap_u16_atomic_eager.cpp
