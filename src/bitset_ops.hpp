@@ -1485,7 +1485,7 @@ template <typename Low>
 [[ gnu::always_inline ]] inline unsigned whole_register( Low const loaded ) noexcept {
     static_assert( sizeof( Low ) <= sizeof( unsigned ) );
     unsigned value{ loaded };
-#if defined( __GNUC__ ) && defined( __x86_64__ )
+#if defined( __GNUC__ ) && !defined( __clang__ ) && defined( __x86_64__ )
     __asm__( "" : "+r"( value ) );
 #endif
     return value;
