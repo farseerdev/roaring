@@ -124,28 +124,6 @@ inline constexpr std::size_t kSkewedMergeMinTotal{ 64 };
     return shorter_by( ratio, x, y ) || shorter_by( ratio, y, x );
 }
 
-// Route the in-place bitset combine through the Harley-Seal carry-save kernel
-// (fused_combine_inplace_popcount) instead of the naive per-word loop in
-// combine_bitset_bitset_inplace (bitset_ops.hpp).
-//
-// Harley-Seal is what CRoaring uses to compute the result cardinality in one pass:
-// a carry-save tree folds 16 SIMD registers' worth of op-results into weighted
-// counters so one vector popcount runs per 16 registers instead of one per register.
-// In a standalone microbench (clang, AVX2, LTO) the kernel measures faster
-// than the naive loop (whose popcount clang already auto-vectorizes via Mula). But
-// wired into the live library it regressed large in-place set-ops,
-// consistently, inline and [[gnu::noinline]], across repeated measurement
-// sessions — the in-context cause is unresolved (whole-module LTO register
-// allocation / scheduling, or the cold freshly-copied destination being more
-// memory-bound than the hot microbench). Left off by default; the kernel is
-// retained, gated, to retry under a different workload shape, a different
-// microarchitecture, or GCC, where the in-context codegen may differ. Flip to
-// true and A/B the *Inplace + UnionMany set-op bench. Retried on AArch64
-// (NEON native per-byte count) at larger scale — neutral-to-worse there too,
-// across repeated runs; the in-context loss is not the AVX2 popcount
-// emulation. Stays off everywhere.
-inline constexpr bool kFusedHarleySealPopcount{ false };
-
 // Route array ∩ array through the SSE4.2 cmpestrm vectorized kernel
 // (intersect_array_array_sse42, array_ops.hpp) instead of the scalar two-pointer merge.
 //

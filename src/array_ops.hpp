@@ -14,7 +14,7 @@
 #include <cstring>
 #include <type_traits>
 #include <utility>
-#if defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+#if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
 #endif
 #if defined( __ARM_NEON ) && defined( __aarch64__ )
