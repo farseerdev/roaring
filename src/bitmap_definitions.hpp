@@ -10,6 +10,8 @@
 #include "array_ops.hpp"
 #include "run_ops.hpp"
 #include "chunk_tree_definitions.hpp"
+#include "container_handle_definitions.hpp"
+#include "container_conversion_definitions.hpp"
 #include "container_range_definitions.hpp"
 #include "container_ops.hpp"
 #include "interop_engine.hpp"
@@ -21,6 +23,107 @@
         requires detail::valid_container_set<Key, ContainerSet>
 
 namespace frsr::roaring {
+
+// ---- containers made from sorted values: defined first, for the members below that call them ----
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::make_fast_container( handle_type && array_handle ) noexcept -> handle_type {
+    if constexpr ( supports_bitset_container ) {
+        if ( array_handle.count() >= array_to_bitset_threshold ) {
+            auto const values{ std::as_const( array_handle ).as_array().values };
+            return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+        }
+    }
+    return std::move( array_handle );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::make_fast_container_from_scratch( detail::small_array_values<low_type> const & values ) -> handle_type {
+    if constexpr ( supports_bitset_container ) {
+        if ( values.size() >= array_to_bitset_threshold ) {
+            return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+        }
+    }
+    return handle_type::make_array_from_sorted( { values.data(), values.size() } );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::make_policy_container_from_sorted_keys(
+        std::span<key_type const> const sorted_keys,
+        std::uint16_t const bitset_threshold
+    ) -> handle_type {
+    if constexpr ( uses_default_container_set ) {
+        return detail::make_container_from_sorted_keys<layout_type, CowPolicy, RunSelectionPolicy>( sorted_keys, bitset_threshold );
+    } else {
+        detail::small_array_values<low_type> values;
+        for ( auto const key : sorted_keys ) {
+            auto const low{ layout_type::low_key( key ) };
+            if ( values.empty() || values.back() != low ) {
+                values.push_back( low );
+            }
+        }
+        return make_policy_container_from_sorted_vector( std::move( values ), bitset_threshold );
+    }
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+template <typename ForcedRunSelectionPolicy>
+auto FRSR_ROARING_BITMAP::make_policy_container_from_sorted_vector(
+        detail::small_array_values<low_type> && sorted_values,
+        std::uint16_t const bitset_threshold
+    ) -> handle_type {
+    if constexpr ( uses_default_container_set ) {
+        return detail::make_container_from_sorted_vector<layout_type, CowPolicy, ForcedRunSelectionPolicy>(
+            std::move( sorted_values ),
+            bitset_threshold
+        );
+    } else {
+        if ( sorted_values.empty() ) {
+            return handle_type{};
+        }
+
+        auto const value_count{ sorted_values.size() };
+        auto const array_bytes{ value_count * sizeof( low_type ) };
+        auto const bitset_bytes{ layout_type::word_count * sizeof( std::uint64_t ) };
+        auto best_non_run_bytes{ array_bytes };
+        if constexpr ( supports_bitset_container ) {
+            if ( value_count >= bitset_threshold && bitset_bytes <= array_bytes ) {
+                best_non_run_bytes = bitset_bytes;
+            }
+        }
+
+        if constexpr ( supports_run_container && ForcedRunSelectionPolicy::eager ) {
+            if ( auto run{ detail::try_make_run_from_sorted_values_capped<layout_type>(
+                     { sorted_values.data(), sorted_values.size() },
+                     best_non_run_bytes
+                 ) } ) {
+                return detail::handle_from_run_container<layout_type, CowPolicy>( *run );
+            }
+        }
+
+        if constexpr ( supports_bitset_container ) {
+            if ( value_count >= bitset_threshold && bitset_bytes <= array_bytes ) {
+                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { sorted_values.data(), sorted_values.size() } );
+            }
+        }
+        return handle_type::make_array_from_sorted( { sorted_values.data(), sorted_values.size() } );
+    }
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+template <typename ForcedRunSelectionPolicy>
+auto FRSR_ROARING_BITMAP::make_policy_container_from_sorted_values(
+        std::span<low_type const> const sorted_values,
+        std::uint16_t const bitset_threshold
+    ) -> handle_type {
+    if constexpr ( uses_default_container_set ) {
+        return detail::make_container_from_sorted_values<layout_type, CowPolicy, ForcedRunSelectionPolicy>( sorted_values, bitset_threshold );
+    } else {
+        detail::small_array_values<low_type> values;
+        values.assign( sorted_values.begin(), sorted_values.end() );
+        return make_policy_container_from_sorted_vector<ForcedRunSelectionPolicy>( std::move( values ), bitset_threshold );
+    }
+}
 
 FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::byte_size() const noexcept -> size_type {
@@ -3091,6 +3194,81 @@ auto FRSR_ROARING_BITMAP::intersect_run_bitset_by_coverage( handle_type const & 
         bitset_side.as_bitset(),
         store.take_retired( detail::container_kind::bitset )
     );
+}
+
+// ---- point operations: a single value added to, or looked up in, a bitmap ----
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::contains_bulk( bulk_context & ctx, key_type const value ) const noexcept -> bool {
+    auto const chunk{ layout_type::chunk_key( value ) };
+    auto const low  { layout_type::low_key( value ) };
+    if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() ) [[likely]] {
+        if ( ctx.chunk == chunk ) {
+            return detail::container_contains( *ctx.slot, low );
+        }
+        if ( try_adjacent_chunk( chunk, ctx.at ) ) {
+            ctx.chunk           = chunk;
+            ctx.slot            = &chunks_.slot( ctx.at );
+            ctx.payload_private = false;
+            return detail::container_contains( *ctx.slot, low );
+        }
+    }
+    auto const at{ lower_bound_outlined( chunk ) };
+    if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
+        ctx.reset();
+        return false;
+    }
+    ctx.chunk           = chunk;
+    ctx.at              = at;
+    ctx.slot            = &chunks_.slot( at );
+    ctx.generation      = chunks_.generation();
+    ctx.payload_private = false;
+    return detail::container_contains( *ctx.slot, low );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::add_bulk( bulk_context & ctx, key_type const value ) noexcept( detail::allocation_failure_terminates ) -> bool {
+    FRSR_ROARING_WRITE_SCOPE;
+    auto const chunk{ layout_type::chunk_key( value ) };
+    if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() && ctx.chunk == chunk && ( !table_sharing || context_writes( ctx ) ) ) [[likely]] {
+        assert( !chunks_.must_unshare() && "a copy was taken while a context on the bitmap was alive" );
+        // The context was filled from this (non-const) bitmap, whose slots are not const.
+        auto       & slot{ const_cast<handle_type &>( *ctx.slot ) };
+        auto const   low { layout_type::low_key( value ) };
+        // The common hit is an in-order append into a private array: one
+        // inline lane, as the reference's is, before the kind dispatch.
+        if ( ctx.payload_private && slot.holds_array() ) [[likely]] {
+            if ( detail::as_array_already_private( slot ).try_append( low ) ) [[likely]] {
+                ++size_;
+                promote_if_needed( slot );
+                return true;
+            }
+        }
+        auto const added{
+            ctx.payload_private
+                ? detail::container_add_already_private( slot, low )
+                : detail::container_add               ( slot, low )
+        };
+        if ( !added ) { return false; }
+        ctx.payload_private = true;
+        ++size_;
+        promote_if_needed( slot );
+        return true;
+    }
+    return add_impl( value, &ctx );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
+void FRSR_ROARING_BITMAP::promote_array( handle_type & slot ) {
+    if constexpr ( supports_bitset_container ) {
+        // [croaring-ref] deps/croaring/include/roaring/roaring.h: array→bitset promotion concept
+        // std::as_const avoids an unneeded write-barrier clone under a
+        // refcounted CowPolicy: slot is about to be wholly replaced below.
+        auto const values{ std::as_const( slot ).as_array().values };
+        slot = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+    } else {
+        slot = optimize_container_for_policy( std::move( slot ) );
+    }
 }
 
 } // namespace frsr::roaring

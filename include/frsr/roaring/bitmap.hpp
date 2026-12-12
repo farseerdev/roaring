@@ -564,32 +564,7 @@ public:
         return detail::container_contains( chunks_.slot( at ), layout_type::low_key( value ) );
     }
 
-    [[nodiscard]] bool contains_bulk( bulk_context & ctx, key_type const value ) const noexcept {
-        auto const chunk{ layout_type::chunk_key( value ) };
-        auto const low  { layout_type::low_key( value ) };
-        if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() ) [[likely]] {
-            if ( ctx.chunk == chunk ) {
-                return detail::container_contains( *ctx.slot, low );
-            }
-            if ( try_adjacent_chunk( chunk, ctx.at ) ) {
-                ctx.chunk           = chunk;
-                ctx.slot            = &chunks_.slot( ctx.at );
-                ctx.payload_private = false;
-                return detail::container_contains( *ctx.slot, low );
-            }
-        }
-        auto const at{ lower_bound_outlined( chunk ) };
-        if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
-            ctx.reset();
-            return false;
-        }
-        ctx.chunk           = chunk;
-        ctx.at              = at;
-        ctx.slot            = &chunks_.slot( at );
-        ctx.generation      = chunks_.generation();
-        ctx.payload_private = false;
-        return detail::container_contains( *ctx.slot, low );
-    }
+    [[nodiscard]] bool contains_bulk( bulk_context & ctx, key_type const value ) const noexcept;
 
     [[nodiscard]] bool add( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
@@ -601,36 +576,7 @@ public:
     // and the value goes straight into its container. Everything else (a new
     // chunk) is the shared add_impl.
     // [croaring-ref] deps/croaring/src/roaring.c:add_bulk_impl
-    [[nodiscard]] bool add_bulk( bulk_context & ctx, key_type const value ) noexcept( detail::allocation_failure_terminates ) {
-        FRSR_ROARING_WRITE_SCOPE;
-        auto const chunk{ layout_type::chunk_key( value ) };
-        if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() && ctx.chunk == chunk && ( !table_sharing || context_writes( ctx ) ) ) [[likely]] {
-            assert( !chunks_.must_unshare() && "a copy was taken while a context on the bitmap was alive" );
-            // The context was filled from this (non-const) bitmap, whose slots are not const.
-            auto       & slot{ const_cast<handle_type &>( *ctx.slot ) };
-            auto const   low { layout_type::low_key( value ) };
-            // The common hit is an in-order append into a private array: one
-            // inline lane, as the reference's is, before the kind dispatch.
-            if ( ctx.payload_private && slot.holds_array() ) [[likely]] {
-                if ( detail::as_array_already_private( slot ).try_append( low ) ) [[likely]] {
-                    ++size_;
-                    promote_if_needed( slot );
-                    return true;
-                }
-            }
-            auto const added{
-                ctx.payload_private
-                    ? detail::container_add_already_private( slot, low )
-                    : detail::container_add               ( slot, low )
-            };
-            if ( !added ) { return false; }
-            ctx.payload_private = true;
-            ++size_;
-            promote_if_needed( slot );
-            return true;
-        }
-        return add_impl( value, &ctx );
-    }
+    [[nodiscard]] bool add_bulk( bulk_context & ctx, key_type const value ) noexcept( detail::allocation_failure_terminates );
 
     [[nodiscard]] bool remove( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
@@ -2071,28 +2017,11 @@ private:
     // Fast container creation from an owned array handle: skips run detection for hot
     // binary-op paths. Run conversion (if desired) is deferred to optimize_for_storage()
     // / bulk_or_finish().
-    [[nodiscard, gnu::always_inline]] static handle_type
-    make_fast_container( handle_type && array_handle ) noexcept {
-        if constexpr ( supports_bitset_container ) {
-            if ( array_handle.count() >= array_to_bitset_threshold ) {
-                auto const values{ std::as_const( array_handle ).as_array().values };
-                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-            }
-        }
-        return std::move( array_handle );
-    }
+    [[nodiscard, gnu::always_inline]] static handle_type make_fast_container( handle_type && array_handle ) noexcept;
 
     // Fast container creation from a scratch span: copies values and skips run detection.
     // Preserves the scratch buffer's capacity for reuse across loop iterations.
-    [[nodiscard, gnu::always_inline]] static handle_type
-    make_fast_container_from_scratch( detail::small_array_values<low_type> const & values ) {
-        if constexpr ( supports_bitset_container ) {
-            if ( values.size() >= array_to_bitset_threshold ) {
-                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-            }
-        }
-        return handle_type::make_array_from_sorted( { values.data(), values.size() } );
-    }
+    [[nodiscard, gnu::always_inline]] static handle_type make_fast_container_from_scratch( detail::small_array_values<low_type> const & values );
 
     // Reuse-aware twin of make_fast_container_from_scratch: the result is
     // rebuilt into a retired scratch payload of the matching kind when one is
@@ -2127,77 +2056,19 @@ private:
     [[nodiscard]] static handle_type make_policy_container_from_sorted_vector(
         detail::small_array_values<low_type> && sorted_values,
         std::uint16_t const bitset_threshold
-    ) {
-        if constexpr ( uses_default_container_set ) {
-            return detail::make_container_from_sorted_vector<layout_type, CowPolicy, ForcedRunSelectionPolicy>(
-                std::move( sorted_values ),
-                bitset_threshold
-            );
-        } else {
-            if ( sorted_values.empty() ) {
-                return handle_type{};
-            }
-
-            auto const value_count{ sorted_values.size() };
-            auto const array_bytes{ value_count * sizeof( low_type ) };
-            auto const bitset_bytes{ layout_type::word_count * sizeof( std::uint64_t ) };
-            auto best_non_run_bytes{ array_bytes };
-            if constexpr ( supports_bitset_container ) {
-                if ( value_count >= bitset_threshold && bitset_bytes <= array_bytes ) {
-                    best_non_run_bytes = bitset_bytes;
-                }
-            }
-
-            if constexpr ( supports_run_container && ForcedRunSelectionPolicy::eager ) {
-                if ( auto run{ detail::try_make_run_from_sorted_values_capped<layout_type>(
-                         { sorted_values.data(), sorted_values.size() },
-                         best_non_run_bytes
-                     ) } ) {
-                    return detail::handle_from_run_container<layout_type, CowPolicy>( *run );
-                }
-            }
-
-            if constexpr ( supports_bitset_container ) {
-                if ( value_count >= bitset_threshold && bitset_bytes <= array_bytes ) {
-                    return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { sorted_values.data(), sorted_values.size() } );
-                }
-            }
-            return handle_type::make_array_from_sorted( { sorted_values.data(), sorted_values.size() } );
-        }
-    }
+    );
 
     template <typename ForcedRunSelectionPolicy = RunSelectionPolicy>
     [[nodiscard]] static handle_type make_policy_container_from_sorted_values(
         std::span<low_type const> const sorted_values,
         std::uint16_t const bitset_threshold
-    ) {
-        if constexpr ( uses_default_container_set ) {
-            return detail::make_container_from_sorted_values<layout_type, CowPolicy, ForcedRunSelectionPolicy>( sorted_values, bitset_threshold );
-        } else {
-            detail::small_array_values<low_type> values;
-            values.assign( sorted_values.begin(), sorted_values.end() );
-            return make_policy_container_from_sorted_vector<ForcedRunSelectionPolicy>( std::move( values ), bitset_threshold );
-        }
-    }
+    );
 
     // One chunk's values as given to add_sorted_many (whole keys, ascending, duplicates allowed).
     [[nodiscard]] static handle_type make_policy_container_from_sorted_keys(
         std::span<key_type const> const sorted_keys,
         std::uint16_t const bitset_threshold
-    ) {
-        if constexpr ( uses_default_container_set ) {
-            return detail::make_container_from_sorted_keys<layout_type, CowPolicy, RunSelectionPolicy>( sorted_keys, bitset_threshold );
-        } else {
-            detail::small_array_values<low_type> values;
-            for ( auto const key : sorted_keys ) {
-                auto const low{ layout_type::low_key( key ) };
-                if ( values.empty() || values.back() != low ) {
-                    values.push_back( low );
-                }
-            }
-            return make_policy_container_from_sorted_vector( std::move( values ), bitset_threshold );
-        }
-    }
+    );
 
     template <typename ForcedRunSelectionPolicy = RunSelectionPolicy>
     [[nodiscard]] static handle_type optimize_container_for_policy(
@@ -2558,17 +2429,7 @@ private:
             promote_array( slot );
         }
     }
-    [[gnu::cold, gnu::noinline]] void promote_array( handle_type & slot ) {
-        if constexpr ( supports_bitset_container ) {
-            // [croaring-ref] deps/croaring/include/roaring/roaring.h: array→bitset promotion concept
-            // std::as_const avoids an unneeded write-barrier clone under a
-            // refcounted CowPolicy: slot is about to be wholly replaced below.
-            auto const values{ std::as_const( slot ).as_array().values };
-            slot = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-        } else {
-            slot = optimize_container_for_policy( std::move( slot ) );
-        }
-    }
+    [[gnu::cold, gnu::noinline]] void promote_array( handle_type & slot );
 
     void apply_closed_range_operation(
         key_type const begin_value,
