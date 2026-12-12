@@ -10,6 +10,7 @@
 #include "array_ops.hpp"
 #include "run_ops.hpp"
 #include "chunk_tree_definitions.hpp"
+#include "container_handle_definitions.hpp"
 #include "container_conversion_definitions.hpp"
 #include "container_range_definitions.hpp"
 #include "container_ops.hpp"
