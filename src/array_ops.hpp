@@ -653,6 +653,7 @@ template <bool Greater, gallop_tail Tail, typename Element, typename Key, typena
     }
     // keys[lo] is below the limit; the first key that is not lies in (lo, lo + step], or at hi.
     auto const window_end{ std::min( lo + step, hi ) };
+// A portable vector form was measured slower here; clang: llvm/llvm-project#251935.
 #if defined( __AVX2__ )
     if constexpr ( Tail == gallop_tail::halvings && std::is_same_v<Element, std::uint16_t> && std::is_same_v<Key, std::uint16_t> && std::is_same_v<KeyOf, identity_key> ) {
         // The window halves down to sixteen keys, and one compare of all sixteen counts those below the limit. The

@@ -569,6 +569,7 @@ private:
     // compared with `key` at once. The window starts before the first key of a table of fewer, but
     // inside the block: the handles, 32 bytes each, precede the keys. Those lanes are shifted out of
     // the mask, which has two bits per key.
+    // A portable vector form was measured slower here; clang: llvm/llvm-project#251935.
     [[nodiscard]] [[gnu::always_inline]] cursor find_in_window( chunk_type const key ) const noexcept {
         auto const window{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( keys_ + size_ ) - 1 ) };
         auto const equal { _mm256_cmpeq_epi16( window, _mm256_set1_epi16( static_cast<short>( key ) ) ) };

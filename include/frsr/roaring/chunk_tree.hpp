@@ -24,6 +24,7 @@ inline constexpr std::int64_t chunk_key_pad{ std::numeric_limits<std::int64_t>::
 
 // The node scans: how many of the keys, sorted ascending with the pad behind them, are below `key`.
 // That is the position `key` has in the node.
+// A portable form (the halving below) was measured slower here; clang: llvm/llvm-project#251936.
 #if FRSR_ROARING_NODE_SCAN_AVX2
 template <unsigned Width>
 [[nodiscard, gnu::always_inline]] inline unsigned count_below( std::int64_t const * const keys, std::int64_t const key ) noexcept {

@@ -556,6 +556,7 @@ std::int32_t bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_vi
     if ( lo < num_blocks ) {
         auto const * const block{ values + static_cast<std::ptrdiff_t>( lo * gap ) };
 #if defined(_M_X64) || defined(__x86_64__)
+        // A portable vector form was measured slower here on g++.
         // The values are unsigned and the vector compare is signed: both sides are biased by 0x8000.
         __m128i const bias{ _mm_set1_epi16( static_cast<short>( 0x8000 ) ) };
         __m128i const needle{ _mm_xor_si128( _mm_set1_epi16( static_cast<short>( value ) ), bias ) };
@@ -779,7 +780,7 @@ template <typename Run>
 // carries the previous lane across vectors and widens every mask to 32 bits, which costs more than
 // the copy of the values it checks; this compares the neighbouring pairs of a whole vector at a time
 // and reads one verdict at the end. The last vector overlaps the one before it instead of leaving a
-// scalar remainder.
+// scalar remainder. A portable vector form was measured slower here on g++.
 [[nodiscard]] inline bool strictly_ascending( std::byte const * const values, std::size_t const count ) noexcept {
     if ( count < 2U ) {
         return true;
