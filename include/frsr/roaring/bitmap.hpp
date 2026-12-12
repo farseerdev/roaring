@@ -2017,28 +2017,11 @@ private:
     // Fast container creation from an owned array handle: skips run detection for hot
     // binary-op paths. Run conversion (if desired) is deferred to optimize_for_storage()
     // / bulk_or_finish().
-    [[nodiscard, gnu::always_inline]] static handle_type
-    make_fast_container( handle_type && array_handle ) noexcept {
-        if constexpr ( supports_bitset_container ) {
-            if ( array_handle.count() >= array_to_bitset_threshold ) {
-                auto const values{ std::as_const( array_handle ).as_array().values };
-                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-            }
-        }
-        return std::move( array_handle );
-    }
+    [[nodiscard, gnu::always_inline]] static handle_type make_fast_container( handle_type && array_handle ) noexcept;
 
     // Fast container creation from a scratch span: copies values and skips run detection.
     // Preserves the scratch buffer's capacity for reuse across loop iterations.
-    [[nodiscard, gnu::always_inline]] static handle_type
-    make_fast_container_from_scratch( detail::small_array_values<low_type> const & values ) {
-        if constexpr ( supports_bitset_container ) {
-            if ( values.size() >= array_to_bitset_threshold ) {
-                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-            }
-        }
-        return handle_type::make_array_from_sorted( { values.data(), values.size() } );
-    }
+    [[nodiscard, gnu::always_inline]] static handle_type make_fast_container_from_scratch( detail::small_array_values<low_type> const & values );
 
     // Reuse-aware twin of make_fast_container_from_scratch: the result is
     // rebuilt into a retired scratch payload of the matching kind when one is
@@ -2073,77 +2056,19 @@ private:
     [[nodiscard]] static handle_type make_policy_container_from_sorted_vector(
         detail::small_array_values<low_type> && sorted_values,
         std::uint16_t const bitset_threshold
-    ) {
-        if constexpr ( uses_default_container_set ) {
-            return detail::make_container_from_sorted_vector<layout_type, CowPolicy, ForcedRunSelectionPolicy>(
-                std::move( sorted_values ),
-                bitset_threshold
-            );
-        } else {
-            if ( sorted_values.empty() ) {
-                return handle_type{};
-            }
-
-            auto const value_count{ sorted_values.size() };
-            auto const array_bytes{ value_count * sizeof( low_type ) };
-            auto const bitset_bytes{ layout_type::word_count * sizeof( std::uint64_t ) };
-            auto best_non_run_bytes{ array_bytes };
-            if constexpr ( supports_bitset_container ) {
-                if ( value_count >= bitset_threshold && bitset_bytes <= array_bytes ) {
-                    best_non_run_bytes = bitset_bytes;
-                }
-            }
-
-            if constexpr ( supports_run_container && ForcedRunSelectionPolicy::eager ) {
-                if ( auto run{ detail::try_make_run_from_sorted_values_capped<layout_type>(
-                         { sorted_values.data(), sorted_values.size() },
-                         best_non_run_bytes
-                     ) } ) {
-                    return detail::handle_from_run_container<layout_type, CowPolicy>( *run );
-                }
-            }
-
-            if constexpr ( supports_bitset_container ) {
-                if ( value_count >= bitset_threshold && bitset_bytes <= array_bytes ) {
-                    return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { sorted_values.data(), sorted_values.size() } );
-                }
-            }
-            return handle_type::make_array_from_sorted( { sorted_values.data(), sorted_values.size() } );
-        }
-    }
+    );
 
     template <typename ForcedRunSelectionPolicy = RunSelectionPolicy>
     [[nodiscard]] static handle_type make_policy_container_from_sorted_values(
         std::span<low_type const> const sorted_values,
         std::uint16_t const bitset_threshold
-    ) {
-        if constexpr ( uses_default_container_set ) {
-            return detail::make_container_from_sorted_values<layout_type, CowPolicy, ForcedRunSelectionPolicy>( sorted_values, bitset_threshold );
-        } else {
-            detail::small_array_values<low_type> values;
-            values.assign( sorted_values.begin(), sorted_values.end() );
-            return make_policy_container_from_sorted_vector<ForcedRunSelectionPolicy>( std::move( values ), bitset_threshold );
-        }
-    }
+    );
 
     // One chunk's values as given to add_sorted_many (whole keys, ascending, duplicates allowed).
     [[nodiscard]] static handle_type make_policy_container_from_sorted_keys(
         std::span<key_type const> const sorted_keys,
         std::uint16_t const bitset_threshold
-    ) {
-        if constexpr ( uses_default_container_set ) {
-            return detail::make_container_from_sorted_keys<layout_type, CowPolicy, RunSelectionPolicy>( sorted_keys, bitset_threshold );
-        } else {
-            detail::small_array_values<low_type> values;
-            for ( auto const key : sorted_keys ) {
-                auto const low{ layout_type::low_key( key ) };
-                if ( values.empty() || values.back() != low ) {
-                    values.push_back( low );
-                }
-            }
-            return make_policy_container_from_sorted_vector( std::move( values ), bitset_threshold );
-        }
-    }
+    );
 
     template <typename ForcedRunSelectionPolicy = RunSelectionPolicy>
     [[nodiscard]] static handle_type optimize_container_for_policy(
