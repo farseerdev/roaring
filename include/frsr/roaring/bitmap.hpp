@@ -564,32 +564,7 @@ public:
         return detail::container_contains( chunks_.slot( at ), layout_type::low_key( value ) );
     }
 
-    [[nodiscard]] bool contains_bulk( bulk_context & ctx, key_type const value ) const noexcept {
-        auto const chunk{ layout_type::chunk_key( value ) };
-        auto const low  { layout_type::low_key( value ) };
-        if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() ) [[likely]] {
-            if ( ctx.chunk == chunk ) {
-                return detail::container_contains( *ctx.slot, low );
-            }
-            if ( try_adjacent_chunk( chunk, ctx.at ) ) {
-                ctx.chunk           = chunk;
-                ctx.slot            = &chunks_.slot( ctx.at );
-                ctx.payload_private = false;
-                return detail::container_contains( *ctx.slot, low );
-            }
-        }
-        auto const at{ lower_bound_outlined( chunk ) };
-        if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
-            ctx.reset();
-            return false;
-        }
-        ctx.chunk           = chunk;
-        ctx.at              = at;
-        ctx.slot            = &chunks_.slot( at );
-        ctx.generation      = chunks_.generation();
-        ctx.payload_private = false;
-        return detail::container_contains( *ctx.slot, low );
-    }
+    [[nodiscard]] bool contains_bulk( bulk_context & ctx, key_type const value ) const noexcept;
 
     [[nodiscard]] bool add( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
@@ -601,36 +576,7 @@ public:
     // and the value goes straight into its container. Everything else (a new
     // chunk) is the shared add_impl.
     // [croaring-ref] deps/croaring/src/roaring.c:add_bulk_impl
-    [[nodiscard]] bool add_bulk( bulk_context & ctx, key_type const value ) noexcept( detail::allocation_failure_terminates ) {
-        FRSR_ROARING_WRITE_SCOPE;
-        auto const chunk{ layout_type::chunk_key( value ) };
-        if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() && ctx.chunk == chunk && ( !table_sharing || context_writes( ctx ) ) ) [[likely]] {
-            assert( !chunks_.must_unshare() && "a copy was taken while a context on the bitmap was alive" );
-            // The context was filled from this (non-const) bitmap, whose slots are not const.
-            auto       & slot{ const_cast<handle_type &>( *ctx.slot ) };
-            auto const   low { layout_type::low_key( value ) };
-            // The common hit is an in-order append into a private array: one
-            // inline lane, as the reference's is, before the kind dispatch.
-            if ( ctx.payload_private && slot.holds_array() ) [[likely]] {
-                if ( detail::as_array_already_private( slot ).try_append( low ) ) [[likely]] {
-                    ++size_;
-                    promote_if_needed( slot );
-                    return true;
-                }
-            }
-            auto const added{
-                ctx.payload_private
-                    ? detail::container_add_already_private( slot, low )
-                    : detail::container_add               ( slot, low )
-            };
-            if ( !added ) { return false; }
-            ctx.payload_private = true;
-            ++size_;
-            promote_if_needed( slot );
-            return true;
-        }
-        return add_impl( value, &ctx );
-    }
+    [[nodiscard]] bool add_bulk( bulk_context & ctx, key_type const value ) noexcept( detail::allocation_failure_terminates );
 
     [[nodiscard]] bool remove( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
@@ -2558,17 +2504,7 @@ private:
             promote_array( slot );
         }
     }
-    [[gnu::cold, gnu::noinline]] void promote_array( handle_type & slot ) {
-        if constexpr ( supports_bitset_container ) {
-            // [croaring-ref] deps/croaring/include/roaring/roaring.h: array→bitset promotion concept
-            // std::as_const avoids an unneeded write-barrier clone under a
-            // refcounted CowPolicy: slot is about to be wholly replaced below.
-            auto const values{ std::as_const( slot ).as_array().values };
-            slot = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-        } else {
-            slot = optimize_container_for_policy( std::move( slot ) );
-        }
-    }
+    [[gnu::cold, gnu::noinline]] void promote_array( handle_type & slot );
 
     void apply_closed_range_operation(
         key_type const begin_value,
