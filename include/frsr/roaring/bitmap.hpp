@@ -2017,11 +2017,28 @@ private:
     // Fast container creation from an owned array handle: skips run detection for hot
     // binary-op paths. Run conversion (if desired) is deferred to optimize_for_storage()
     // / bulk_or_finish().
-    [[nodiscard, gnu::always_inline]] static handle_type make_fast_container( handle_type && array_handle ) noexcept;
+    [[nodiscard, gnu::always_inline]] static handle_type
+    make_fast_container( handle_type && array_handle ) noexcept {
+        if constexpr ( supports_bitset_container ) {
+            if ( array_handle.count() >= array_to_bitset_threshold ) {
+                auto const values{ std::as_const( array_handle ).as_array().values };
+                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+            }
+        }
+        return std::move( array_handle );
+    }
 
     // Fast container creation from a scratch span: copies values and skips run detection.
     // Preserves the scratch buffer's capacity for reuse across loop iterations.
-    [[nodiscard, gnu::always_inline]] static handle_type make_fast_container_from_scratch( detail::small_array_values<low_type> const & values );
+    [[nodiscard, gnu::always_inline]] static handle_type
+    make_fast_container_from_scratch( detail::small_array_values<low_type> const & values ) {
+        if constexpr ( supports_bitset_container ) {
+            if ( values.size() >= array_to_bitset_threshold ) {
+                return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+            }
+        }
+        return handle_type::make_array_from_sorted( { values.data(), values.size() } );
+    }
 
     // Reuse-aware twin of make_fast_container_from_scratch: the result is
     // rebuilt into a retired scratch payload of the matching kind when one is

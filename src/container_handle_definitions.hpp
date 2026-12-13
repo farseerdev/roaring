@@ -94,29 +94,6 @@ auto array_ref<Layout, CowPolicy>::add_sorted( std::span<low_type const> const s
 }
 
 template <typename Layout, typename CowPolicy>
-[[gnu::hot, gnu::always_inline]] auto array_ref<Layout, CowPolicy>::remove( low_type const value ) -> bool {
-    auto const cardinality{ values.size() };
-    if ( cardinality == 0 || values.back() < value ) {
-        return false;
-    }
-    auto * const begin{ values.data() };
-    auto * const end{ begin + static_cast<std::ptrdiff_t>( cardinality ) };
-    auto * const loc{ std::lower_bound( begin, end, value ) };
-    if ( loc == end || *loc != value ) {
-        return false;
-    }
-    auto const remove_idx{ static_cast<std::size_t>( loc - begin ) };
-    std::memmove(
-        begin + remove_idx,
-        begin + remove_idx + 1,
-        ( cardinality - remove_idx - 1 ) * sizeof( low_type )
-    );
-    values.resize_uninitialized( cardinality - 1 );
-    sync_header();
-    return true;
-}
-
-template <typename Layout, typename CowPolicy>
 auto array_ref<Layout, CowPolicy>::add_out_of_order( low_type const value ) -> bool {
     auto const cardinality{ values.size() };
     if ( cardinality == 0 || values.back() < value ) {

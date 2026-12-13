@@ -1543,7 +1543,27 @@ public:
     // out-of-order value. Out of line, as the reference's array_container_add is.
     [[nodiscard]] [[gnu::noinline]] bool add_out_of_order( low_type const value );
 
-    [[nodiscard]] bool remove( low_type const value );
+    [[nodiscard]] bool remove( low_type const value ) {
+        auto const cardinality{ values.size() };
+        if ( cardinality == 0 || values.back() < value ) {
+            return false;
+        }
+        auto * const begin{ values.data() };
+        auto * const end{ begin + static_cast<std::ptrdiff_t>( cardinality ) };
+        auto * const loc{ std::lower_bound( begin, end, value ) };
+        if ( loc == end || *loc != value ) {
+            return false;
+        }
+        auto const remove_idx{ static_cast<std::size_t>( loc - begin ) };
+        std::memmove(
+            begin + remove_idx,
+            begin + remove_idx + 1,
+            ( cardinality - remove_idx - 1 ) * sizeof( low_type )
+        );
+        values.resize_uninitialized( cardinality - 1 );
+        sync_header();
+        return true;
+    }
 
     // Adds every value of the sorted, duplicate-free `sorted_values` that is not
     // already present, resolving the payload ONCE for the whole group instead of
