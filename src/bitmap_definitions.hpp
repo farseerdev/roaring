@@ -27,27 +27,6 @@ namespace frsr::roaring {
 // ---- containers made from sorted values: defined first, for the members below that call them ----
 
 FRSR_ROARING_BITMAP_TEMPLATE
-auto FRSR_ROARING_BITMAP::make_fast_container( handle_type && array_handle ) noexcept -> handle_type {
-    if constexpr ( supports_bitset_container ) {
-        if ( array_handle.count() >= array_to_bitset_threshold ) {
-            auto const values{ std::as_const( array_handle ).as_array().values };
-            return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-        }
-    }
-    return std::move( array_handle );
-}
-
-FRSR_ROARING_BITMAP_TEMPLATE
-auto FRSR_ROARING_BITMAP::make_fast_container_from_scratch( detail::small_array_values<low_type> const & values ) -> handle_type {
-    if constexpr ( supports_bitset_container ) {
-        if ( values.size() >= array_to_bitset_threshold ) {
-            return detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-        }
-    }
-    return handle_type::make_array_from_sorted( { values.data(), values.size() } );
-}
-
-FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::make_policy_container_from_sorted_keys(
         std::span<key_type const> const sorted_keys,
         std::uint16_t const bitset_threshold
