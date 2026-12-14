@@ -208,6 +208,7 @@ TEST( KernelCoverage, Vp2DifferenceAcrossBlockEdges ) {
 }
 #endif // FRSR_ROARING_VP2
 
+#if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
 // The one-merge union of two short arrays: the same values on both sides, one side the other plus the domain's top
 // value, and unrelated values, into an output of its own and over either operand.
 TEST( KernelCoverage, SmallVectorUnionAlikeAndApart ) {
@@ -258,6 +259,8 @@ TEST( KernelCoverage, SmallVectorUnionAlikeAndApart ) {
         }
     }
 }
+#endif // FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
+
 #endif
 
 // The scalar merges, driven directly. Every output is exactly as large as the contract says (a union and a symmetric

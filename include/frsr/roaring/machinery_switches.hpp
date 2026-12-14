@@ -15,11 +15,15 @@
 //
 //   VP2INTERSECT               the AVX-512 VP2INTERSECT array intersection and difference kernels and the cpuid probe for them
 //                              (x86-64; they run on the CPUs that have the instruction and nowhere else)
+//   SMALL_ARRAY_UNION          the one-merge AVX-512 union of two arrays of up to 32 values (x86-64, CPUs with AVX-512 VBMI2)
 
 #include <cstdint>
 
 #ifndef FRSR_ROARING_ENABLE_VP2INTERSECT
 #   define FRSR_ROARING_ENABLE_VP2INTERSECT 1
+#endif
+#ifndef FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
+#   define FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION 1
 #endif
 
 namespace frsr::roaring::detail {
@@ -27,7 +31,8 @@ namespace frsr::roaring::detail {
 // The switches as bits of one number, which library_configuration.hpp folds into the witness a program refers to.
 struct machinery_switches {
     static constexpr std::uint32_t signature{
-        ( ( FRSR_ROARING_ENABLE_VP2INTERSECT != 0 ? 1U : 0U ) << 0U )
+        ( ( FRSR_ROARING_ENABLE_VP2INTERSECT != 0 ? 1U : 0U ) << 0U ) |
+        ( ( FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION != 0 ? 1U : 0U ) << 1U )
     };
 };
 

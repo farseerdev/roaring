@@ -1333,6 +1333,7 @@ namespace x86_v4 {
 // A side of fewer values than this keeps a pair with a longer side on the scalar merge: a handful of values are
 // merged into a long array in less time than the vector merges take.
 inline constexpr std::size_t union_min_side{ 8 };
+#if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
 // A pair takes the one-merge union (defined with the vector union below) when neither side is empty or longer than
 // this.
 inline constexpr std::size_t union_small_max_side{ 32 };
@@ -1343,6 +1344,7 @@ FRSR_ROARING_X86_V4_KERNEL
 inline std::size_t union_sorted_uint16_small(
     std::uint16_t const * a, std::size_t sa, std::uint16_t const * b, std::size_t sb, std::uint16_t * out
 ) noexcept;
+#endif
 } // namespace x86_v4
 #endif
 
@@ -1360,12 +1362,14 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     if ( op == set_operation::bit_or ) {
         resize_uninitialized( result, lhs.values.size() + rhs.values.size() );
 #if FRSR_ROARING_X86_V4
+#if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
         if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
             if ( x86_v4::union_is_small( lhs.values.size(), rhs.values.size() ) && have_x86_v4() ) {
                 result.resize( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( li, lhs.values.size(), ri, rhs.values.size(), result.data() ) ) );
                 return;
             }
         }
+#endif
 #endif
         result.resize( static_cast<std::uint32_t>( union_sorted_scalar( li, lhs.values.size(), ri, rhs.values.size(), result.data() ) ) );
         return;
@@ -1567,6 +1571,7 @@ inline __m512i load_padded_block16( std::uint16_t const * const values, std::siz
     return _mm512_mask_loadu_epi16( _mm512_set1_epi16( -1 ), static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( std::min<std::size_t>( left, 32 ) ) ) ), values );
 }
 
+#if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
 // The union of two sorted arrays of 1 to 32 values each, in one merge with no branch on a value: each side is loaded
 // as a block padded with the highest value, the two blocks are merged, and the values that differ from their
 // predecessor are stored, exactly as many as there are (so `out` needs no slack, and may be `a` or `b`: both are
@@ -1611,6 +1616,7 @@ inline std::size_t union_sorted_uint16_small(
     _mm512_mask_storeu_epi16( out + count_lo, static_cast<__mmask32>( _bzhi_u32( ~0U, static_cast<unsigned>( count_hi ) ) ), _mm512_maskz_compress_epi16( keep_hi, hi ) );
     return count_lo + count_hi;
 }
+#endif // FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
 
 FRSR_ROARING_X86_V4_KERNEL
 inline std::size_t union_sorted_uint16(
@@ -1767,6 +1773,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const la{ lhs.values.size() };
         auto const lb{ rhs.values.size() };
+#if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
         if ( x86_v4::union_is_small( la, lb ) && have_x86_v4() ) {
             lhs.values.resize_uninitialized( la + lb );
             auto * const a{ lhs.values.data() };
@@ -1774,6 +1781,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
             lhs.sync_header();
             return;
         }
+#endif
         if ( la >= x86_v4::union_min_side && lb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, la, lb ) && have_x86_v4() ) {
             lhs.values.resize_uninitialized( la + lb );
             auto * const a{ lhs.values.data() };
@@ -1815,11 +1823,13 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const sa{ lhs.values.size() };
         auto const sb{ rhs.values.size() };
+#if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
         if ( x86_v4::union_is_small( sa, sb ) && have_x86_v4() ) {
             resize_uninitialized( out, sa + sb );
             out.resize( static_cast<std::uint32_t>( x86_v4::union_sorted_uint16_small( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) ) );
             return;
         }
+#endif
         if ( sa >= x86_v4::union_min_side && sb >= x86_v4::union_min_side && !lengths_apart( kSkewedVectorMergeRatio, sa, sb ) && have_x86_v4() ) {
             resize_uninitialized( out, sa + sb );
             auto const n{ x86_v4::union_sorted_uint16( lhs.values.data(), sa, rhs.values.data(), sb, out.data() ) };
