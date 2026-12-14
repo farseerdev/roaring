@@ -16,6 +16,7 @@
 // borrows the image's bytes, which must outlive it.
 
 #include <frsr/roaring/bitmap.hpp>
+#include <frsr/roaring/machinery_switches.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -41,7 +42,7 @@ namespace detail {
 // does not have gives a position of at most 64 and reads nothing (a rank block of an image that was not written by
 // the library can say so).
 [[nodiscard]] inline unsigned select_in_word( std::uint64_t word, unsigned rank ) noexcept {
-#if defined( __BMI2__ )
+#if defined( __BMI2__ ) && FRSR_ROARING_ENABLE_PDEP_SELECT
     // pdep is microcoded on older AMD cores, which is why it is taken only when the build targets BMI2 explicitly
     // (the library does not dispatch on the CPU at run time). The mask is the shift's own (shlx masks as well).
     return static_cast<unsigned>( std::countr_zero( _pdep_u64( std::uint64_t{ 1 } << ( rank & 63U ), word ) ) );
