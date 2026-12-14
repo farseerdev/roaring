@@ -226,7 +226,7 @@ auto interop_engine<Bitmap>::and_card( handle_type const & lhs, handle_type cons
                 return intersect_cardinality_array_array_sse42( left.data(), left.size(), right.data(), right.size() );
             }
         }
-#elif defined( __ARM_NEON ) && defined( __aarch64__ )
+#elif FRSR_ROARING_NEON_ARRAY_INTERSECT
         if constexpr ( std::is_same_v<low_type, std::uint16_t> ) {
             return intersect_cardinality_array_array_neon( left.data(), left.size(), right.data(), right.size() );
         }

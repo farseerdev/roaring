@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <frsr/roaring/machinery_switches.hpp>
+
 // Whether the chunk key scans (the nodes of the wide-key tree and the flat table of 16-bit keys) use
 // vector compares. FRSR_ROARING_PORTABLE_NODE_SCAN forces the portable scans on a target that has them.
 #if defined( __AVX2__ ) && !defined( FRSR_ROARING_PORTABLE_NODE_SCAN )
@@ -158,7 +160,13 @@ inline constexpr bool kSimdArrayIntersect{ true };
 // broadcast-compare + ADDV mask fold per block), so the win margin is
 // narrower than on x86; gated separately to allow an Apple-Silicon-measured
 // verdict.
-inline constexpr bool kSimdArrayIntersectNeon{ true };
+// FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT (machinery_switches.hpp) switches it, with the cardinality and in-place
+// forms that go with it; off, an AArch64 build runs the scalar merge as the reference does.
+#if defined( __ARM_NEON ) && defined( __aarch64__ ) && FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT
+#   define FRSR_ROARING_NEON_ARRAY_INTERSECT 1
+#else
+#   define FRSR_ROARING_NEON_ARRAY_INTERSECT 0
+#endif
 
 // A materializing bitset AND (`a & b`) whose result holds fewer values than the array limit: when true it
 // counts the common bits first and extracts them straight from the operands' words into an array container,

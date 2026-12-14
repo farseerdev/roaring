@@ -345,7 +345,7 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 }
 #endif  // __SSE4_2__
 
-#if defined( __ARM_NEON ) && defined( __aarch64__ )
+#if FRSR_ROARING_NEON_ARRAY_INTERSECT
 // The values one array holds below the other's first value share nothing with it: the blocks of the two start at the
 // first value of one at or above the first of the other. The start is that very value, not the block edge below it,
 // so that arrays that hold the same values here (the usual overlap of two runs of consecutive values) meet block
@@ -1427,9 +1427,9 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
                 return;
             }
         }
-#elif defined( __ARM_NEON ) && defined( __aarch64__ )
+#elif FRSR_ROARING_NEON_ARRAY_INTERSECT
         // NEON vectorized intersection — same over-allocate-by-one-vector contract.
-        if constexpr ( kSimdArrayIntersectNeon && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+        if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
             auto const sa{ lhs.values.size() };
             auto const sb{ rhs.values.size() };
             resize_uninitialized( result, std::min( sa, sb ) + 8U );
@@ -1911,8 +1911,8 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         finish( intersect_array_array_inplace_sse42( a, sa, b, sb ) );
         return;
     }
-#elif defined( __ARM_NEON ) && defined( __aarch64__ )
-    if constexpr ( kSimdArrayIntersectNeon && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+#elif FRSR_ROARING_NEON_ARRAY_INTERSECT
+    if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         finish( intersect_array_array_inplace_neon( a, sa, b, sb ) );
         return;
     }
