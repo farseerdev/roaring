@@ -26,6 +26,7 @@
 //   PAYLOAD_HEAP               container payloads coming from a mimalloc heap of the thread's own (a build that links mimalloc,
 //                              FRSR_ROARING_HAS_MIMALLOC)
 //   PDEP_SELECT                select_in_word (the ranked view) taking the BMI2 pdep instruction where the build has it
+//   GALLOP_VECTOR_BLOCK        the AVX2 compare that settles the last 16 keys of a forward gallop
 
 #include <cstdint>
 
@@ -56,6 +57,9 @@
 #ifndef FRSR_ROARING_ENABLE_PDEP_SELECT
 #   define FRSR_ROARING_ENABLE_PDEP_SELECT 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK
+#   define FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -70,7 +74,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS != 0 ? 1U : 0U ) << 5U ) |
         ( ( FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING != 0 ? 1U : 0U ) << 6U ) |
         ( ( FRSR_ROARING_ENABLE_PAYLOAD_HEAP != 0 ? 1U : 0U ) << 7U ) |
-        ( ( FRSR_ROARING_ENABLE_PDEP_SELECT != 0 ? 1U : 0U ) << 8U )
+        ( ( FRSR_ROARING_ENABLE_PDEP_SELECT != 0 ? 1U : 0U ) << 8U ) |
+        ( ( FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK != 0 ? 1U : 0U ) << 9U )
     };
 };
 
