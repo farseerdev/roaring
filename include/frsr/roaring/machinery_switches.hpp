@@ -31,6 +31,7 @@
 //   EQUAL_STRETCH_FOLLOW       the AVX-512 pass that follows a long stretch of equal bitset words a register at a time
 //   U64_DECODERS               the AVX-512 decoders of a bitset into 64-bit values (the reference decodes 64-bit bitmaps through a
 //                              32-bit scratch)
+//   RUNS_FROM_SORTED           the AVX-512 conversion of sorted 16-bit values into runs
 
 #include <cstdint>
 
@@ -73,6 +74,9 @@
 #ifndef FRSR_ROARING_ENABLE_U64_DECODERS
 #   define FRSR_ROARING_ENABLE_U64_DECODERS 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_RUNS_FROM_SORTED
+#   define FRSR_ROARING_ENABLE_RUNS_FROM_SORTED 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -91,7 +95,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK != 0 ? 1U : 0U ) << 9U ) |
         ( ( FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS != 0 ? 1U : 0U ) << 10U ) |
         ( ( FRSR_ROARING_ENABLE_EQUAL_STRETCH_FOLLOW != 0 ? 1U : 0U ) << 11U ) |
-        ( ( FRSR_ROARING_ENABLE_U64_DECODERS != 0 ? 1U : 0U ) << 12U )
+        ( ( FRSR_ROARING_ENABLE_U64_DECODERS != 0 ? 1U : 0U ) << 12U ) |
+        ( ( FRSR_ROARING_ENABLE_RUNS_FROM_SORTED != 0 ? 1U : 0U ) << 13U )
     };
 };
 

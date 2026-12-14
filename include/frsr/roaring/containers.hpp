@@ -791,6 +791,7 @@ template <typename Layout>
 #if FRSR_ROARING_X86_V4
 namespace x86_v4 {
 
+#if FRSR_ROARING_ENABLE_RUNS_FROM_SORTED
 // Writes the maximal runs of `size` sorted distinct 16-bit values (at least one) to `runs`, which holds exactly as
 // many. A run ends at every value its successor does not follow by one: those pairs are found 32 at a compare, and
 // VPCOMPRESSW packs the ends and the starts they name, which are stored interleaved (an end and the start of the
@@ -828,6 +829,7 @@ inline void runs_from_sorted_uint16(
     }
     std::memcpy( out, values + size - 1, sizeof( std::uint16_t ) );
 }
+#endif // FRSR_ROARING_ENABLE_RUNS_FROM_SORTED
 
 } // namespace x86_v4
 #endif // FRSR_ROARING_X86_V4

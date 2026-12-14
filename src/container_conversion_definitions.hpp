@@ -20,7 +20,7 @@ inline container_handle<Layout, CowPolicy> run_handle_from_counted_values(
     ref.runs.resize_uninitialized( static_cast<std::uint32_t>( run_count ) );
     auto * const runs{ ref.runs.data() };
     [[ maybe_unused ]] bool written{ false };
-#if FRSR_ROARING_X86_V4
+#if FRSR_ROARING_X86_V4 && FRSR_ROARING_ENABLE_RUNS_FROM_SORTED
     if constexpr ( std::same_as<low_type, std::uint16_t> ) {
         if ( have_x86_v4() ) [[ likely ]] {
             x86_v4::runs_from_sorted_uint16( sorted_values.data(), sorted_values.size(), runs );
