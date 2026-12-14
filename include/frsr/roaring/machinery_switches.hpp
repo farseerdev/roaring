@@ -21,6 +21,8 @@
 //                              instead of testing eight words at a time as the reference does
 //   NEON_ARRAY_INTERSECT       the AArch64 NEON array intersection (the sorted merge, its cardinality and its in-place form)
 //   SPARE_WORD_BLOCKS          each thread keeping the 8 KB word blocks of freed bitsets for its next bitsets
+//   MIMALLOC_BLOCK_COLOURING   the words of a bitset block starting at an offset chosen from the block's address when the
+//                              allocator is mimalloc (linked in, or found by name at run time)
 
 #include <cstdint>
 
@@ -42,6 +44,9 @@
 #ifndef FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 #   define FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
+#   define FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -53,7 +58,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP != 0 ? 1U : 0U ) << 2U ) |
         ( ( FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING != 0 ? 1U : 0U ) << 3U ) |
         ( ( FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT != 0 ? 1U : 0U ) << 4U ) |
-        ( ( FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS != 0 ? 1U : 0U ) << 5U )
+        ( ( FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS != 0 ? 1U : 0U ) << 5U ) |
+        ( ( FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING != 0 ? 1U : 0U ) << 6U )
     };
 };
 

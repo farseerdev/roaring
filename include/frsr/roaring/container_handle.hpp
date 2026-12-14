@@ -84,7 +84,7 @@
 
 // A program built without mimalloc can still run on it (preloaded, or linked in
 // by the host); it is then found by name at run time.
-#if !FRSR_ROARING_HAS_MIMALLOC && !defined( _WIN32 ) && __has_include( <dlfcn.h> )
+#if FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING && !FRSR_ROARING_HAS_MIMALLOC && !defined( _WIN32 ) && __has_include( <dlfcn.h> )
 #   include <dlfcn.h>
 #   define FRSR_ROARING_FINDS_MIMALLOC 1
 #else
@@ -93,6 +93,7 @@
 
 namespace frsr::roaring::detail {
 
+#if FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
 // The size of the block the allocator hands out for a request of this many
 // bytes, where the allocator can be asked; the request itself otherwise.
 // Makes one trial allocation, so callers keep the answer.
@@ -114,6 +115,7 @@ namespace frsr::roaring::detail {
     return bytes;
 #endif
 }
+#endif // FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
 
 #if FRSR_ROARING_HAS_MIMALLOC
 // Container payloads allocate from a DEDICATED per-thread mimalloc heap rather
@@ -754,7 +756,8 @@ private:
     // large the block it hands out really is, the words start a whole number
     // of lines further into it, a number picked from the block's address, so
     // the refcount words spread over many more sets. Only bytes the allocator
-    // would leave unused anyway are taken.
+    // would leave unused anyway are taken. (FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING=0
+    // asks the allocator for nothing and starts the words at the first line.)
     static constexpr std::size_t payload_line_bytes{ 64 };
     static constexpr std::size_t payload_colour_limit{ 16 };
     [[nodiscard]] static constexpr bool line_aligned_payload( std::size_t const bytes ) noexcept {
@@ -775,6 +778,10 @@ private:
         std::size_t colours; // how many starting lines the words may take (a power of two)
     };
     [[nodiscard]] static word_block_shape word_block() noexcept {
+#if !FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
+        // The words start at the first line the allocation leaves room for the refcount word before.
+        return word_block_shape{ payload_line_bytes + sizeof( word_array ), 1 };
+#else
         // Kept as one word, the colours in its low byte: a thread sees either nothing yet, and works the shape
         // out for itself, or all of it. A local static of two fields would rely on the build guarding its
         // initialisation, and a build may turn those guards off.
@@ -790,6 +797,7 @@ private:
             packed.store( shape, std::memory_order_relaxed );
         }
         return word_block_shape{ shape >> 8U, shape & 0xFFU };
+#endif
     }
     [[nodiscard]] static std::size_t payload_colour( std::byte const * const base, std::size_t const colours ) noexcept {
         auto const line{ reinterpret_cast<std::uintptr_t>( base ) / payload_line_bytes };
