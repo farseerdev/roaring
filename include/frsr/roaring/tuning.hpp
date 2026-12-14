@@ -198,8 +198,13 @@ inline constexpr bool kAndDemotesSparseBitsets{ FRSR_ROARING_AND_DEMOTES_SPARSE_
 #ifndef FRSR_ROARING_SPARE_WORD_BLOCKS
 #   define FRSR_ROARING_SPARE_WORD_BLOCKS 8
 #endif
+// FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS=0 (machinery_switches.hpp) removes the ring: every block goes to the allocator.
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 inline constexpr std::uint32_t spare_word_blocks{ FRSR_ROARING_SPARE_WORD_BLOCKS };
 static_assert( std::has_single_bit( spare_word_blocks ), "a power of two: the blocks wait in a ring" );
+#else
+inline constexpr std::uint32_t spare_word_blocks{ 0 };
+#endif
 
 // The chunk table of a bitmap with wide (64-bit) keys is a B+ tree; once it holds this many chunks and
 // the chunk keys are spread evenly enough, a flat directory indexed by the high bits of the key takes

@@ -798,6 +798,7 @@ private:
     [[nodiscard]] static std::byte * word_block_offset_slot( std::byte * const data ) noexcept {
         return data - rc_prefix_bytes - sizeof( word_block_offset );
     }
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
     // The word blocks a thread freed last wait here, in a ring, for its next bitsets (how many: spare_word_blocks,
     // see tuning.hpp). An operation that makes bitsets and drops them, or drops some and makes others, then goes
     // round the allocator, whose path for a block of this size is long, and the blocks it gets back are still in
@@ -828,8 +829,10 @@ private:
         static thread_local spare_word_block spare;
         return spare;
     }
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
     // Out of line: a call is nothing next to the 8 KB it hands out, and its callers stay small.
     [[nodiscard, gnu::noinline]] static void * allocate_word_block() {
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
         if ( auto & spare{ spare_block() }; spare.count != 0 ) {
             auto * const data{ static_cast<std::byte *>( spare.take() ) };
             if constexpr ( CowPolicy::refcounted ) {
@@ -837,6 +840,7 @@ private:
             }
             return data;
         }
+#endif
         auto const shape{ word_block() };
 #if FRSR_ROARING_HAS_MIMALLOC
         void * raw;
@@ -922,10 +926,12 @@ private:
     }
     // Out of line, as allocate_word_block is.
     [[gnu::noinline]] static void free_word_block( void * const data ) noexcept {
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
         if ( auto & spare{ spare_block() }; spare.count != spare_word_blocks && !spare.gone ) {
             spare.keep( data );
             return;
         }
+#endif
         release_word_block( data );
     }
     static void release_word_block( void * const data ) noexcept {

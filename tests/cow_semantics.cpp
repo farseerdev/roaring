@@ -355,6 +355,7 @@ void add_zeroed_bitsets( std::vector<handle_t<CowPolicy>> & bitsets, std::size_t
     }
 }
 
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 TYPED_TEST( RefcountedCow, WordBlocksFreedByAThreadServeItsNextBitsets ) {
     constexpr std::size_t kept{ spare_word_blocks };
     std::vector<handle_t<TypeParam>> bitsets;
@@ -372,7 +373,9 @@ TYPED_TEST( RefcountedCow, WordBlocksFreedByAThreadServeItsNextBitsets ) {
     add_zeroed_bitsets( bitsets, 2 * kept );
     FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load(), allocations_before + kept ); // the ring gave `kept`, the allocator the rest
 }
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 // The blocks come back in the order they were freed: an operation that repeats gets the same block for each chunk.
 // Frees the handles first to last. clear() leaves the order to the standard library, and the libraries differ.
 template <typename Handle>
@@ -402,7 +405,9 @@ TYPED_TEST( RefcountedCow, WordBlocksComeBackInTheOrderTheyWereFreed ) {
         drop_first_to_last( bitsets );
     }
 }
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 // A block that comes back from the ring is a new, unshared, zeroed bitset: nothing of its last use is left, and
 // copying and writing it behave as for any other.
 TYPED_TEST( RefcountedCow, WordBlockTakenFromTheRingIsAFreshBitset ) {
@@ -438,6 +443,7 @@ TYPED_TEST( RefcountedCow, WordBlockTakenFromTheRingIsAFreshBitset ) {
         EXPECT_NE( payload_of( bitsets[ i ] ), payload_of( bitsets[ i - 1 ] ) );
     }
 }
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
 TYPED_TEST( RefcountedCow, MoveTransfersWithoutRefcountTraffic ) {
     auto source{ make_spilled_array<TypeParam>() };
@@ -673,6 +679,7 @@ TEST( AtomicCowThreaded, CopyMergeDestroyRace ) {
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
 }
 
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 // The blocks a thread keeps are released when it ends - including blocks that another thread made - so that
 // nothing stays allocated behind a finished thread.
 TEST( AtomicCowThreaded, WordBlocksKeptByAnEndedThreadAreReleased ) {
@@ -701,5 +708,6 @@ TEST( AtomicCowThreaded, WordBlocksKeptByAnEndedThreadAreReleased ) {
     // the other thread's blocks and everything it kept are gone: none of its blocks stays allocated
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load() + kept, live_before );
 }
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
 } // anonymous namespace

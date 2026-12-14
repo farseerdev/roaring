@@ -20,6 +20,7 @@
 //   SPARSE_DECODE_STAGING      the AVX-512 sparse bitset-to-array decoder listing the words that hold a value 64 at a step,
 //                              instead of testing eight words at a time as the reference does
 //   NEON_ARRAY_INTERSECT       the AArch64 NEON array intersection (the sorted merge, its cardinality and its in-place form)
+//   SPARE_WORD_BLOCKS          each thread keeping the 8 KB word blocks of freed bitsets for its next bitsets
 
 #include <cstdint>
 
@@ -38,6 +39,9 @@
 #ifndef FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT
 #   define FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
+#   define FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -48,7 +52,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION != 0 ? 1U : 0U ) << 1U ) |
         ( ( FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP != 0 ? 1U : 0U ) << 2U ) |
         ( ( FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING != 0 ? 1U : 0U ) << 3U ) |
-        ( ( FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT != 0 ? 1U : 0U ) << 4U )
+        ( ( FRSR_ROARING_ENABLE_NEON_ARRAY_INTERSECT != 0 ? 1U : 0U ) << 4U ) |
+        ( ( FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS != 0 ? 1U : 0U ) << 5U )
     };
 };
 
