@@ -582,6 +582,7 @@ inline std::uint32_t * extract_setbits_uint32(
     return out;
 }
 
+#if FRSR_ROARING_ENABLE_U64_DECODERS
 // Writes the 16 byte values of `bytes` the low 16 bits of `lanes` select, plus the 64-bit lanes of `base`, to `out`:
 // two stores of 8. The second is made whether or not it holds a value, sparing a branch on a word's count, unless
 // it could lie past `end`.
@@ -649,6 +650,7 @@ inline std::uint64_t * extract_setbits_uint64(
     }
     return out;
 }
+#endif // FRSR_ROARING_ENABLE_U64_DECODERS
 
 // The same decoder for the words of (words1 AND words2), given the number of common bits `card` and writing
 // exactly that many values. There is no `word != 0` test: on a sparse intersection about half the words are
@@ -752,7 +754,7 @@ typedef std::uint32_t setbit_decode_lane_block
 [[ gnu::hot ]] inline std::uint64_t * extract_setbits_uint64(
     std::uint64_t const * const words, std::size_t const n, std::uint64_t * out, std::size_t const count, std::uint64_t const base
 ) noexcept {
-#if FRSR_ROARING_X86_V4
+#if FRSR_ROARING_X86_V4 && FRSR_ROARING_ENABLE_U64_DECODERS
     if ( have_x86_v4() ) [[likely]] {
         return x86_v4::extract_setbits_uint64( words, n, out, count, base );
     }

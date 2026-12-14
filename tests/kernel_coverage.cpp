@@ -677,6 +677,7 @@ void expect_setbits_extracted( block_words const & words, std::size_t const n ) 
     EXPECT_TRUE( std::all_of( storage.begin() + static_cast<std::ptrdiff_t>( guard + expected.size() ), storage.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
 }
 
+#if FRSR_ROARING_ENABLE_U64_DECODERS
 TEST( KernelCoverage, BitsetExtractionUint64SparsePrefix ) {
     if ( !detail::have_x86_v4() ) {
         GTEST_SKIP() << "no AVX-512 VBMI2";
@@ -721,6 +722,7 @@ TEST( KernelCoverage, BitsetExtractionUint64LastWord ) {
         EXPECT_TRUE( std::all_of( storage.end() - guard, storage.end(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
     }
 }
+#endif // FRSR_ROARING_ENABLE_U64_DECODERS
 
 // A group of eight words in which no word holds more than one value: every lane nonzero, and zero words around the
 // largest value of a block.
@@ -793,6 +795,7 @@ TEST( KernelCoverage, BitsetExtractionSparse ) {
     }
 }
 
+#if FRSR_ROARING_ENABLE_U64_DECODERS
 TEST( KernelCoverage, BitsetExtractionUint64 ) {
     if ( !detail::have_x86_v4() ) {
         GTEST_SKIP() << "no AVX-512 VBMI2";
@@ -838,6 +841,7 @@ TEST( KernelCoverage, BitsetExtractionUint64 ) {
         }
     }
 }
+#endif // FRSR_ROARING_ENABLE_U64_DECODERS
 
 #endif // FRSR_ROARING_X86_V4
 
