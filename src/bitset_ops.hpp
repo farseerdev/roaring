@@ -135,7 +135,7 @@ FRSR_ROARING_X86_V4_KERNEL
 }
 
 // The index at which the stretch of words equal to `value` that starts at `index` ends (`end` at most).
-#if FRSR_ROARING_X86_V4
+#if FRSR_ROARING_X86_V4 && FRSR_ROARING_ENABLE_EQUAL_STRETCH_FOLLOW
 FRSR_ROARING_X86_V4_KERNEL
 [[nodiscard]] inline std::size_t end_of_equal_words_v4( std::uint64_t const * const words, std::size_t index, std::size_t const end, std::uint64_t const value ) noexcept {
     auto const lanes{ _mm512_set1_epi64( static_cast<long long>( value ) ) };
@@ -159,7 +159,7 @@ template <bool Full>
     [[maybe_unused]] unsigned steps{ 0 };
     while ( index + 4U <= end && ( Full ? four_words_full( words + index ) : four_words_empty( words + index ) ) ) {
         index += 4U;
-#if FRSR_ROARING_X86_V4
+#if FRSR_ROARING_X86_V4 && FRSR_ROARING_ENABLE_EQUAL_STRETCH_FOLLOW
         if ( ++steps == 2U && have_x86_v4() ) {
             return end_of_equal_words_v4( words, index, end, value );
         }
