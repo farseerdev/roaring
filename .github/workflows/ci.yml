@@ -24,7 +24,7 @@ env:
 
 jobs:
   linux:
-    name: ${{ matrix.compiler }} / ${{ matrix.sbo == 'on' && 'inline buffers' || 'no inline buffers' }} / ${{ matrix.mode }}${{ matrix.sharing != 'off' && format(' / table sharing {0}', matrix.sharing) || '' }}
+    name: ${{ matrix.compiler }} / ${{ matrix.sbo == 'on' && 'inline buffers' || 'no inline buffers' }} / ${{ matrix.mode }}${{ matrix.sharing != 'off' && format(' / table sharing {0}', matrix.sharing) || '' }}${{ matrix.plain == 'on' && ' / plain (no machinery)' || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -42,6 +42,9 @@ jobs:
           - { compiler: clang-22, sbo: off, mode: no-lto,   sharing: off }
           - { compiler: gcc-15,   sbo: off, mode: no-lto,   sharing: off }
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: on }
+          # plain: every machinery switch off (FRSR_ROARING_PLAIN, include/frsr/roaring/machinery_switches.hpp)
+          - { compiler: clang-22, sbo: off, mode: compiled, sharing: off, plain: on }
+          - { compiler: gcc-15,   sbo: on,  mode: compiled, sharing: off, plain: on }
           - { compiler: gcc-15,   sbo: on,  mode: compiled, sharing: on }
           - { compiler: clang-22, sbo: on,  mode: compiled, sharing: every-table }
           - { compiler: gcc-15,   sbo: off, mode: compiled, sharing: every-table }
@@ -138,6 +141,7 @@ jobs:
             no-lto)      mode_args="-DFRSR_ROARING_NO_LTO=ON" ;;
           esac
           build_type=Release
+          [ "${{ matrix.plain }}" = on ] && mode_args="$mode_args -DFRSR_ROARING_PLAIN=ON"
           case "${{ matrix.sharing }}" in
             on)          mode_args="$mode_args -DFRSR_ROARING_TABLE_SHARING=1" ;;
             every-table) mode_args="$mode_args -DFRSR_ROARING_TABLE_SHARING=1 -DFRSR_ROARING_TEST_SHARE_EVERY_TABLE=ON"; build_type=DevRelease ;; # DevRelease keeps assertions on (Release defines NDEBUG)

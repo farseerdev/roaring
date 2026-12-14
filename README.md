@@ -180,6 +180,18 @@ not compile.
 | `FRSR_ROARING_TABLE_SHARING_OPTIMIZE_ASIDE` | 1 | `optimize()` / `optimize_keep_bitsets()` on a shared table run on a private copy that replaces the bitmap only when a container changed its kind; 0 makes the table the bitmap's own and runs in place |
 | `FRSR_ROARING_TABLE_SHARING_PREFETCH_DISTANCE` | 0 | how far ahead the walks that write payload counts (the copy that gives a bitmap a table of its own, the release of a table's last holder) fetch those counts; under the atomic policy each count is taken with a locked instruction that waits for the fetches before it, and fetching ahead measured slower |
 
+### Machinery switches
+
+Some code in the library has no counterpart in the reference (CRoaring): vector kernels it does not have, a per-thread
+ring of freed word blocks, allocator-specific placement. Each is behind a compile-time switch,
+`FRSR_ROARING_ENABLE_<NAME>` (a macro, and a CMake cache variable of the same name), that defaults to on.
+`-DFRSR_ROARING_PLAIN=ON` turns them all off, and also selects the portable chunk-key scans
+(`FRSR_ROARING_PORTABLE_NODE_SCAN`) and no count prefetch (`FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0`), which have macros
+of their own; a switch given a value next to it keeps that value. `include/frsr/roaring/machinery_switches.hpp` lists
+the switches and what each one is. They change the compiled bitmaps, so a program has to be built with the values of
+the library it links (a mismatch fails to link). `tests/machinery_switches_matrix.sh` builds and tests the plain build
+and each switch alone on top of it.
+
 ## Compiled library
 
 `bitmap` is split in two. The headers a program includes (`<frsr/roaring/bitmap.hpp>`) declare the class and
