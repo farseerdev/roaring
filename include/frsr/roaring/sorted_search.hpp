@@ -17,6 +17,18 @@ template <typename T>
 #endif
 }
 
+// Makes `value` a value in a register as far as the compiler can tell, which it can no longer fold into the load it came
+// from. Used where two loads feed a select: left alone, the compiler turns `c ? *a : *b` into one load of the selected
+// address, which puts the load behind the compare that a search wants to have overlapped with it.
+template <typename T>
+[[ gnu::always_inline ]] inline void keep_in_register( T & value ) noexcept {
+#if defined( __GNUC__ ) || defined( __clang__ )
+    __asm__( "" : "+r"( value ) );
+#else
+    static_cast<void>( value );
+#endif
+}
+
 // The first index in (lo, lo + len] whose key is not below a bound, `below( lo )` holding and `below( lo + len )` not
 // (or lo + len being the end). The window halves a fixed number of times, so only `lo` depends on the keys read: one
 // compare and one conditional move from each load to the next.

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <new>
 #include <span>
+#include <type_traits>
 #include <utility>
 
 #if defined( FRSR_ROARING_HAS_PSI_VM )
@@ -132,10 +133,11 @@ public:
     // does, unless the table is so short that a probe spread over its chunks lands in the final one often
     // enough for that branch to be mispredicted (up to four chunks). A table of up to 16 chunks has its
     // keys compared in one vector (no branch, whatever the probe) but for one of one or two, which the
-    // halving settles in a step; a larger table up to two cache lines of keys is searched by the halving
-    // (its keys are in cache after the first probe, so nothing is prefetched), and a still larger one by
-    // the prefetching lower bound. A pure read. Always inlined: a call would cost about what the vector
-    // compare does.
+    // halving settles in a step; a target without the vector compare takes a table of four chunks through
+    // the unrolled halving of find_in_four(). A larger table up to two cache lines of keys is searched by
+    // the halving (its keys are in cache after the first probe, so nothing is prefetched), and a still
+    // larger one by the prefetching lower bound. A pure read. Always inlined: a call would cost about what
+    // the vector compare does.
     [[nodiscard]] [[gnu::always_inline]] cursor find( chunk_type const key ) const noexcept {
         if ( size_ > window_max_keys ) {
             if ( keys_[ size_ - 1 ] == key ) { return last(); }
@@ -145,21 +147,37 @@ public:
             }
         } else if ( size_ < window_min_keys ) {
             if ( size_ == 0 ) { return end(); }
+#if !FRSR_ROARING_NODE_SCAN_AVX2
+            // One or two keys: the halving, unrolled.
+            if ( size_ == 1 ) { return keys_[ 0 ] == key ? cursor{ 0 } : end(); }
+            auto const base{ select_unpredictable( keys_[ 1 ] <= key, index_type{ 1 }, index_type{ 0 } ) };
+            return keys_[ base ] == key ? cursor{ base } : end();
+#endif
         } else {
             if ( size_ >= shortcut_min_chunks && keys_[ size_ - 1 ] == key ) { return last(); }
 #if FRSR_ROARING_NODE_SCAN_AVX2
             if constexpr ( sizeof( chunk_type ) == sizeof( std::uint16_t ) ) { return find_in_window( key ); }
+#else
+            if ( size_ == 4 ) { return find_in_four( key ); }
 #endif
         }
         // The halving ends on the last key not above `key`, which either is `key` or no key is.
+#if FRSR_ROARING_NODE_SCAN_AVX2
+        auto const wanted{ key };
+#else
+        // The key as a whole register: left to the compiler, the extraction of the key from the probe is moved to each
+        // use, as an operand of every compare of the halving, which makes each of its steps a cycle longer.
+        std::common_type_t<chunk_type, std::uint32_t> wanted{ key };
+        keep_in_register( wanted );
+#endif
         auto base  { index_type{ 0 } };
         auto length{ size_ };
         while ( length > 1 ) {
             auto const half{ length / 2 };
-            base    = select_unpredictable( keys_[ base + half ] <= key, base + half, base );
+            base    = select_unpredictable( keys_[ base + half ] <= wanted, base + half, base );
             length -= half;
         }
-        return keys_[ base ] == key ? cursor{ base } : end();
+        return keys_[ base ] == wanted ? cursor{ base } : end();
     }
 
     // lower_bound() for a caller that already stands at `from` and only moves forward (a
@@ -577,6 +595,21 @@ private:
         return found != 0 ? cursor{ static_cast<index_type>( std::countr_zero( found ) / 2 ) } : end();
     }
 #endif
+
+    // find() of a table of four chunks: the halving, unrolled. The two keys the second step may compare are loaded
+    // with the one the first step compares, so the second compare waits for the first compare and a select, not for a
+    // load that depends on them: what a probe does next (the container behind the key) starts that much sooner, and a
+    // probe's cost is mostly the chain of loads that leads to its answer. The loads are kept apart by keep_in_register():
+    // the compiler would merge the select of two loads into one load of the selected address, the dependent load again.
+    [[nodiscard]] [[gnu::always_inline]] cursor find_in_four( std::common_type_t<chunk_type, std::uint32_t> const key ) const noexcept {
+        auto lower { keys_[ 1 ] };
+        auto upper { keys_[ 3 ] };
+        keep_in_register( lower );
+        keep_in_register( upper );
+        auto const above { keys_[ 2 ] <= key };
+        auto const base  { index_type{ above } * 2 + index_type{ ( above ? upper : lower ) <= key } };
+        return keys_[ base ] == key ? cursor{ base } : end();
+    }
 
     // A table whose keys fit this many bytes (two cache lines) is searched without prefetching.
     static constexpr std::size_t resident_keys_bytes{ 2 * 64 };
