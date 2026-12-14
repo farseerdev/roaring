@@ -357,9 +357,9 @@ inline dense_decode_state decode_dense_words(
     return { i, out, base };
 }
 
-// The decoder of a block of two values a word or more. A block that a subtracted run has emptied in long
-// stretches is told apart by its yield: once 64 words in a row have given no value, each further 64 are looked at
-// first (eight loads) and passed over whole while they hold none.
+// The decoder of a block of two values a word or more. With FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP, a block that a
+// subtracted run has emptied in long stretches is told apart by its yield: once 64 words in a row have given no
+// value, each further 64 are looked at first (eight loads) and passed over whole while they hold none.
 // [croaring-ref] deps/croaring/src/bitset_util.c:bitset_extract_setbits_avx512_uint16
 FRSR_ROARING_X86_V4_KERNEL
 inline void extract_setbits_dense_uint16(
@@ -367,11 +367,12 @@ inline void extract_setbits_dense_uint16(
 ) noexcept {
     [[ maybe_unused ]] auto const * const end{ out + count };
     constexpr std::size_t stretch{ 64 };
-    auto const inc_stretch{ _mm512_set1_epi16( static_cast<short>( stretch * 64 ) ) };
+    [[ maybe_unused ]] auto const inc_stretch{ _mm512_set1_epi16( static_cast<short>( stretch * 64 ) ) };
     auto base{ _mm512_setzero_si512() };
     std::size_t i{ 0 };
-    bool barren{ false };
+    [[ maybe_unused ]] bool barren{ false };
     while ( i + stretch <= n ) {
+#if FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP
         if ( barren ) {
             auto any{ _mm512_loadu_si512( words + i ) };
             for ( std::size_t j{ 8 }; j < stretch; j += 8 ) {
@@ -383,8 +384,11 @@ inline void extract_setbits_dense_uint16(
                 continue;
             }
         }
+#endif
         auto const decoded{ decode_dense_words( words, i, i + stretch, out, end, base ) };
+#if FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP
         barren = decoded.out == out;
+#endif
         out    = decoded.out;
         base   = decoded.base;
         if ( decoded.index != i + stretch ) {
