@@ -1,5 +1,6 @@
 #pragma once
 
+#include <frsr/roaring/machinery_switches.hpp>
 #include <frsr/roaring/operations.hpp>
 
 #include <cstddef>
@@ -148,6 +149,7 @@ template <typename V>
 }
 
 
+#if FRSR_ROARING_ENABLE_VP2INTERSECT
 // ---------------------------------------------------------------------------
 // AVX-512 VP2INTERSECT — a tier of its own, deliberately NOT folded into x86-64-v4.
 //
@@ -179,6 +181,7 @@ template <typename V>
     }() };
     return value;
 }
+#endif // FRSR_ROARING_ENABLE_VP2INTERSECT
 
 #endif // FRSR_ROARING_X86_V4
 

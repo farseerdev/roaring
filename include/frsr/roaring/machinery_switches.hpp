@@ -12,14 +12,23 @@
 // links (library_configuration.hpp makes any other combination fail to link).
 //
 // The switches (the pieces of machinery the library has that the reference lacks):
+//
+//   VP2INTERSECT               the AVX-512 VP2INTERSECT array intersection and difference kernels and the cpuid probe for them
+//                              (x86-64; they run on the CPUs that have the instruction and nowhere else)
 
 #include <cstdint>
+
+#ifndef FRSR_ROARING_ENABLE_VP2INTERSECT
+#   define FRSR_ROARING_ENABLE_VP2INTERSECT 1
+#endif
 
 namespace frsr::roaring::detail {
 
 // The switches as bits of one number, which library_configuration.hpp folds into the witness a program refers to.
 struct machinery_switches {
-    static constexpr std::uint32_t signature{ 0U };
+    static constexpr std::uint32_t signature{
+        ( ( FRSR_ROARING_ENABLE_VP2INTERSECT != 0 ? 1U : 0U ) << 0U )
+    };
 };
 
 } // namespace frsr::roaring::detail

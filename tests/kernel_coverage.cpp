@@ -159,6 +159,7 @@ TEST( KernelCoverage, VectorUnionTailsAndTopValue ) {
     }
 }
 
+#if FRSR_ROARING_VP2
 // The VP2INTERSECT difference over pairs of lengths below and around its 16-value blocks, from values that mostly
 // coincide to values spread wide, with the lowest and the highest value of the domain on either side: into an
 // output of exactly sa values, and over the left operand itself.
@@ -205,6 +206,7 @@ TEST( KernelCoverage, Vp2DifferenceAcrossBlockEdges ) {
         }
     }
 }
+#endif // FRSR_ROARING_VP2
 
 // The one-merge union of two short arrays: the same values on both sides, one side the other plus the domain's top
 // value, and unrelated values, into an output of its own and over either operand.
