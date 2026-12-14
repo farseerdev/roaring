@@ -17,6 +17,8 @@
 //                              (x86-64; they run on the CPUs that have the instruction and nowhere else)
 //   SMALL_ARRAY_UNION          the one-merge AVX-512 union of two arrays of up to 32 values (x86-64, CPUs with AVX-512 VBMI2)
 //   BARREN_STRETCH_SKIP        the AVX-512 bitset-to-array decoder passing over 64 empty words at a time
+//   SPARSE_DECODE_STAGING      the AVX-512 sparse bitset-to-array decoder listing the words that hold a value 64 at a step,
+//                              instead of testing eight words at a time as the reference does
 
 #include <cstdint>
 
@@ -29,6 +31,9 @@
 #ifndef FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP
 #   define FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING
+#   define FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -37,7 +42,8 @@ struct machinery_switches {
     static constexpr std::uint32_t signature{
         ( ( FRSR_ROARING_ENABLE_VP2INTERSECT != 0 ? 1U : 0U ) << 0U ) |
         ( ( FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION != 0 ? 1U : 0U ) << 1U ) |
-        ( ( FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP != 0 ? 1U : 0U ) << 2U )
+        ( ( FRSR_ROARING_ENABLE_BARREN_STRETCH_SKIP != 0 ? 1U : 0U ) << 2U ) |
+        ( ( FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING != 0 ? 1U : 0U ) << 3U )
     };
 };
 

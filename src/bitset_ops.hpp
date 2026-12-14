@@ -409,22 +409,25 @@ inline void extract_setbits_dense_uint16(
     assert( out == end );
 }
 
-// The decoder of a block of fewer than two values a word. Which words hold a value is as good as random to a
-// branch predictor (one learns a few dozen blocks it is shown in turn, not the blocks of a real bitmap), so the
-// decoder does not branch on it. The words that hold a value are first listed, 64 words at a step (their VPTESTMQ
-// masks side by side are the mask under which VPCOMPRESSB keeps their indices), and then decoded one after
-// another, as many steps as there are such words. The list is made for a stretch of the block at a time, short at
-// first and a quarter of the block further on, and the decoder stops once `count` values are written instead of
-// scanning the words past the last value: values clustered at the start of a block cost that start alone. For
-// those the words of the first eight that hold a value are decoded one after another, as the reference decodes
-// every eight, and the block ends there when they hold all its values; further on every whole group of words that
-// all hold a value is decoded as it stands while no listed word waits before it.
+// The decoder of a block of fewer than two values a word. Without FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING it is
+// the reference's: eight words are tested at a time and the ones that hold a value are decoded.
+//
+// With it, the decoder does not branch on which words hold a value, which is as good as random to a branch predictor
+// (one learns a few dozen blocks it is shown in turn, not the blocks of a real bitmap). The words that hold a value
+// are first listed, 64 words at a step (their VPTESTMQ masks side by side are the mask under which VPCOMPRESSB keeps
+// their indices), and then decoded one after another, as many steps as there are such words. The list is made for a
+// stretch of the block at a time, short at first and a quarter of the block further on, and the decoder stops once
+// `count` values are written instead of scanning the words past the last value: values clustered at the start of a
+// block cost that start alone. For those the words of the first eight that hold a value are decoded one after
+// another, as the reference decodes every eight, and the block ends there when they hold all its values; further on
+// every whole group of words that all hold a value is decoded as it stands while no listed word waits before it.
 FRSR_ROARING_X86_V4_KERNEL
 inline void extract_setbits_sparse_uint16(
     std::uint64_t const * const words, std::size_t const n, std::uint16_t * out, std::size_t const count
 ) noexcept {
     auto const * const end{ out + count };
     auto const indices{ _mm512_load_si512( byte_indices ) };
+#if FRSR_ROARING_ENABLE_SPARSE_DECODE_STAGING
     auto const inc64{ _mm512_set1_epi16( 64 ) };
     auto const whole_groups{ n & ~std::size_t{ 7 } };
     std::size_t i{ 0 };
@@ -496,6 +499,22 @@ inline void extract_setbits_sparse_uint16(
             out += added;
         }
     }
+#else
+    // The reference's shape: eight words are tested at a time and only those that hold a value are decoded.
+    std::size_t i{ 0 };
+    while ( i + 8 <= n && out < end ) {
+        auto const group{ _mm512_loadu_si512( words + i ) };
+        auto nonzero{ static_cast<unsigned>( _mm512_test_epi64_mask( group, group ) ) };
+        for ( ; nonzero != 0; nonzero &= nonzero - 1U ) {
+            auto const j{ static_cast<unsigned>( std::countr_zero( nonzero ) ) };
+            auto const word{ words[ i + j ] };
+            auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
+            decode_word_uint16( word, added, _mm512_set1_epi16( static_cast<short>( ( i + j ) * 64U ) ), indices, out );
+            out += added;
+        }
+        i += 8;
+    }
+#endif
     extract_setbits_tail_uint16( words, i, n, out, end );
 }
 

@@ -240,7 +240,7 @@ endforeach()
 # FRSR_ROARING_ENABLE_<NAME> each. Empty follows FRSR_ROARING_PLAIN; ON / OFF decides. They change the compiled
 # bitmaps, so they are a usage requirement of the library.
 option(FRSR_ROARING_PLAIN "Turn every machinery switch the reference has no counterpart of off (a switch given a value keeps it)" OFF)
-set(_frsr_machinery_switches VP2INTERSECT SMALL_ARRAY_UNION BARREN_STRETCH_SKIP)
+set(_frsr_machinery_switches VP2INTERSECT SMALL_ARRAY_UNION BARREN_STRETCH_SKIP SPARSE_DECODE_STAGING)
 foreach(_switch ${_frsr_machinery_switches})
     set(FRSR_ROARING_ENABLE_${_switch} "" CACHE STRING "FRSR_ROARING_ENABLE_${_switch} (machinery_switches.hpp; empty: ON, or OFF under FRSR_ROARING_PLAIN)")
     set(_switch_value "${FRSR_ROARING_ENABLE_${_switch}}")
