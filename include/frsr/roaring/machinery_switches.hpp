@@ -27,6 +27,7 @@
 //                              FRSR_ROARING_HAS_MIMALLOC)
 //   PDEP_SELECT                select_in_word (the ranked view) taking the BMI2 pdep instruction where the build has it
 //   GALLOP_VECTOR_BLOCK        the AVX2 compare that settles the last 16 keys of a forward gallop
+//   VPTEST_WORD_TESTS          the AVX2 VPTEST that asks whether four bitset words are all empty or all full
 
 #include <cstdint>
 
@@ -60,6 +61,9 @@
 #ifndef FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK
 #   define FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS
+#   define FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -75,7 +79,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING != 0 ? 1U : 0U ) << 6U ) |
         ( ( FRSR_ROARING_ENABLE_PAYLOAD_HEAP != 0 ? 1U : 0U ) << 7U ) |
         ( ( FRSR_ROARING_ENABLE_PDEP_SELECT != 0 ? 1U : 0U ) << 8U ) |
-        ( ( FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK != 0 ? 1U : 0U ) << 9U )
+        ( ( FRSR_ROARING_ENABLE_GALLOP_VECTOR_BLOCK != 0 ? 1U : 0U ) << 9U ) |
+        ( ( FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS != 0 ? 1U : 0U ) << 10U )
     };
 };
 

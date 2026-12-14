@@ -118,7 +118,7 @@ FRSR_ROARING_X86_V4_KERNEL
 // a compiler may take the four-word AND compared against all ones for a minimum and compute that in vectors).
 // A portable vector reduction was measured slower here on both clang and g++.
 [[ nodiscard, gnu::always_inline ]] inline bool four_words_empty( std::uint64_t const * const words ) noexcept {
-#if defined( __AVX2__ )
+#if defined( __AVX2__ ) && FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS
     auto const four{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( words ) ) };
     return _mm256_testz_si256( four, four ) != 0;
 #else
@@ -126,7 +126,7 @@ FRSR_ROARING_X86_V4_KERNEL
 #endif
 }
 [[ nodiscard, gnu::always_inline ]] inline bool four_words_full( std::uint64_t const * const words ) noexcept {
-#if defined( __AVX2__ )
+#if defined( __AVX2__ ) && FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS
     auto const four{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( words ) ) };
     return _mm256_testc_si256( four, _mm256_set1_epi64x( -1 ) ) != 0;
 #else
