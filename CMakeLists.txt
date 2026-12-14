@@ -236,6 +236,33 @@ foreach(_knob TABLE_SHARING TABLE_SHARING_SMALL_CAPACITY TABLE_SHARING_UNION_CHE
     endif()
 endforeach()
 
+# The machinery switches (include/frsr/roaring/machinery_switches.hpp lists them): one cache variable of the name
+# FRSR_ROARING_ENABLE_<NAME> each. Empty follows FRSR_ROARING_PLAIN; ON / OFF decides. They change the compiled
+# bitmaps, so they are a usage requirement of the library.
+option(FRSR_ROARING_PLAIN "Turn every machinery switch the reference has no counterpart of off (a switch given a value keeps it)" OFF)
+set(_frsr_machinery_switches)
+foreach(_switch ${_frsr_machinery_switches})
+    set(FRSR_ROARING_ENABLE_${_switch} "" CACHE STRING "FRSR_ROARING_ENABLE_${_switch} (machinery_switches.hpp; empty: ON, or OFF under FRSR_ROARING_PLAIN)")
+    set(_switch_value "${FRSR_ROARING_ENABLE_${_switch}}")
+    if(_switch_value STREQUAL "")
+        if(FRSR_ROARING_PLAIN)
+            set(_switch_value 0)
+        else()
+            set(_switch_value 1)
+        endif()
+    elseif(_switch_value MATCHES "^([Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])$")
+        set(_switch_value 1)
+    elseif(_switch_value MATCHES "^([Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo])$")
+        set(_switch_value 0)
+    endif()
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_ENABLE_${_switch}=${_switch_value})
+endforeach()
+# Two more pieces of machinery have macros of their own (tuning.hpp): the AVX2 scans of the chunk keys and the fetching
+# ahead of payload counts. The plain build uses the portable scans and fetches nothing.
+if(FRSR_ROARING_PLAIN)
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_PORTABLE_NODE_SCAN=1 FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0)
+endif()
+
 target_include_directories(frsr_roaring
     ${_frsr_scope}
         ${PROJECT_SOURCE_DIR}/include
