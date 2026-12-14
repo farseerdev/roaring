@@ -241,26 +241,39 @@ endforeach()
 # bitmaps, so they are a usage requirement of the library.
 option(FRSR_ROARING_PLAIN "Turn every machinery switch the reference has no counterpart of off (a switch given a value keeps it)" OFF)
 set(_frsr_machinery_switches VP2INTERSECT SMALL_ARRAY_UNION BARREN_STRETCH_SKIP SPARSE_DECODE_STAGING NEON_ARRAY_INTERSECT SPARE_WORD_BLOCKS MIMALLOC_BLOCK_COLOURING PAYLOAD_HEAP PDEP_SELECT GALLOP_VECTOR_BLOCK VPTEST_WORD_TESTS EQUAL_STRETCH_FOLLOW U64_DECODERS RUNS_FROM_SORTED VALUES_FROM_RUNS)
-foreach(_switch ${_frsr_machinery_switches})
-    set(FRSR_ROARING_ENABLE_${_switch} "" CACHE STRING "FRSR_ROARING_ENABLE_${_switch} (machinery_switches.hpp; empty: ON, or OFF under FRSR_ROARING_PLAIN)")
-    set(_switch_value "${FRSR_ROARING_ENABLE_${_switch}}")
-    if(_switch_value STREQUAL "")
+# The value of FRSR_ROARING_ENABLE_<name> (1 or 0): what it is set to, else what FRSR_ROARING_PLAIN says.
+function(frsr_roaring_switch_value name result)
+    set(FRSR_ROARING_ENABLE_${name} "" CACHE STRING "FRSR_ROARING_ENABLE_${name} (machinery_switches.hpp; empty: ON, or OFF under FRSR_ROARING_PLAIN)")
+    set(value "${FRSR_ROARING_ENABLE_${name}}")
+    if(value STREQUAL "")
         if(FRSR_ROARING_PLAIN)
-            set(_switch_value 0)
+            set(value 0)
         else()
-            set(_switch_value 1)
+            set(value 1)
         endif()
-    elseif(_switch_value MATCHES "^([Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])$")
-        set(_switch_value 1)
-    elseif(_switch_value MATCHES "^([Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo])$")
-        set(_switch_value 0)
+    elseif(value MATCHES "^([Oo][Nn]|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss])$")
+        set(value 1)
+    elseif(value MATCHES "^([Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo])$")
+        set(value 0)
     endif()
+    set(${result} ${value} PARENT_SCOPE)
+endfunction()
+
+foreach(_switch ${_frsr_machinery_switches})
+    frsr_roaring_switch_value(${_switch} _switch_value)
     target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_ENABLE_${_switch}=${_switch_value})
 endforeach()
-# Two more pieces of machinery have macros of their own (tuning.hpp): the AVX2 scans of the chunk keys and the fetching
-# ahead of payload counts. The plain build uses the portable scans and fetches nothing.
-if(FRSR_ROARING_PLAIN)
-    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_PORTABLE_NODE_SCAN=1 FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0)
+
+# Two more pieces of machinery have macros of their own (tuning.hpp), with switches of the same kind here: the AVX2 scans
+# of the chunk keys (off: FRSR_ROARING_PORTABLE_NODE_SCAN) and the fetching ahead of payload counts (off:
+# FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0; on leaves the distance of the target).
+frsr_roaring_switch_value(NODE_SCAN _node_scan)
+if(NOT _node_scan)
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_PORTABLE_NODE_SCAN=1)
+endif()
+frsr_roaring_switch_value(COUNT_PREFETCH _count_prefetch)
+if(NOT _count_prefetch)
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0)
 endif()
 
 target_include_directories(frsr_roaring

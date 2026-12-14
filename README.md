@@ -185,9 +185,10 @@ not compile.
 Some code in the library has no counterpart in the reference (CRoaring): vector kernels it does not have, a per-thread
 ring of freed word blocks, allocator-specific placement. Each is behind a compile-time switch,
 `FRSR_ROARING_ENABLE_<NAME>` (a macro, and a CMake cache variable of the same name), that defaults to on.
-`-DFRSR_ROARING_PLAIN=ON` turns them all off, and also selects the portable chunk-key scans
-(`FRSR_ROARING_PORTABLE_NODE_SCAN`) and no count prefetch (`FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0`), which have macros
-of their own; a switch given a value next to it keeps that value. `include/frsr/roaring/machinery_switches.hpp` lists
+`-DFRSR_ROARING_PLAIN=ON` turns them all off; a switch given a value next to it keeps that value. Two more pieces of
+machinery have macros of their own and CMake switches here (`FRSR_ROARING_ENABLE_NODE_SCAN`: off defines
+`FRSR_ROARING_PORTABLE_NODE_SCAN`, the portable chunk-key scans; `FRSR_ROARING_ENABLE_COUNT_PREFETCH`: off defines
+`FRSR_ROARING_COUNT_PREFETCH_DISTANCE=0`). `include/frsr/roaring/machinery_switches.hpp` lists
 the switches and what each one is. They change the compiled bitmaps, so a program has to be built with the values of
 the library it links (a mismatch fails to link). `tests/machinery_switches_matrix.sh` builds and tests the plain build
 and each switch alone on top of it.

@@ -14,8 +14,8 @@ build_root=${1:?usage: machinery_switches_matrix.sh <build root> [cmake argument
 shift
 mkdir -p "${build_root}"
 
-# the switch names of machinery_switches.hpp
-switches=$( sed -n 's/^#ifndef FRSR_ROARING_ENABLE_\([A-Z0-9_]*\)$/\1/p' "${source_dir}/include/frsr/roaring/machinery_switches.hpp" )
+# the switch names of machinery_switches.hpp, and the two that have macros of their own
+switches="$( sed -n 's/^#ifndef FRSR_ROARING_ENABLE_\([A-Z0-9_]*\)$/\1/p' "${source_dir}/include/frsr/roaring/machinery_switches.hpp" ) NODE_SCAN COUNT_PREFETCH"
 configs=( "plain|-DFRSR_ROARING_PLAIN=ON" )
 for name in ${switches}; do
     configs+=( "${name}|-DFRSR_ROARING_PLAIN=ON -DFRSR_ROARING_ENABLE_${name}=ON" )
