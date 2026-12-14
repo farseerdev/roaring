@@ -117,7 +117,7 @@ namespace frsr::roaring::detail {
 }
 #endif // FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
 
-#if FRSR_ROARING_HAS_MIMALLOC
+#if FRSR_ROARING_HAS_MIMALLOC && FRSR_ROARING_ENABLE_PAYLOAD_HEAP
 // Container payloads allocate from a DEDICATED per-thread mimalloc heap rather
 // than the thread's default heap. mimalloc retires-and-reuses an emptied page
 // only while it is the SOLE page in its size-bin queue (_mi_page_retire); in
@@ -158,6 +158,9 @@ namespace frsr::roaring::detail {
     }
     return cached;
 }
+#elif FRSR_ROARING_HAS_MIMALLOC
+// FRSR_ROARING_ENABLE_PAYLOAD_HEAP=0: payloads come from the thread's default heap, as the reference's come from malloc.
+[[nodiscard]] constexpr mi_heap_t * payload_heap() noexcept { return nullptr; }
 #endif // FRSR_ROARING_HAS_MIMALLOC
 
 enum class container_kind : std::uint8_t { array = 0, run = 1, bitset = 2 };
