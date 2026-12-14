@@ -249,6 +249,7 @@ template <typename Layout, typename CowPolicy>
 #if FRSR_ROARING_X86_V4
 namespace x86_v4 {
 
+#if FRSR_ROARING_ENABLE_VALUES_FROM_RUNS
 // Writes the values of `run_count` runs of 16-bit values to `out`, which holds exactly the `size` values they cover.
 // Each run is stored as whole blocks of 32 consecutive values, of which the next run overwrites those past its
 // end: a run of a few values, the kind that makes a run container worth an array, costs one store and no loop. A
@@ -286,6 +287,7 @@ inline void values_from_runs_uint16(
     }
     assert( out == end );
 }
+#endif // FRSR_ROARING_ENABLE_VALUES_FROM_RUNS
 
 } // namespace x86_v4
 #endif // FRSR_ROARING_X86_V4
@@ -298,7 +300,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     auto array{ result.as_array() };
     resize_uninitialized( array.values, container_size<Layout>( container ) );
     auto * out{ array.values.data() };
-#if FRSR_ROARING_X86_V4
+#if FRSR_ROARING_X86_V4 && FRSR_ROARING_ENABLE_VALUES_FROM_RUNS
     if constexpr ( std::same_as<typename Layout::low_type, std::uint16_t> ) {
         if ( container.holds_run() && have_x86_v4() ) {
             auto const runs{ container.as_run().runs };
