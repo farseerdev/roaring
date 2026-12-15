@@ -170,13 +170,14 @@ inline constexpr bool kSimdArrayIntersect{ true };
 
 // The result of a bitset AND of two bitmaps that holds few values: an array of c values takes 2 c bytes, the bitset 8 KB.
 // FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS is the largest cardinality of a materializing AND (`a & b`) result that is turned
-// into an array; 0 keeps the bitset (the default), 1 stands for the array limit (4096, the reference's rule). The AND is the
+// into an array; 0 keeps the bitset, 1 stands for the array limit (4096, the reference's rule), the default is 256: a result
+// of so few values is an array of at most 512 bytes in place of 8 KB, and the bands measured pay nothing for it. The AND is the
 // same fused pass either way (AND, store, popcount in one go); only when its result is that small is the bitset, still in
 // the cache, read once more and turned into an array, so a dense result pays nothing for the option.
 // FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS is the same limit for the in-place AND (`a &= b`), whose accumulator then
 // continues as an array.
 #ifndef FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS
-#   define FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS 0
+#   define FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS 256
 #endif
 #ifndef FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS
 #   define FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS 0
