@@ -1246,6 +1246,11 @@ private:
             auto left_bitset{ detail::as_bitset_already_private( left_container ) };
             detail::combine_bitset_bitset_inplace<layout_type>( left_bitset, right_container.as_bitset(), op );
             if ( auto const count{ left_bitset.size() }; count != 0 ) {
+                if constexpr ( detail::kAndInplaceDemoteLimit != 0 ) {
+                    if ( op == detail::set_operation::bit_and && count <= std::min<std::size_t>( detail::kAndInplaceDemoteLimit, array_to_bitset_threshold - 1 ) ) {
+                        demote_bitset( left_container, result_->chunks_ );
+                    }
+                }
                 settle( left_container );
                 result_->size_ += count;
                 rewrite.keep( left );
@@ -1255,32 +1260,19 @@ private:
             // return is elided straight into `container`, halving the
             // copy_fields_from traffic vs move-assigning into an already-live handle.
             auto container{ [ & ]() -> handle_type {
-                // Opt-in (tuning.hpp): a materializing AND counts the common bits first and, below the
-                // array limit, extracts them straight from the operands' words, as the reference does,
-                // instead of writing an intermediate bitset. The in-place walk keeps its accumulators.
-                if constexpr ( detail::kAndDemotesSparseBitsets ) {
-                    if ( !in_place && op == detail::set_operation::bit_and ) {
-                        auto const left_bitset { std::as_const( left_container ).as_bitset() };
-                        auto const right_bitset{ right_container.as_bitset() };
-                        auto const cardinality { detail::and_popcount_words( left_bitset.words.begin(), right_bitset.words.begin(), left_bitset.words.size() ) };
-                        if ( cardinality < array_to_bitset_threshold ) {
-                            auto array{ detail::intersect_bitset_bitset_to_array<layout_type, CowPolicy>(
-                                left_bitset, right_bitset, cardinality, result_->chunks_.take_retired( detail::container_kind::array )
-                            ) };
-                            if constexpr ( uses_default_container_set ) {
-                                return array;
-                            } else {
-                                return optimize_container_for_policy( std::move( array ) );
-                            }
-                        }
-                    }
-                }
-                return combine_bitset_bitset_for_policy(
+                auto fused{ combine_bitset_bitset_for_policy(
                     std::as_const( left_container ).as_bitset(),
                     right_container.as_bitset(),
                     op,
                     result_->chunks_.take_retired( detail::container_kind::bitset )
-                );
+                ) };
+                // Opt-in (tuning.hpp): a result of few values becomes an array, from the words just written.
+                if constexpr ( detail::kAndDemoteLimit != 0 ) {
+                    if ( !in_place && op == detail::set_operation::bit_and && fused.holds_bitset() && fused.cardinality() <= std::min<std::size_t>( detail::kAndDemoteLimit, array_to_bitset_threshold - 1 ) ) {
+                        demote_bitset( fused, result_->chunks_ );
+                    }
+                }
+                return fused;
             }() };
             if ( auto const bitset_size{ detail::container_size( container ) }; bitset_size != 0 ) {
                 emit( left_key, std::move( container ), bitset_size );

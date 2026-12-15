@@ -520,9 +520,12 @@ TEST( ViewOperandsKinds, TheIntersectionOfABitsetWithASparseOperand ) {
     by_view &= view_of( operand );
     EXPECT_EQ( by_view.size(), 100U );
     EXPECT_TRUE( by_view == by_bitmap );
-    EXPECT_EQ( by_view.statistics().array_containers, by_bitmap.statistics().array_containers );
-    EXPECT_EQ( by_view.statistics().bitset_containers, by_bitmap.statistics().bitset_containers );
-    EXPECT_EQ( by_view.statistics().bitset_containers, detail::kAndDemotesSparseBitsets ? 0U : 1U );
+    // a view is intersected as the in-place walk of bitmap against bitmap does it, which keeps the bitset unless its own limit says otherwise
+    if constexpr ( detail::kAndInplaceDemoteLimit == 0 ) {
+        EXPECT_EQ( by_view.statistics().array_containers, by_bitmap.statistics().array_containers );
+        EXPECT_EQ( by_view.statistics().bitset_containers, by_bitmap.statistics().bitset_containers );
+        EXPECT_EQ( by_view.statistics().bitset_containers, 1U );
+    }
 }
 
 // a view of a bitmap of a container set the library does not hold, and of 8-bit keys, which only the header serves

@@ -261,10 +261,10 @@ struct interop_engine {
 
     // Whether a bitset that an operation leaves below the array limit becomes an array. A difference's always does. An
     // intersection's does against bit words, keys or a key range, as the reference leaves it; against the chunks of a
-    // bitmap it does not unless tuning.hpp says so (the rule of the walk of bitmap against bitmap: an intersection is the
-    // accumulator of a fold, and an array accumulator loses the dense kernels of every later pair).
+    // bitmap it does not (the rule of the walk of bitmap against bitmap: an intersection is the accumulator of a fold, and an
+    // array accumulator loses the dense kernels of every later pair). tuning.hpp has limits of its own for the AND of two bitmaps.
     template <typename Source>
-    static constexpr bool and_demotes_sparse_bitsets{ kAndDemotesSparseBitsets || !is_store_source_v<Source> };
+    static constexpr bool and_demotes_sparse_bitsets{ !is_store_source_v<Source> };
 
     [[nodiscard]] static constexpr bool demotes_sparse_result( set_operation const op, bool const and_demotes ) noexcept {
         return op == set_operation::bit_andnot || ( op == set_operation::bit_and && and_demotes );

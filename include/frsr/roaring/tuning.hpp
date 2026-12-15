@@ -168,21 +168,21 @@ inline constexpr bool kSimdArrayIntersect{ true };
 #   define FRSR_ROARING_NEON_ARRAY_INTERSECT 0
 #endif
 
-// A materializing bitset AND (`a & b`) whose result holds fewer values than the array limit: when true it
-// counts the common bits first and extracts them straight from the operands' words into an array container,
-// as the reference does (intersect_bitset_bitset_to_array, bitset_ops.hpp); when false it writes the
-// intermediate bitset in one fused AND + store + popcount pass and leaves the result a bitset.
-//
-// DEFAULT OFF. The extra read-only counting pass makes every dense result ~7% slower, and the sparse result
-// the extraction is for is the slow side of the trade: extracting 1024 or 2048 values costs ~1.3 us per chunk
-// pair against 0.22 us for the fused pass that leaves them in a bitset, so the paired bands with one or two
-// bits per word go from ~7x faster than the reference to parity. Only an operand-clustered result (a few
-// full words) gains, and by 8%. The in-place AND walk never demotes either way, its accumulators staying
-// bitsets. Flip it, and A/B the BitsetAndBitset bands, to match the reference's result container kind.
+// The result of a bitset AND of two bitmaps that holds few values: an array of c values takes 2 c bytes, the bitset 8 KB.
+// FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS is the largest cardinality of a materializing AND (`a & b`) result that is turned
+// into an array; 0 keeps the bitset (the default), 1 stands for the array limit (4096, the reference's rule). The AND is the
+// same fused pass either way (AND, store, popcount in one go); only when its result is that small is the bitset, still in
+// the cache, read once more and turned into an array, so a dense result pays nothing for the option.
+// FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS is the same limit for the in-place AND (`a &= b`), whose accumulator then
+// continues as an array.
 #ifndef FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS
 #   define FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS 0
 #endif
-inline constexpr bool kAndDemotesSparseBitsets{ FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS != 0 };
+#ifndef FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS
+#   define FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS 0
+#endif
+inline constexpr std::size_t kAndDemoteLimit       { FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS         == 1 ? 4096 : FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS         };
+inline constexpr std::size_t kAndInplaceDemoteLimit{ FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS == 1 ? 4096 : FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS };
 
 // How many of the 8 KB word blocks of bitset containers each thread keeps, instead of freeing them, for the
 // bitsets it makes next (container_handle::spare_word_block). An operation that makes a bitmap of bitset

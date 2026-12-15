@@ -760,7 +760,7 @@ TEST( KernelCoverage, Uint64ToVectorOfBitsetInLastChunk ) {
     EXPECT_EQ( values[ 32768 ], ~std::uint64_t{ 0 } );
 }
 
-// An intersection of two bitsets that leaves one value keeps the bitset, and to_vector() scans past its zero words.
+// An intersection of two bitsets that leaves one value keeps the bitset (unless the build demotes it), and to_vector() scans past its zero words.
 TEST( KernelCoverage, Uint64ToVectorOfSparseIntersection ) {
     std::uint64_t const base{ std::uint64_t{ 3 } << 40U };
     Bitmap64 even_and_last;
@@ -774,7 +774,7 @@ TEST( KernelCoverage, Uint64ToVectorOfSparseIntersection ) {
         }
     }
     even_and_last &= odd;
-    ASSERT_EQ( even_and_last.statistics().bitset_containers, 1U );
+    ASSERT_EQ( even_and_last.statistics().bitset_containers, detail::kAndInplaceDemoteLimit == 0 ? 1U : 0U );
     auto const values{ even_and_last.to_vector() };
     ASSERT_EQ( values.size(), 1U );
     EXPECT_EQ( values[ 0 ], base + 65535 );
@@ -2050,5 +2050,37 @@ void full_array_lifecycle_case() {
 TEST( KernelCoverage, FullArrayLifecycleValue ) { full_array_lifecycle_case<Bitmap32>(); }
 TEST( KernelCoverage, FullArrayLifecycleCow ) { full_array_lifecycle_case<CowBitmap32>(); }
 
+
+// A result of few values is an array when the build's limit for the AND covers it, a bitset otherwise: the materializing AND
+// (`a & b`) and the in-place AND (`a &= b`) have a limit each, and both leave the values the same.
+TEST( KernelCoverage, SparseBitsetAndResultKindFollowsTheLimit ) {
+    Bitmap32 evens;
+    for ( std::uint32_t key{ 0 }; key < 65536; key += 2 ) { std::ignore = evens.add( key ); }
+    Bitmap32 operand;
+    for ( std::uint32_t key{ 1 }; key < 65536; key += 2 ) { std::ignore = operand.add( key ); }
+    for ( std::uint32_t key{ 0 }; key < 6400; key += 64 ) { std::ignore = operand.add( key ); }   // 100 common values
+    auto const common{ evens & operand };
+    EXPECT_EQ( common.size(), 100U );
+    EXPECT_EQ( common.statistics().array_containers, detail::kAndDemoteLimit >= 100 ? 1U : 0U );
+    EXPECT_EQ( common.statistics().bitset_containers, detail::kAndDemoteLimit >= 100 ? 0U : 1U );
+    auto accumulator{ evens };
+    accumulator &= operand;
+    EXPECT_EQ( accumulator.size(), 100U );
+    EXPECT_TRUE( accumulator == common );
+    EXPECT_EQ( accumulator.statistics().array_containers, detail::kAndInplaceDemoteLimit >= 100 ? 1U : 0U );
+    // an accumulator that shrinks below the limit part way keeps giving the right values
+    Bitmap32 many;
+    for ( std::uint32_t key{ 0 }; key < 65536; ++key ) { if ( key % 3 != 0 ) { std::ignore = many.add( key ); } }
+    auto step{ many };
+    std::set<std::uint32_t> expected;
+    for ( std::uint32_t key{ 0 }; key < 65536; ++key ) { if ( key % 3 != 0 ) { expected.insert( key ); } }
+    for ( std::uint32_t const prime : { 5U, 7U, 11U, 13U, 17U, 19U } ) {
+        Bitmap32 mask;
+        for ( std::uint32_t key{ 0 }; key < 65536; ++key ) { if ( key % prime != 0 ) { std::ignore = mask.add( key ); } }
+        step &= mask;
+        std::erase_if( expected, [ prime ]( std::uint32_t const key ) { return key % prime == 0; } );
+        EXPECT_TRUE( matches( step, Values32{ expected.begin(), expected.end() } ) );
+    }
+}
 
 } // namespace
