@@ -11,13 +11,19 @@
 
 namespace frsr::roaring::detail {
 
+// The plain loop, written once: the baseline calls it, and on the AVX-512 tier a kernel compiled for that tier wraps it
+// (compiler-generated dispatch cannot reach the tier's vector popcount, see bitset_ops.hpp).
+[[ gnu::always_inline ]] inline std::size_t popcount_words_loop( std::uint64_t const * const words, std::size_t const n ) noexcept {
+    std::size_t cardinality{ 0 };
+    for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
+    return cardinality;
+}
+
 #if FRSR_ROARING_X86_V4
 
 FRSR_ROARING_X86_V4_KERNEL
 [[nodiscard]] inline std::size_t popcount_words_v4( std::uint64_t const * const words, std::size_t const n ) noexcept {
-    std::size_t cardinality{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
-    return cardinality;
+    return popcount_words_loop( words, n );
 }
 
 #endif
@@ -42,9 +48,7 @@ FRSR_ROARING_X86_V4_KERNEL
     for ( std::size_t i{ 0 }; i < n * sizeof( std::uint64_t ); ++i ) { byte_sum += static_cast<std::uint32_t>( std::popcount( bytes[ i ] ) ); }
     return byte_sum;
 #else
-    std::size_t cardinality{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { cardinality += static_cast<std::size_t>( std::popcount( words[ i ] ) ); }
-    return cardinality;
+    return popcount_words_loop( words, n );
 #endif
 }
 

@@ -23,16 +23,19 @@
 
 namespace frsr::roaring::detail {
 
-#if FRSR_ROARING_X86_V4
+// The loops that count set bits as they go. Each is written once, as an always-inline body: the baseline calls it
+// directly and, where the CPU has AVX-512 with the vector popcount, a kernel compiled for that tier wraps it
+// (FRSR_ROARING_X86_V4_KERNEL, chosen by have_x86_v4()). Compiler-generated dispatch (target_clones) cannot reach this
+// tier: its "arch=x86-64-v4" is AVX-512 F/BW/CD/DQ/VL without VPOPCNTDQ, so the clone counts bits with byte shuffles
+// (clang) or one scalar popcnt a word (g++), and the named architectures that do include VPOPCNTDQ are selected by
+// CPU identity, which a newer or another vendor's CPU does not match.
 
-FRSR_ROARING_X86_V4_KERNEL
-[[nodiscard]] inline std::size_t combine_words_into_popcount_v4(
+// out[i] = a[i] OP b[i] for `n` words, returning the set-bit count of the result, in one pass: counting as it combines
+// beats a second 8 KB read of the result.
+[[ gnu::always_inline ]] inline std::size_t combine_words_into_popcount_loops(
     std::uint64_t * const out, std::uint64_t const * const a, std::uint64_t const * const b,
     std::size_t const n, set_operation const op
 ) noexcept {
-    // Fused single pass: with VPOPCNTDQ the popcount no longer serializes the
-    // combine (the reason the baseline template keeps two passes), and a second
-    // 8 KB read through a separate noinline call measurably loses.
     std::size_t cardinality{ 0 };
     switch ( op ) {
         case set_operation::bit_or:
@@ -51,11 +54,9 @@ FRSR_ROARING_X86_V4_KERNEL
     return cardinality;
 }
 
-// In-place form: a[i] = a[i] OP b[i]. Not the materializing kernel with out == a —
-// clang versions that loop on an out/a overlap check, and the aliasing call
-// takes the scalar fallback (measured 1.6x slower than the baseline tile loop).
-FRSR_ROARING_X86_V4_KERNEL
-[[nodiscard]] inline std::size_t combine_words_inplace_popcount_v4(
+// In-place form: a[i] = a[i] OP b[i]. Not the materializing loops with out == a: clang versions that loop on an
+// out/a overlap check take the scalar fallback for the aliasing call (measured 1.6x slower than the tile loop).
+[[ gnu::always_inline ]] inline std::size_t combine_words_inplace_popcount_loops(
     std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n, set_operation const op
 ) noexcept {
     std::size_t cardinality{ 0 };
@@ -76,13 +77,8 @@ FRSR_ROARING_X86_V4_KERNEL
     return cardinality;
 }
 
-FRSR_ROARING_X86_V4_KERNEL
-inline void or_words_inplace_v4( std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
-    for ( std::size_t i{ 0 }; i < n; ++i ) { a[ i ] |= b[ i ]; }
-}
-
-FRSR_ROARING_X86_V4_KERNEL
-[[nodiscard]] inline std::size_t copy_popcount_words_v4( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
+// Copies `n` words and returns their set-bit count, in one pass.
+[[ gnu::always_inline ]] inline std::size_t copy_popcount_words_loop( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
     std::size_t cardinality{ 0 };
     for ( std::size_t i{ 0 }; i < n; ++i ) {
         auto const word{ words[ i ] };
@@ -91,6 +87,94 @@ FRSR_ROARING_X86_V4_KERNEL
     }
     return cardinality;
 }
+
+#if FRSR_ROARING_X86_V4
+
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t combine_words_into_popcount_v4(
+    std::uint64_t * const out, std::uint64_t const * const a, std::uint64_t const * const b,
+    std::size_t const n, set_operation const op
+) noexcept {
+    return combine_words_into_popcount_loops( out, a, b, n, op );
+}
+
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t combine_words_inplace_popcount_v4(
+    std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n, set_operation const op
+) noexcept {
+    return combine_words_inplace_popcount_loops( a, b, n, op );
+}
+
+FRSR_ROARING_X86_V4_KERNEL
+[[nodiscard]] inline std::size_t copy_popcount_words_v4( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
+    return copy_popcount_words_loop( out, words, n );
+}
+
+#endif // FRSR_ROARING_X86_V4
+
+[[nodiscard, gnu::always_inline]] inline std::size_t combine_words_into_popcount(
+    std::uint64_t * const out, std::uint64_t const * const a, std::uint64_t const * const b,
+    std::size_t const n, set_operation const op
+) noexcept {
+#if FRSR_ROARING_X86_V4
+    if ( have_x86_v4() ) [[likely]] {
+        return combine_words_into_popcount_v4( out, a, b, n, op );
+    }
+#endif
+    return combine_words_into_popcount_loops( out, a, b, n, op );
+}
+
+[[nodiscard, gnu::always_inline]] inline std::size_t combine_words_inplace_popcount(
+    std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n, set_operation const op
+) noexcept {
+#if FRSR_ROARING_X86_V4
+    if ( have_x86_v4() ) [[likely]] {
+        return combine_words_inplace_popcount_v4( a, b, n, op );
+    }
+#endif
+    return combine_words_inplace_popcount_loops( a, b, n, op );
+}
+
+// Copies `n` words and returns their set-bit count, in one pass: the AVX-512 tier counts with VPOPCNTQ as it copies.
+[[nodiscard]] inline std::size_t copy_popcount_words( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
+#if FRSR_ROARING_X86_V4
+    if ( have_x86_v4() ) [[likely]] {
+        return copy_popcount_words_v4( out, words, n );
+    }
+#endif
+    return copy_popcount_words_loop( out, words, n );
+}
+
+// The loops with no bit counting are written once and compiled for AVX-512 as well where the build supports it: the
+// compiler emits both copies and the dynamic loader picks one at start-up (FRSR_ROARING_X86_V4_CLONES).
+
+// a[i] |= b[i] for `n` words, a tile of several native vector registers a step (CRoaring hand-unrolls 8x; clang
+// auto-vectorized only 4x). A wide loop also drops clang's runtime aliasing check and its scalar fallback, and stays
+// correct for a == b since the OR is elementwise.
+FRSR_ROARING_X86_V4_CLONES
+inline void or_words_inplace( std::uint64_t * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
+    constexpr std::size_t lanes{ hw_info::bitset_tile_words };
+    auto const tiles{ n / lanes };
+    auto       * wa{ reinterpret_cast<bitset_word_tile       *>( a ) };
+    auto const * wb{ reinterpret_cast<bitset_word_tile const *>( b ) };
+    for ( std::size_t i{ 0 }; i < tiles; ++i ) {
+        wa[ i ] |= wb[ i ];
+    }
+    // The words after the last whole tile (a layout whose word count is not a multiple of the tile).
+    for ( std::size_t i{ tiles * lanes }; i < n; ++i ) {
+        a[ i ] |= b[ i ];
+    }
+}
+
+// How many of `n` words are neither empty nor full.
+FRSR_ROARING_X86_V4_CLONES
+inline std::size_t partly_set_words( std::uint64_t const * const words, std::size_t const n ) noexcept {
+    std::size_t count{ 0 };
+    for ( std::size_t i{ 0 }; i < n; ++i ) { count += static_cast<std::size_t>( ( words[ i ] != 0 ) & ( words[ i ] != ~std::uint64_t{ 0 } ) ); }
+    return count;
+}
+
+#if FRSR_ROARING_X86_V4
 
 FRSR_ROARING_X86_V4_KERNEL
 [[nodiscard]] inline std::size_t and_popcount_words_v4( std::uint64_t const * const a, std::uint64_t const * const b, std::size_t const n ) noexcept {
@@ -169,44 +253,6 @@ template <bool Full>
         ++index;
     }
     return index;
-}
-
-// How many of `n` words are neither empty nor full: compares a register at a time on the AVX-512 tier, elsewhere
-// the plain loop.
-#if FRSR_ROARING_X86_V4
-FRSR_ROARING_X86_V4_KERNEL
-[[nodiscard]] inline std::size_t partly_set_words_v4( std::uint64_t const * const words, std::size_t const n ) noexcept {
-    std::size_t count{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { count += static_cast<std::size_t>( ( words[ i ] != 0 ) & ( words[ i ] != ~std::uint64_t{ 0 } ) ); }
-    return count;
-}
-#endif
-[[nodiscard]] inline std::size_t partly_set_words( std::uint64_t const * const words, std::size_t const n ) noexcept {
-#if FRSR_ROARING_X86_V4
-    if ( have_x86_v4() ) [[likely]] {
-        return partly_set_words_v4( words, n );
-    }
-#endif
-    std::size_t count{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) { count += static_cast<std::size_t>( ( words[ i ] != 0 ) & ( words[ i ] != ~std::uint64_t{ 0 } ) ); }
-    return count;
-}
-
-// Copies `n` words and returns their set-bit count, in one pass: the AVX-512 tier counts with VPOPCNTQ as it copies,
-// elsewhere the plain fused loop.
-[[nodiscard]] inline std::size_t copy_popcount_words( std::uint64_t * const out, std::uint64_t const * const words, std::size_t const n ) noexcept {
-#if FRSR_ROARING_X86_V4
-    if ( have_x86_v4() ) [[likely]] {
-        return copy_popcount_words_v4( out, words, n );
-    }
-#endif
-    std::size_t cardinality{ 0 };
-    for ( std::size_t i{ 0 }; i < n; ++i ) {
-        auto const word{ words[ i ] };
-        out[ i ] = word;
-        cardinality += static_cast<std::size_t>( std::popcount( word ) );
-    }
-    return cardinality;
 }
 
 // The in-place kernels that move the header cardinality by the number of bits they change are exact only
@@ -967,43 +1013,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     // (clang vectorizes the OP store + Mula popcount reduction together —
     // same single-pass shape that won on the in-place combine below).
     // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_{or,and,andnot}
-#if FRSR_ROARING_X86_V4
-    if ( have_x86_v4() ) [[likely]] {
-        auto const v4_cardinality{ combine_words_into_popcount_v4( out.data(), a.data(), b.data(), n, op ) };
-        if ( v4_cardinality == 0 ) {
-            return container_handle<Layout, CowPolicy>{};
-        }
-        result.set_cardinality( static_cast<std::uint32_t>( v4_cardinality ) );
-        return result;
-    }
-#endif
-    std::size_t cardinality{ 0 };
-    switch ( op ) {
-        case set_operation::bit_or:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                out[ i ] = a[ i ] | b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( out[ i ] ) );
-            }
-            break;
-        case set_operation::bit_and:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                out[ i ] = a[ i ] & b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( out[ i ] ) );
-            }
-            break;
-        case set_operation::bit_andnot:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                out[ i ] = a[ i ] & ~b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( out[ i ] ) );
-            }
-            break;
-        case set_operation::bit_xor:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                out[ i ] = a[ i ] ^ b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( out[ i ] ) );
-            }
-            break;
-    }
+    auto const cardinality{ combine_words_into_popcount( out.data(), a.data(), b.data(), n, op ) };
     if ( cardinality == 0 ) {
         return container_handle<Layout, CowPolicy>{};
     }
@@ -1392,45 +1402,7 @@ void combine_bitset_bitset_inplace(
     auto       & a{ lhs.words.as_array() };
     auto const & b{ rhs.words.as_array() };
     auto const n{ a.size() };
-#if FRSR_ROARING_X86_V4
-    // Dispatched like the materializing combine. An earlier attempt (2026-07-19)
-    // measured a ~4% in-context loss on the bitset-heavy workload from outlining
-    // this spine-inlined step; re-measured now that the workload runs on AVX-512
-    // silicon, where the baseline tile loop is the 2x-slower half of every
-    // in-place bitset union.
-    if ( have_x86_v4() ) [[likely]] {
-        lhs.cardinality = static_cast<std::uint32_t>( combine_words_inplace_popcount_v4( a.data(), b.data(), n, op ) );
-        lhs.mark_endpoints_stale();
-        return;
-    }
-#endif
-    std::size_t cardinality{ 0 };
-    switch ( op ) {
-        case set_operation::bit_or:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                a[ i ] |= b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) );
-            }
-            break;
-        case set_operation::bit_and:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                a[ i ] &= b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) );
-            }
-            break;
-        case set_operation::bit_andnot:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                a[ i ] &= ~b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) );
-            }
-            break;
-        case set_operation::bit_xor:
-            for ( auto i{ 0U }; i < n; ++i ) {
-                a[ i ] ^= b[ i ];
-                cardinality += static_cast<std::size_t>( std::popcount( a[ i ] ) );
-            }
-            break;
-    }
+    auto const cardinality{ combine_words_inplace_popcount( a.data(), b.data(), n, op ) };
     lhs.cardinality = static_cast<std::uint32_t>( cardinality );
     lhs.mark_endpoints_stale();
 }
@@ -1452,25 +1424,7 @@ void or_bitset_bitset_inplace_lazy(
     auto       & a{ lhs.words.as_array() };
     auto const & b{ rhs.words.as_array() };
     constexpr std::size_t n{ Layout::word_count };
-    constexpr std::size_t lanes{ hw_info::bitset_tile_words };
-    constexpr std::size_t tiles{ n / lanes };
-#if FRSR_ROARING_X86_V4
-    if ( have_x86_v4() ) [[likely]] {
-        or_words_inplace_v4( a.data(), b.data(), n );
-        lhs.mark_cardinality_stale();
-        lhs.mark_endpoints_stale();
-        return;
-    }
-#endif
-    auto       * wa{ reinterpret_cast<bitset_word_tile       *>( a.data() ) };
-    auto const * wb{ reinterpret_cast<bitset_word_tile const *>( b.data() ) };
-    for ( std::size_t i{ 0 }; i < tiles; ++i ) {
-        wa[ i ] |= wb[ i ];
-    }
-    // Tail for layouts whose word_count is not a multiple of the tile (small bitsets).
-    for ( std::size_t i{ tiles * lanes }; i < n; ++i ) {
-        a[ i ] |= b[ i ];
-    }
+    or_words_inplace( a.data(), b.data(), n );
     lhs.mark_cardinality_stale();
     lhs.mark_endpoints_stale();
 }
@@ -1485,21 +1439,6 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     bitset_ref<Layout, CowPolicy> lhs,
     bitset_cref<Layout, CowPolicy> const rhs
 ) noexcept {
-#if FRSR_ROARING_X86_V4
-    // Already out of line, so — unlike the spine-inlined in-place combine — the
-    // dispatched kernel costs no extra call here. Same saturated-LHS shortcut as
-    // combine_bitset_bitset_inplace.
-    if ( have_x86_v4() ) [[likely]] {
-        if ( lhs.stored_cardinality() == Layout::word_count * 64U ) {
-            return;
-        }
-        auto       * const a{ lhs.words.as_array().data() };
-        auto const * const b{ rhs.words.as_array().data() };
-        lhs.cardinality = static_cast<std::uint32_t>( combine_words_inplace_popcount_v4( a, b, Layout::word_count, set_operation::bit_or ) );
-        lhs.mark_endpoints_stale();
-        return;
-    }
-#endif
     combine_bitset_bitset_inplace<Layout, CowPolicy>( lhs, rhs, set_operation::bit_or );
 }
 

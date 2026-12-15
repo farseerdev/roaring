@@ -185,6 +185,19 @@ template <typename V>
 
 #endif // FRSR_ROARING_X86_V4
 
+// A plain loop worth compiling twice: for the baseline and for x86-64-v4 (AVX-512 F/BW/CD/DQ/VL). The loop is
+// written once and the compiler emits both copies and a resolver; the dynamic loader picks the copy when the program
+// starts, so a call is one indirect jump and needs no hand dispatch. The attribute needs the loader's ifunc support,
+// so it is used with glibc only: clang-cl (no ifunc on COFF) would call a resolver that needs the compiler runtime's
+// CPU model. Elsewhere (Windows, macOS, musl, other CPUs) the macro is empty and the function is an ordinary inline
+// one compiled for the baseline. clang rejects the attribute together with noinline, hot and nodiscard.
+// The tier of the macro has no VPOPCNTDQ or VBMI2, so loops that count bits keep FRSR_ROARING_X86_V4_KERNEL.
+#if FRSR_ROARING_X86_V4 && defined( __linux__ ) && defined( __GLIBC__ )
+#   define FRSR_ROARING_X86_V4_CLONES [[ using gnu: target_clones( "default", "arch=x86-64-v4" ) ]]
+#else
+#   define FRSR_ROARING_X86_V4_CLONES
+#endif
+
 #ifndef FRSR_ROARING_VP2
 #   define FRSR_ROARING_VP2 0
 #endif
