@@ -626,7 +626,12 @@ struct run_end_key {
 // fall into a pattern (evenly spread runs, an array crossed at a steady pace) are predicted and overlap.
 enum class gallop_tail : std::uint8_t { halvings, bisection };
 
-template <bool Greater, gallop_tail Tail, typename Element, typename Key, typename KeyOf>
+// How the search opens. `linear3` settles a skip of up to three elements with predictable compares before it starts
+// doubling (the reference's advanceUntil); `none` doubles from the first probe (the reference's croaring_gallop_uint16),
+// for callers whose skips are mostly long, where the three compares are three wasted probes.
+enum class gallop_head : std::uint8_t { none, linear3 };
+
+template <bool Greater, gallop_tail Tail, gallop_head Head, typename Element, typename Key, typename KeyOf>
 [[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward_settling(
     Element const * const keys, std::size_t lo, std::size_t const hi, Key const limit, KeyOf const key_of
 ) noexcept {
@@ -637,15 +642,18 @@ template <bool Greater, gallop_tail Tail, typename Element, typename Key, typena
     if ( lo == hi || !below( keys[ lo ], limit ) ) {
         return lo;
     }
-    // A skip of up to three elements settles with predictable compares and no search: the dominant
-    // outcome when the key sequence and the limits interleave closely (short runs against an array).
-    // [croaring-ref] deps/croaring/include/roaring/array_util.h:advanceUntil
-    for ( std::size_t offset{ 1 }; offset <= 3; ++offset ) {
-        if ( lo + offset >= hi || !below( keys[ lo + offset ], limit ) ) {
-            return lo + offset;
+    if constexpr ( Head == gallop_head::linear3 ) {
+        // A skip of up to three elements settles with predictable compares and no search: the dominant
+        // outcome when the key sequence and the limits interleave closely (short runs against an array).
+        // [croaring-ref] deps/croaring/include/roaring/array_util.h:advanceUntil
+        for ( std::size_t offset{ 1 }; offset <= 3; ++offset ) {
+            if ( lo + offset >= hi || !below( keys[ lo + offset ], limit ) ) {
+                return lo + offset;
+            }
         }
+        lo += 3;
     }
-    lo += 3;
+    // [croaring-ref] deps/croaring/src/array_util.c:croaring_gallop_uint16
     std::size_t step{ 1 };
     while ( lo + step < hi && below( keys[ lo + step ], limit ) ) {
         lo += step;
@@ -684,18 +692,18 @@ template <bool Greater, gallop_tail Tail, typename Element, typename Key, typena
     }
 }
 
-template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
+template <bool Greater, gallop_head Head = gallop_head::linear3, typename Element, typename Key, typename KeyOf = identity_key>
 [[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward(
     Element const * const keys, std::size_t const lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
 ) noexcept {
-    return gallop_forward_settling<Greater, gallop_tail::halvings>( keys, lo, hi, limit, key_of );
+    return gallop_forward_settling<Greater, gallop_tail::halvings, Head>( keys, lo, hi, limit, key_of );
 }
 
 template <bool Greater, typename Element, typename Key, typename KeyOf = identity_key>
 [[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward_bisecting(
     Element const * const keys, std::size_t const lo, std::size_t const hi, Key const limit, KeyOf const key_of = {}
 ) noexcept {
-    return gallop_forward_settling<Greater, gallop_tail::bisection>( keys, lo, hi, limit, key_of );
+    return gallop_forward_settling<Greater, gallop_tail::bisection, gallop_head::linear3>( keys, lo, hi, limit, key_of );
 }
 
 // Skewed sorted-array intersection: when one array is far smaller than the other
@@ -990,7 +998,7 @@ template <short_value_kept Kept, typename T>
     std::size_t k{ 0 };
     for ( std::size_t i{ 0 }; i < ss; ++i ) {
         auto const value{ small[ i ] };
-        auto const at{ gallop_forward<false>( large, j, sl, value ) };
+        auto const at{ gallop_forward<false, gallop_head::none>( large, j, sl, value ) };
         move_tail( out + k, large + j, at - j );
         k += at - j;
         auto const held{ at < sl && large[ at ] == value };
@@ -1023,7 +1031,7 @@ template <bool Held, bool CountOnly = false, typename T>
     std::size_t i{ 0 };
     for ( ; i < ss && j < sl; ++i ) {
         auto const value{ small[ i ] };
-        j = gallop_forward<false>( large, j, sl, value );
+        j = gallop_forward<false, gallop_head::none>( large, j, sl, value );
         if ( ( j < sl && large[ j ] == value ) == Held ) {
             if constexpr ( !CountOnly ) { out[ k ] = value; }
             ++k;

@@ -2008,6 +2008,25 @@ TEST( KernelCoverage, RangeSetInWordsMatchesBitLoop ) {
     }
 }
 
+// Both heads of the forward gallop find the first key at or above (below, for Greater) the limit, from any start.
+TEST( KernelCoverage, GallopHeadsFindTheSameBound ) {
+    std::mt19937_64 rng{ 0x6A110 };
+    for ( int trial{ 0 }; trial < 3000; ++trial ) {
+        auto const keys{ make_pattern( pattern::random, std::size_t{ rng() % 600 }, rng ) };
+        auto const n{ keys.size() };
+        for ( int probe{ 0 }; probe < 8; ++probe ) {
+            auto const start{ n == 0 ? std::size_t{ 0 } : std::size_t{ rng() % ( n + 1 ) } };
+            auto const limit{ static_cast<std::uint16_t>( rng() ) };
+            auto const first_at_or_above{ static_cast<std::size_t>( std::lower_bound( keys.begin() + static_cast<std::ptrdiff_t>( start ), keys.end(), limit ) - keys.begin() ) };
+            auto const first_above{ static_cast<std::size_t>( std::upper_bound( keys.begin() + static_cast<std::ptrdiff_t>( start ), keys.end(), limit ) - keys.begin() ) };
+            EXPECT_EQ( ( detail::gallop_forward<false, detail::gallop_head::none   >( keys.data(), start, n, limit ) ), first_at_or_above );
+            EXPECT_EQ( ( detail::gallop_forward<false, detail::gallop_head::linear3>( keys.data(), start, n, limit ) ), first_at_or_above );
+            EXPECT_EQ( ( detail::gallop_forward<true , detail::gallop_head::none   >( keys.data(), start, n, limit ) ), first_above );
+            EXPECT_EQ( ( detail::gallop_forward<true , detail::gallop_head::linear3>( keys.data(), start, n, limit ) ), first_above );
+        }
+    }
+}
+
 // An array of 4096 values (the array limit) is as many bytes as a bitset's word block: copied, written through a copy
 // and dropped under every sharing policy, it has to come back from the allocator the way it went in.
 template <typename Bitmap>
