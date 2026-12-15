@@ -1751,8 +1751,7 @@ void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocati
                     std::as_const( slot ).as_bitset(),
                     slot.cardinality()
                 ) };
-                chunks_.retire( std::move( slot ) );
-                slot = std::move( array );
+                slot = std::move( array );   // the bitset's block goes back to the allocator here, as in the reference
             }
         } else if ( slot.holds_run() ) {
             slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
