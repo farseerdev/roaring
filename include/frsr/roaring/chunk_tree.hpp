@@ -52,15 +52,20 @@ template <unsigned Width>
     }
 }
 #else
-// A branchless binary search over a fixed power-of-two width.
+// One compare of every key against the probe, four at a time with the compiler's own vector type, summed: the compares
+// are independent of each other, where a halving search waits for each step before it can begin the next.
 template <unsigned Width>
 [[nodiscard, gnu::always_inline]] inline unsigned count_below( std::int64_t const * const keys, std::int64_t const key ) noexcept {
-    static_assert( std::has_single_bit( Width ) );
-    unsigned position{ 0 };
-    for ( unsigned step{ Width / 2 }; step != 0; step /= 2 ) {
-        position += ( keys[ position + step - 1 ] < key ) ? step : 0U;
+    static_assert( Width % 4 == 0 );
+    using lanes = std::int64_t __attribute__(( vector_size( 4 * sizeof( std::int64_t ) ) ));
+    lanes const probe{ key, key, key, key };
+    lanes below_count{};
+    for ( unsigned i{ 0 }; i < Width; i += 4 ) {
+        lanes block;
+        std::memcpy( &block, keys + i, sizeof( block ) );
+        below_count -= block < probe;   // a true compare is all ones, that is -1
     }
-    return position + ( keys[ position ] < key ? 1U : 0U );
+    return static_cast<unsigned>( below_count[ 0 ] + below_count[ 1 ] + below_count[ 2 ] + below_count[ 3 ] );
 }
 #endif
 
