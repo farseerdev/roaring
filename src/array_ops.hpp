@@ -631,6 +631,16 @@ enum class gallop_tail : std::uint8_t { halvings, bisection };
 // for callers whose skips are mostly long, where the three compares are three wasted probes.
 enum class gallop_head : std::uint8_t { none, linear3 };
 
+// The head of the skewed array merges' search. The reference doubles from the first probe, which saves the three
+// compares on x86-64; on AArch64 the merges of 128 values into 2000 or 3500 ran up to a tenth slower that way, and the
+// merge loop of two like-sized arrays, which shares the inlined search, ran by half as long again, so there the
+// merges keep the three-probe head.
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr gallop_head skewed_merge_gallop_head{ gallop_head::linear3 };
+#else
+inline constexpr gallop_head skewed_merge_gallop_head{ gallop_head::none };
+#endif
+
 template <bool Greater, gallop_tail Tail, gallop_head Head, typename Element, typename Key, typename KeyOf>
 [[nodiscard]] [[gnu::always_inline]] inline std::size_t gallop_forward_settling(
     Element const * const keys, std::size_t lo, std::size_t const hi, Key const limit, KeyOf const key_of
@@ -998,7 +1008,7 @@ template <short_value_kept Kept, typename T>
     std::size_t k{ 0 };
     for ( std::size_t i{ 0 }; i < ss; ++i ) {
         auto const value{ small[ i ] };
-        auto const at{ gallop_forward<false, gallop_head::none>( large, j, sl, value ) };
+        auto const at{ gallop_forward<false, skewed_merge_gallop_head>( large, j, sl, value ) };
         move_tail( out + k, large + j, at - j );
         k += at - j;
         auto const held{ at < sl && large[ at ] == value };
@@ -1031,7 +1041,7 @@ template <bool Held, bool CountOnly = false, typename T>
     std::size_t i{ 0 };
     for ( ; i < ss && j < sl; ++i ) {
         auto const value{ small[ i ] };
-        j = gallop_forward<false, gallop_head::none>( large, j, sl, value );
+        j = gallop_forward<false, skewed_merge_gallop_head>( large, j, sl, value );
         if ( ( j < sl && large[ j ] == value ) == Held ) {
             if constexpr ( !CountOnly ) { out[ k ] = value; }
             ++k;
