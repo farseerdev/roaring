@@ -325,12 +325,13 @@ void mutate_unvalidated( Bitmap loaded ) {
     { auto c{ loaded }; for ( std::uint32_t v : { 0U, 1U, 5U, 10U, 17U, 100U, 4095U, 4096U, 65535U } ) { (void)c.remove( v ); (void)c.add( v ); } (void)c.size(); }
 }
 
-// What can be done with a loaded bitmap that was never validated and is not valid: everything that only reads it, and
-// writing it out. Its answers are meaningless, but nothing may touch memory it does not own (a sanitiser build checks).
-// Walking it in order, and changing it, are left to builds without assertions, which are what a loader's caller runs: a
-// debug build asserts the order of runs and the counts that validate() reports.
+// What can be done with a loaded bitmap that validate() refused for the order of its values: everything that only reads
+// it, and writing it out. Its answers are meaningless, but nothing may touch memory it does not own (a sanitiser build
+// checks). Walking it in order, and changing it (`walk`), are left to builds without assertions, which are what a loader's
+// caller runs: a debug build asserts the order of runs and the counts that validate() reports. `walk` is only for a bitmap
+// whose bitsets are known to hold what they declare: listing the values of one that does not is undefined.
 template <typename Bitmap>
-void exercise_unvalidated( Bitmap const & loaded ) {
+void exercise_unvalidated( Bitmap const & loaded, bool const walk = true ) {
     (void)loaded.size();
     (void)loaded.statistics();
     (void)loaded.data_byte_size();
@@ -341,7 +342,11 @@ void exercise_unvalidated( Bitmap const & loaded ) {
     EXPECT_EQ( loaded.portable_serialize( written ), written.size() );
     auto const copy{ loaded };
     (void)copy;
+    (void)walk;
 #ifdef NDEBUG
+    if ( !walk ) {
+        return;
+    }
     if ( !loaded.empty() ) {
         (void)loaded.front();
         (void)loaded.back();
@@ -366,8 +371,19 @@ template <typename Bitmap>
 void expect_loaded_but_invalid( Bytes const & bytes, char const * what ) {
     auto const loaded{ Bitmap::portable_deserialize( bytes ) };
     ASSERT_TRUE( loaded.has_value() ) << what;
-    EXPECT_NE( loaded->validate(), nullptr ) << what;
+    auto const problem{ loaded->validate() };
+    ASSERT_NE( problem, nullptr ) << what;
+    EXPECT_STRNE( problem, "a bitset's cardinality header differs from its popcount" ) << what;
     exercise_unvalidated( *loaded );
+}
+
+// As above for a bitset whose declared count is not what its bits hold: validate() refuses it, and nothing else is done
+// with it, because listing the values of such a bitset writes one value per set bit into a buffer sized by the count.
+template <typename Bitmap>
+void expect_loaded_but_count_invalid( Bytes const & bytes, char const * what ) {
+    auto const loaded{ Bitmap::portable_deserialize( bytes ) };
+    ASSERT_TRUE( loaded.has_value() ) << what;
+    EXPECT_NE( loaded->validate(), nullptr ) << what;
 }
 
 template <typename T>
@@ -438,7 +454,7 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
     { auto b{ valid }; poke<std::uint16_t>( b, payload, 3 ); poke<std::uint16_t>( b, payload + 2, 2 ); expect_loaded_but_invalid<Bitmap32>( b, "unsorted array" ); }
     { auto b{ valid }; poke<std::uint16_t>( b, payload + 2, 1 ); expect_loaded_but_invalid<Bitmap32>( b, "duplicate array value" ); }
 
-    // A bitset whose popcount disagrees with the descriptive header.
+    // A bitset whose popcount disagrees with the descriptive header loads (the count is the header's) and fails validate().
     // (Every third value, so that the chunk is a bitset and not a run.)
     std::vector<std::uint64_t> dense;
     for ( std::uint64_t i{ 0 }; i < 20000; ++i ) {
@@ -447,7 +463,7 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
     auto const bitset_bytes{ frsr_bytes<Reference32>( build_frsr<Reference32>( dense, false ) ) };
     ASSERT_EQ( bitset_bytes.size(), 8U + 8U + 8192U );
     ASSERT_EQ( Bitmap32::portable_deserialize( bitset_bytes )->statistics().bitset_containers, 1U );
-    { auto b{ bitset_bytes }; b[ b.size() - 1 ] ^= std::byte{ 1 }; expect_rejected<Bitmap32>( b, "bitset popcount" ); }
+    { auto b{ bitset_bytes }; b[ b.size() - 1 ] ^= std::byte{ 1 }; expect_loaded_but_count_invalid<Bitmap32>( b, "bitset popcount" ); }
 
     // The same with the cardinality far from the popcount, either way, and with no bit set. (One container: cookie, count,
     // key, cardinality less one, offset, then the 8 KiB of words.)
@@ -457,9 +473,11 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
             poke<std::uint16_t>( b, descriptive + 2, declared );
             std::fill( b.end() - 8192, b.end(), fill );
             if ( declared == 65535 && fill == std::byte{ 0xFF } ) {
-                EXPECT_TRUE( Bitmap32::portable_deserialize( b ).has_value() );   // every bit set: the one that fits
+                auto const loaded{ Bitmap32::portable_deserialize( b ) };   // every bit set: the one that fits
+                ASSERT_TRUE( loaded.has_value() );
+                EXPECT_EQ( loaded->validate(), nullptr );
             } else {
-                expect_rejected<Bitmap32>( b, "bitset count far from its popcount" );
+                expect_loaded_but_count_invalid<Bitmap32>( b, "bitset count far from its popcount" );
             }
         }
     }
@@ -560,6 +578,31 @@ TEST( FrsrRoaringPortable, AnOverlappingOrUnsortedRunLoadsAndValidateRefusesItAt
                 runs[ at ].begin = begin;
                 expect_loaded_but_invalid<Bitmap32>( one_run_chunk( runs ), "a run beginning inside or before the one before it" );
             }
+        }
+    }
+}
+
+// The load takes a bitset's declared count as written and validate() counts the bits against it.
+TEST( FrsrRoaringPortable, BitsetWithAWrongDeclaredCountLoadsAndFailsValidate ) {
+    std::vector<std::uint64_t> dense;
+    for ( std::uint64_t i{ 0 }; i < 20000; ++i ) {
+        dense.push_back( 3 * i );
+    }
+    auto bytes{ frsr_bytes<Reference32>( build_frsr<Reference32>( dense, false ) ) };
+    auto const intact{ Bitmap32::portable_deserialize( bytes ) };
+    ASSERT_TRUE( intact.has_value() );
+    EXPECT_EQ( intact->validate(), nullptr );
+    for ( std::uint16_t const declared : { std::uint16_t{ 4096 }, std::uint16_t{ 19998 }, std::uint16_t{ 19999 }, std::uint16_t{ 20000 }, std::uint16_t{ 65535 } } ) {
+        poke<std::uint16_t>( bytes, 8 + 2, declared );   // the cardinality less one; 19999 is what it holds
+        auto const loaded{ Bitmap32::portable_deserialize( bytes ) };
+        ASSERT_TRUE( loaded.has_value() ) << declared;
+        EXPECT_EQ( loaded->size(), std::size_t{ declared } + 1U ) << declared;
+        auto const problem{ loaded->validate() };
+        if ( declared == 19999 ) {
+            EXPECT_EQ( problem, nullptr );
+        } else {
+            ASSERT_NE( problem, nullptr ) << declared;
+            EXPECT_STREQ( problem, "a bitset's cardinality header differs from its popcount" ) << declared;
         }
     }
 }
@@ -712,10 +755,13 @@ void fuzz( std::vector<Fixture> const & fixtures, std::size_t const rounds ) {
                 continue;
             }
             ++accepted;
-            exercise_unvalidated( *result );
+            // Validated first: the values of what the load took on trust are only walked once validate() has passed (a
+            // bitset that declares the wrong count must not be, and validate() names only the first problem it finds).
             if ( result->validate() != nullptr ) {
+                exercise_unvalidated( *result, false );
                 continue;
             }
+            exercise_unvalidated( *result );
             ++valid;
             auto const values{ frsr_values<Ref>( *result ) };
             EXPECT_EQ( values.size(), result->size() );

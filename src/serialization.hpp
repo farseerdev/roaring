@@ -1045,12 +1045,8 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_bitset_uninitialized() ) };
             std::memcpy( container.payload_data_raw(), p, portable_bitset_bytes );
             p += portable_bitset_bytes;
-            // The count is checked because the kernels that read a bitset's values into a buffer sized by its cardinality
-            // write one value per set bit.
-            auto const * const words{ static_cast<std::uint64_t const *>( container.payload_data_raw() ) };
-            if ( popcount_words( words, layout_type::word_count ) != cardinality ) {
-                return refuse();
-            }
+            // The header's count is taken as it stands, as the reference does: it is not counted against the bits. validate()
+            // counts them; until it has passed, the bitmap must not be read for its values, walked or changed.
             container.set_cardinality( cardinality );
         } else {
             if ( available() < std::size_t{ cardinality } * sizeof( std::uint16_t ) ) {

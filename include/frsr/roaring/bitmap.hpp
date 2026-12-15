@@ -1082,16 +1082,17 @@ public:
     // reads, and looks at the values of no more than what its containers' memory safety needs:
     // every length is checked against `in` before it is read, the chunk keys must be strictly
     // increasing (the chunk table is built on it, and the reference asks it of 64-bit input), a
-    // run must end within its chunk, and the declared cardinality of a bitset and of a run
-    // container must be what the container holds (the kernels that write a container's values
-    // out size their buffer by it). It returns nullopt on any violation; bytes after the encoded
-    // bitmap are ignored.
+    // run must end within its chunk, and the declared cardinality of a run container must be what
+    // its runs hold. It returns nullopt on any violation; bytes after the encoded bitmap are
+    // ignored.
     //
-    // It does not look at the order of values: an array that is not strictly ascending, runs
-    // that overlap or are out of order load as they are, and touching runs are kept apart. That
-    // is validate()'s: call it on a bitmap loaded from bytes that did not come from a trusted
-    // writer before using it for anything but reading it. A bitmap that fails validate() answers
-    // meaninglessly (and a build with assertions on aborts when its values are walked), and must
+    // It does not look at the values themselves: an array that is not strictly ascending, runs
+    // that overlap or are out of order load as they are, touching runs are kept apart, and the
+    // cardinality a bitset declares is taken as written, not counted against its bits. All of that
+    // is validate()'s. As with the reference, a bitmap loaded from bytes that did not come from a
+    // trusted writer MUST be validated before it is used for anything. A bitmap that fails
+    // validate() answers meaninglessly, may write outside its own memory when its values are
+    // listed (a bitset's declared count is what sizes the buffer they are written to), and must
     // not be changed or combined with another.
     [[nodiscard]] std::size_t portable_size_in_bytes() const requires ( std::numeric_limits<Key>::digits >= 32 );
 
