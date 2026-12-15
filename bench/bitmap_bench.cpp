@@ -9899,6 +9899,97 @@ static void bitset_pair_chunk( std::mt19937_64 & rng, unsigned const bits, bool 
     }
 }
 
+// ---- AND accumulator: an accumulator ANDed with 16 bitmaps, shrinking below the array limit partway ----
+// The accumulator starts as 8 chunks of bitsets with half of the bits set; each operand keeps 70% of the bits at random, so the
+// accumulator falls below 4096 values per chunk after about six operands and the rest of the ANDs are against a small result.
+// With the in-place AND turning a small result into an array those later ANDs are array-against-bitset filters.
+namespace and_accumulator {
+static constexpr std::size_t kChunks{ 8 };
+static constexpr std::size_t kOperands{ 16 };
+[[nodiscard]] static std::vector<std::uint32_t> bits( std::uint64_t seed, unsigned const percent ) {
+    std::mt19937_64 rng{ seed };
+    std::vector<std::uint32_t> values;
+    for ( std::uint32_t c = 0; c < kChunks; ++c ) {
+        for ( std::uint32_t i = 0; i < 65536; ++i ) {
+            if ( rng() % 100 < percent ) { values.push_back( c * 65536U + i ); }
+        }
+    }
+    return values;
+}
+} // namespace and_accumulator
+
+template <class Arm>
+struct register_frsr_and_accumulator_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    struct State { TestBitmap32 acc; std::vector<TestBitmap32> operands; };
+    static void run() {
+        using namespace and_accumulator;
+        Entry e;
+        e.name        = std::string( "set_ops/" ) + Arm::label() + "AndAccumulator/operands=16";
+        e.description = "frsr accumulator &= 16 bitmaps (in-place AND), the accumulator falling below the array limit partway.";
+        e.setup       = []() -> void * {
+            auto * s = new State;
+            for ( auto const v : bits( 1, 50 ) ) { std::ignore = s->acc.add( v ); }
+            for ( std::size_t k = 0; k < kOperands; ++k ) {
+                auto & o{ s->operands.emplace_back() };
+                for ( auto const v : bits( 100 + k, 70 ) ) { std::ignore = o.add( v ); }
+            }
+            return s;
+        };
+        e.run         = []( void * sv ) -> int64_t {
+            auto * s = static_cast<State *>( sv );
+            TestBitmap32 tmp = s->acc;
+            for ( auto const & o : s->operands ) { tmp &= o; }
+            return static_cast<int64_t>( tmp.size() );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<State *>( sv ); };
+        e.ops_per_run    = static_cast<int64_t>( kOperands );
+        e.inner_reps     = 20;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+#if FRSR_ROARING_HAS_CROARING
+template <class Arm>
+struct register_cpp_and_accumulator_registrar {
+    struct State {
+        roaring_bitmap_t * acc{};
+        std::vector<roaring_bitmap_t *> operands;
+        ~State() { roaring_bitmap_free( acc ); for ( auto * o : operands ) { roaring_bitmap_free( o ); } }
+    };
+    static void run() {
+        using namespace and_accumulator;
+        Entry e;
+        e.name        = std::string( "set_ops/" ) + Arm::label() + "AndAccumulator/operands=16";
+        e.description = "CRoaring accumulator roaring_bitmap_and_inplace with 16 bitmaps.";
+        e.setup       = []() -> void * {
+            auto * s = new State;
+            s->acc = Arm::create();
+            for ( auto const v : bits( 1, 50 ) ) { roaring_bitmap_add( s->acc, v ); }
+            for ( std::size_t k = 0; k < kOperands; ++k ) {
+                auto * o{ Arm::create() };
+                for ( auto const v : bits( 100 + k, 70 ) ) { roaring_bitmap_add( o, v ); }
+                s->operands.push_back( o );
+            }
+            return s;
+        };
+        e.run         = []( void * sv ) -> int64_t {
+            auto * s = static_cast<State *>( sv );
+            auto * tmp = Arm::copy( s->acc );
+            for ( auto * o : s->operands ) { roaring_bitmap_and_inplace( tmp, o ); }
+            int64_t const c = static_cast<int64_t>( roaring_bitmap_get_cardinality( tmp ) );
+            roaring_bitmap_free( tmp );
+            return c;
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<State *>( sv ); };
+        e.ops_per_run    = static_cast<int64_t>( kOperands );
+        e.inner_reps     = 20;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+#endif
+
 static void register_bitset_and_to_array() {
     constexpr std::size_t chunks = 8;
     for ( bool const clustered : { false, true } ) {
@@ -12280,6 +12371,10 @@ static void register_benchmarks() {
     register_back_front();
     register_small_array_export();
     register_bitset_and_to_array();
+    arms::for_each_frsr<register_frsr_and_accumulator_registrar>();
+#if FRSR_ROARING_HAS_CROARING
+    arms::for_each_croaring<register_cpp_and_accumulator_registrar>();
+#endif
     register_bitset_to_array();
     register_sparse_flip();
     register_big_by_few_or_inplace();
