@@ -418,11 +418,15 @@ public:
     }
 
     // Destroys every entry; the capacity stays. The block must not be shared. An empty table (as a store's table of
-    // retired payloads mostly is) costs no call.
+    // retired payloads mostly is) costs no call of the walk, and a table of one entry (the result of an operation on
+    // small bitmaps) takes one call of its entry's release, not the walk's entry and exit.
     void destroy_all() noexcept {
         assert( !shared() );
-        if ( size_ != 0 ) {
+        if ( size_ > 1 ) {
             destroy_entries();
+        } else if ( size_ == 1 ) {
+            slots_[ 0 ].destroy_in_table();
+            size_ = 0;
         }
     }
 

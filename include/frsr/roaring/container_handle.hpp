@@ -237,6 +237,10 @@ public:
 
     ~container_handle() noexcept { release_payload(); }
 
+    // The destruction of a handle that sits in a table slot, as a call of its own. A table of one entry takes it in
+    // place of the walk over its entries: the walk has its release inlined, and so pays an entry and exit of its own.
+    [[gnu::noinline]] void destroy_in_table() noexcept { release_payload(); }
+
     // psi::vm relocation opt-in: the spilled pointer is not self-referential and
     // inline payloads are POD element arrays, so memcpy + skip-source-destroy is
     // a correct move+destroy.
