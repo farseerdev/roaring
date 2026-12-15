@@ -696,121 +696,73 @@ inline constexpr std::size_t portable_run_vector_bytes{ hw_info::simd_register_b
 using portable_run_words16 = std::uint16_t __attribute__(( vector_size( portable_run_vector_bytes ) ));
 using portable_run_words32 = std::uint32_t __attribute__(( vector_size( portable_run_vector_bytes ) ));
 
-// Turns the `count` runs stored at `in` as (begin, length - 1) into (begin, end) pairs at `out` and says whether they are
-// acceptable: every run starts beyond the end of the one before it and ends within 16 bits. `covered` receives the number of
-// values the runs hold, `touching` whether a run starts right after the end of the one before it, which the caller then joins.
+// Turns the `count` runs stored at `in` as (begin, length - 1) into (begin, end) pairs at `out` and returns the number of
+// values they hold between them, counting a value once per run that holds it. The order of the runs and whether they overlap
+// are not looked at (validate() does). What is checked is what the stored form depends on: a run that ends past 16 bits does
+// not fit it, and neither does a list that holds more values than a chunk can (which only runs that overlap can); for either
+// the answer is above 65536 and the caller refuses the list.
 //
-// A run is one 32-bit word, so a vector holds the (begin, length) pairs of several runs. Its end is begin + length, saturating
-// at 65535, which the vector gets by adding its own begins shifted into the length lanes; a run that would end past 16 bits
-// ends at 65535 instead, and the run after it cannot start beyond that. The run after is read from two bytes early, which puts
-// its begin in the lane of this run's end, so one saturating subtraction gives the gap between the two (0 for "not beyond"),
-// and the loop carries only the smallest gap and a sum of the length lanes. That sum cannot wrap in a list that passes the
-// gap check, since the runs of a valid list hold at most 65536 values together. The last run has no run after it and is
-// checked on its own. A tail of fewer than a vector's runs is checked by one more vector that overlaps the last full one.
+// A run is one 32-bit word, so a vector holds the (begin, length) pairs of several runs. Its end is begin + length, which the
+// vector gets by adding its own begins shifted into the length lanes. An end that wrapped round 16 bits is below its begin,
+// which is how a run past the chunk shows. The lengths are summed one to a 32-bit lane, which cannot overflow. A tail of
+// fewer than a vector's runs is converted by one more vector that overlaps the last full one, and only its new runs are
+// counted.
 template <typename Run>
-[[nodiscard]] inline bool portable_decode_runs( std::byte const * const in, std::size_t const count, Run * const out, std::uint32_t & covered, bool & touching ) noexcept {
+[[nodiscard]] inline std::uint64_t portable_decode_runs( std::byte const * const in, std::size_t const count, Run * const out ) noexcept {
     static_assert( sizeof( Run ) == sizeof( std::uint32_t ) && offsetof( Run, begin ) == 0 && sizeof( Run::begin ) == sizeof( std::uint16_t ), "a run is its begin then its end, 16 bits each" );
     constexpr std::size_t lanes{ portable_run_vector_bytes / sizeof( Run ) };
+    constexpr std::uint64_t too_many{ std::numeric_limits<std::uint64_t>::max() };
 
-    auto const word_at{ [ in ]( std::size_t const r ) noexcept { return portable_get<std::uint32_t>( in + 4U * r ); } };
-    auto const store  { [ out ]( std::size_t const r, std::uint32_t const begin, std::uint32_t const end ) noexcept {
-        std::uint32_t const pair{ begin | ( end << 16 ) };
-        std::memcpy( out + r, &pair, sizeof( pair ) );
-    } };
-
-    std::uint32_t last_end;
-    std::int32_t  gap;
-    std::uint32_t lengths;
+    std::uint64_t lengths{ 0 };
     if ( count <= lanes ) {
-        auto const first{ word_at( 0 ) };
-        std::uint32_t end{ ( first & 0xFFFFU ) + ( first >> 16 ) };
-        store( 0, first & 0xFFFFU, end );
-        gap     = std::numeric_limits<std::int32_t>::max();
-        lengths = first >> 16;
-        for ( std::size_t r{ 1 }; r < count; ++r ) {
-            auto const word{ word_at( r ) };
+        std::uint32_t wrapped{ 0 };
+        std::uint32_t sum    { 0 };
+        for ( std::size_t r{ 0 }; r < count; ++r ) {
+            auto const word{ portable_get<std::uint32_t>( in + 4U * r ) };
             std::uint32_t const begin{ word & 0xFFFFU };
-            gap      = std::min( gap, static_cast<std::int32_t>( begin ) - static_cast<std::int32_t>( end ) );
-            end      = begin + ( word >> 16 );
-            lengths += word >> 16;
-            store( r, begin, end );
+            std::uint32_t const end  { begin + ( word >> 16 ) };
+            std::uint32_t const pair { begin | ( end << 16 ) };
+            std::memcpy( out + r, &pair, sizeof( pair ) );
+            sum     += word >> 16;
+            wrapped |= end;
         }
-        last_end = end;
+        if ( wrapped > 0xFFFFU ) {
+            return too_many;
+        }
+        lengths = sum;
     } else {
-        portable_run_words16 length_sums{};
-        portable_run_words16 gaps       { ~portable_run_words16{} };
-        // Converts and checks the runs from `r` for a vector's width.
+        portable_run_words32 length_sums{};
+        portable_run_words16 wrapped    {};
+        // Converts the runs from `r` for a vector's width and returns their lengths, one to a 32-bit lane.
         auto const convert{ [ & ]( std::size_t const r ) noexcept {
-            auto const words  { portable_get<portable_run_words16>( in + 4U * r ) };
-            auto const next   { portable_get<portable_run_words16>( in + 4U * ( r + 1U ) - 2U ) };
-            auto const begins { std::bit_cast<portable_run_words16>( std::bit_cast<portable_run_words32>( words ) << 16 ) };
-            auto const ends   { words + ( begins < ~words ? begins : ~words ) };
+            auto const words { portable_get<portable_run_words16>( in + 4U * r ) };
+            auto const begins{ std::bit_cast<portable_run_words16>( std::bit_cast<portable_run_words32>( words ) << 16 ) };
+            auto const ends  { words + begins };
             std::memcpy( out + r, &ends, sizeof( ends ) );
-            auto const gap    { next - ( next < ends ? next : ends ) };
-            gaps = gap < gaps ? gap : gaps;
-            return words;
+            wrapped |= begins - ( begins < ends ? begins : ends );   // not zero where the end wrapped round 16 bits
+            return std::bit_cast<portable_run_words32>( words ) >> 16;
         } };
-        std::size_t const full{ ( count - 1U ) / lanes };
+        std::size_t const full{ count / lanes };
 #pragma GCC unroll 4
         for ( std::size_t block{ 0 }; block < full; ++block ) {
             length_sums += convert( block * lanes );
         }
-        // The runs from `full * lanes` on are still to be summed: the last vector of the list, less the lanes already counted.
+        // The runs from `full * lanes` on are still to be counted: the last vector of the list, less the lanes already counted.
         constexpr auto window{ []() constexpr noexcept {
             std::array<std::uint32_t, 2U * lanes> words{};
             std::fill( words.begin() + lanes, words.end(), ~std::uint32_t{ 0 } );
             return words;
         }() };
-        auto const to_sum{ count - full * lanes };
-        convert( count - lanes - 1U );
-        length_sums += std::bit_cast<portable_run_words16>( portable_get<portable_run_words32>( in + 4U * ( count - lanes ) ) & portable_get<portable_run_words32>( reinterpret_cast<std::byte const *>( window.data() + to_sum ) ) );
-
-        auto const last{ word_at( count - 1U ) };
-        last_end = ( last & 0xFFFFU ) + ( last >> 16 );
-        store( count - 1U, last & 0xFFFFU, last_end );
-        gap     = static_cast<std::int32_t>( vector_reduce_min( std::bit_cast<portable_run_words32>( gaps ) >> 16 ) );
-        lengths = static_cast<std::uint32_t>( vector_reduce_add( std::bit_cast<portable_run_words32>( length_sums ) >> 16 ) );
-    }
-    covered  = lengths + static_cast<std::uint32_t>( count );
-    touching = gap == 1;
-    return gap >= 1 && last_end <= 0xFFFFU;
-}
-
-// Whether the values are strictly ascending. The compiler turns the obvious loop into one that
-// carries the previous lane across vectors and widens every mask to 32 bits, which costs more than
-// the copy of the values it checks; this compares the neighbouring pairs of a whole vector at a time
-// and reads one verdict at the end. The last vector overlaps the one before it instead of leaving a
-// scalar remainder. A portable vector form was measured slower here on g++.
-[[nodiscard]] inline bool strictly_ascending( std::byte const * const values, std::size_t const count ) noexcept {
-    if ( count < 2U ) {
-        return true;
-    }
-    auto const pairs{ count - 1U };
-#if defined( __AVX2__ )
-    constexpr std::size_t lanes{ 16 };
-    if ( pairs >= lanes ) {
-        __m256i unordered{ _mm256_setzero_si256() };
-        auto const compare{ [&]( std::size_t const at ) noexcept {
-            auto const current{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( values + at * sizeof( std::uint16_t ) ) ) };
-            auto const next   { _mm256_loadu_si256( reinterpret_cast<__m256i const *>( values + ( at + 1U ) * sizeof( std::uint16_t ) ) ) };
-            // current >= next  <=>  max( current, next ) == current
-            unordered = _mm256_or_si256( unordered, _mm256_cmpeq_epi16( _mm256_max_epu16( current, next ), current ) );
-        } };
-        std::size_t at{ 0 };
-        for ( ; at + lanes <= pairs; at += lanes ) {
-            compare( at );
+        if ( auto const to_sum{ count - full * lanes }; to_sum != 0 ) {
+            length_sums += convert( count - lanes ) & portable_get<portable_run_words32>( reinterpret_cast<std::byte const *>( window.data() + to_sum ) );
         }
-        if ( at != pairs ) {
-            compare( pairs - lanes );
+        if ( vector_reduce_add( std::bit_cast<portable_run_words32>( wrapped ) >> 16 ) != 0 ) {   // (the flags are in the high halves)
+            return too_many;
         }
-        return _mm256_testz_si256( unordered, unordered ) != 0;
+        // (a 32-bit lane takes one run in every `lanes`: at most 65536 / lanes runs of up to 65535 values, which it holds)
+        lengths = vector_reduce_add( length_sums );
     }
-#endif
-    std::uint32_t unordered{ 0 };
-    for ( std::size_t i{ 0 }; i < pairs; ++i ) {
-        unordered |= std::uint32_t{ portable_get<std::uint16_t>( values + i * sizeof( std::uint16_t ) ) >= portable_get<std::uint16_t>( values + ( i + 1U ) * sizeof( std::uint16_t ) ) };
-    }
-    return unordered == 0;
+    return lengths + count;
 }
 
 template <typename Handle>
@@ -1078,30 +1030,14 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             }
             auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_run_uninitialized( static_cast<std::uint32_t>( run_count ) ) ) };
             auto * const dst{ static_cast<typename handle_type::run_type *>( container.payload_data_raw() ) };
-            std::uint32_t covered;
-            bool touching;
-            if ( !portable_decode_runs( p, run_count, dst, covered, touching ) ) {
-                return refuse();   // out of the 16-bit domain, unsorted or overlapping
-            }
-            p += run_count * 4U;
-            std::size_t written{ run_count };
-            if ( touching ) {
-                // Adjacent runs are one run here (the writer is allowed to leave them split).
-                written = 1;
-                for ( std::size_t r{ 1 }; r < run_count; ++r ) {
-                    if ( dst[ r ].begin == dst[ written - 1 ].end + 1 ) {
-                        dst[ written - 1 ].end = dst[ r ].end;
-                    } else {
-                        dst[ written++ ] = dst[ r ];
-                    }
-                }
-                container.set_count( static_cast<std::uint32_t>( written ) );
-            }
-            if ( covered != cardinality ) {
+            // Their order and overlap are not looked at (validate() does). The header's cardinality has to be what the runs
+            // hold, which the decoder has counted anyway (it is above 65536 for a list that does not fit a chunk).
+            if ( portable_decode_runs( p, run_count, dst ) != cardinality ) {
                 return refuse();
             }
+            p += run_count * 4U;
             container.set_cardinality( cardinality );
-            container.set_endpoints( dst[ 0 ].begin, dst[ written - 1 ].end );
+            container.set_endpoints( dst[ 0 ].begin, dst[ run_count - 1 ].end );
         } else if ( cardinality > portable_array_max_cardinality ) {
             if ( available() < portable_bitset_bytes ) {
                 return false;
@@ -1109,6 +1045,8 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_bitset_uninitialized() ) };
             std::memcpy( container.payload_data_raw(), p, portable_bitset_bytes );
             p += portable_bitset_bytes;
+            // The count is checked because the kernels that read a bitset's values into a buffer sized by its cardinality
+            // write one value per set bit.
             auto const * const words{ static_cast<std::uint64_t const *>( container.payload_data_raw() ) };
             if ( popcount_words( words, layout_type::word_count ) != cardinality ) {
                 return refuse();
@@ -1116,11 +1054,6 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::portable_read_32(
             container.set_cardinality( cardinality );
         } else {
             if ( available() < std::size_t{ cardinality } * sizeof( std::uint16_t ) ) {
-                return false;
-            }
-            // Checked where it lies: the values are read back from the buffer, not from the
-            // copy that was just written, which a load straddling two stores would have to wait for.
-            if ( !strictly_ascending( p, cardinality ) ) {
                 return false;
             }
             auto & container{ *::new ( static_cast<void *>( slot ) ) handle_type( handle_type::make_array_uninitialized( cardinality ) ) };

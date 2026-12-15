@@ -1,6 +1,8 @@
 // The standard Roaring portable format, in both directions, against CRoaring:
 // frsr writes what CRoaring reads and the other way round, byte for byte where
-// the container kinds agree, and malformed input is rejected rather than trusted.
+// the container kinds agree. Input that does not fit the buffer, or that the loaded form cannot represent, is
+// refused by the load; input that is in bounds but not a valid bitmap (unordered, overlapping, a count that is
+// not the number of its values) loads as it is, as with the reference, and validate() names what is wrong.
 
 #include "bitmap_definitions.hpp"
 
@@ -11,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <concepts>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -296,6 +299,77 @@ void expect_rejected( Bytes const & bytes, char const * what ) {
     EXPECT_FALSE( Bitmap::portable_deserialize( bytes ).has_value() ) << what;
 }
 
+// Changing a bitmap that was never validated and is not valid, and combining it with an array, a run and a bitset
+// bitmap and with itself: the answers are meaningless, but no operation may write outside the memory it owns.
+template <typename Bitmap>
+void mutate_unvalidated( Bitmap loaded ) {
+    std::vector<std::uint32_t> array_keys, run_keys, bitset_keys;
+    for ( std::uint32_t v{ 3 }; v < 9000; v += 3 ) { array_keys.push_back( v ); }
+    for ( std::uint32_t v{ 4 }; v < 5000; ++v ) { run_keys.push_back( v ); }
+    for ( std::uint32_t v{ 0 }; v < 60000; v += 2 ) { bitset_keys.push_back( v ); }
+    for ( auto const * const keys : { &array_keys, &run_keys, &bitset_keys } ) {
+        Bitmap other{ std::span<std::uint32_t const>{ *keys } };
+        if ( keys == &run_keys ) { other.optimize(); }
+        { auto c{ loaded }; c &= other; (void)c.size(); }
+        { auto c{ loaded }; c |= other; (void)c.size(); }
+        { auto c{ loaded }; c -= other; (void)c.size(); }
+        { auto c{ loaded }; c ^= other; (void)c.size(); }
+        { auto c{ other }; c &= loaded; (void)c.size(); }
+        { auto c{ other }; c |= loaded; (void)c.size(); }
+        { auto c{ other }; c -= loaded; (void)c.size(); }
+        { auto c{ other }; c ^= loaded; (void)c.size(); }
+        (void)loaded.intersects( other ); (void)loaded.is_subset_of( other ); (void)( loaded == other );
+    }
+    { auto c{ loaded }; c &= loaded; c |= loaded; c -= loaded; c ^= loaded; }
+    { auto c{ loaded }; c.optimize(); (void)c.size(); }
+    { auto c{ loaded }; for ( std::uint32_t v : { 0U, 1U, 5U, 10U, 17U, 100U, 4095U, 4096U, 65535U } ) { (void)c.remove( v ); (void)c.add( v ); } (void)c.size(); }
+}
+
+// What can be done with a loaded bitmap that was never validated and is not valid: everything that only reads it, and
+// writing it out. Its answers are meaningless, but nothing may touch memory it does not own (a sanitiser build checks).
+// Walking it in order, and changing it, are left to builds without assertions, which are what a loader's caller runs: a
+// debug build asserts the order of runs and the counts that validate() reports.
+template <typename Bitmap>
+void exercise_unvalidated( Bitmap const & loaded ) {
+    (void)loaded.size();
+    (void)loaded.statistics();
+    (void)loaded.data_byte_size();
+    for ( typename Bitmap::key_type probe : { typename Bitmap::key_type{ 0 }, typename Bitmap::key_type{ 5 }, typename Bitmap::key_type{ 9 }, typename Bitmap::key_type{ 20 }, typename Bitmap::key_type{ 61 }, typename Bitmap::key_type{ 4095 }, typename Bitmap::key_type{ 65535 } } ) {
+        (void)loaded.contains( probe );
+    }
+    Bytes written( loaded.portable_size_in_bytes() );
+    EXPECT_EQ( loaded.portable_serialize( written ), written.size() );
+    auto const copy{ loaded };
+    (void)copy;
+#ifdef NDEBUG
+    if ( !loaded.empty() ) {
+        (void)loaded.front();
+        (void)loaded.back();
+        (void)loaded.contains( loaded.front() );
+        (void)loaded.contains( loaded.back() );
+    }
+    std::size_t visited{ 0 };
+    for ( auto const value : loaded ) {
+        (void)value;
+        ++visited;
+    }
+    (void)visited;
+    (void)loaded.to_vector();
+    if constexpr ( std::same_as<Bitmap, Bitmap32> ) {
+        mutate_unvalidated( loaded );
+    }
+#endif
+}
+
+// The bytes are in bounds, so the load takes them; validate() refuses what they made.
+template <typename Bitmap>
+void expect_loaded_but_invalid( Bytes const & bytes, char const * what ) {
+    auto const loaded{ Bitmap::portable_deserialize( bytes ) };
+    ASSERT_TRUE( loaded.has_value() ) << what;
+    EXPECT_NE( loaded->validate(), nullptr ) << what;
+    exercise_unvalidated( *loaded );
+}
+
 template <typename T>
 void poke( Bytes & bytes, std::size_t const offset, T const value ) {
     ASSERT_LE( offset + sizeof( T ), bytes.size() );
@@ -321,7 +395,7 @@ TEST( FrsrRoaringPortable, RejectsEveryTruncation ) {
     }
 }
 
-TEST( FrsrRoaringPortable, RejectsAnArrayOutOfOrderAtAnyPosition ) {
+TEST( FrsrRoaringPortable, AnArrayOutOfOrderLoadsAndValidateRefusesItAtAnyPosition ) {
     // One array container: cookie, count, (key, card-1), offset, then the values.
     constexpr std::size_t payload{ 16 };
     for ( std::size_t const cardinality : { 2U, 15U, 16U, 17U, 18U, 31U, 32U, 33U, 100U, 4096U } ) {
@@ -331,15 +405,19 @@ TEST( FrsrRoaringPortable, RejectsAnArrayOutOfOrderAtAnyPosition ) {
         }
         auto const valid{ frsr_bytes<Reference32>( build_frsr<Reference32>( values, false ) ) };
         ASSERT_EQ( valid.size(), payload + 2 * cardinality );
-        ASSERT_TRUE( Bitmap32::portable_deserialize( valid ).has_value() ) << cardinality;
+        {
+            auto const loaded{ Bitmap32::portable_deserialize( valid ) };
+            ASSERT_TRUE( loaded.has_value() ) << cardinality;
+            EXPECT_EQ( loaded->validate(), nullptr ) << cardinality;
+        }
         for ( std::size_t at{ 1 }; at < cardinality; ++at ) {
             auto const previous{ static_cast<std::uint16_t>( values[ at - 1 ] ) };
             auto equal{ valid };
             poke<std::uint16_t>( equal, payload + 2 * at, previous );
-            EXPECT_FALSE( Bitmap32::portable_deserialize( equal ).has_value() ) << "duplicate at " << at << " of " << cardinality;
+            expect_loaded_but_invalid<Bitmap32>( equal, "duplicate value" );
             auto below{ valid };
             poke<std::uint16_t>( below, payload + 2 * at, static_cast<std::uint16_t>( previous - 1 ) );
-            EXPECT_FALSE( Bitmap32::portable_deserialize( below ).has_value() ) << "descent at " << at << " of " << cardinality;
+            expect_loaded_but_invalid<Bitmap32>( below, "descending value" );
         }
     }
 }
@@ -357,14 +435,34 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
     { auto b{ valid }; poke<std::uint32_t>( b, 4, 0xFFFFFFFF ); expect_rejected<Bitmap32>( b, "huge container count" ); }
     { auto b{ valid }; poke<std::uint16_t>( b, descriptive + 4, 0 ); expect_rejected<Bitmap32>( b, "keys not increasing" ); }
     { auto b{ valid }; poke<std::uint16_t>( b, descriptive + 2, 5 ); expect_rejected<Bitmap32>( b, "cardinality exceeding the data" ); }
-    { auto b{ valid }; poke<std::uint16_t>( b, payload, 3 ); poke<std::uint16_t>( b, payload + 2, 2 ); expect_rejected<Bitmap32>( b, "unsorted array" ); }
-    { auto b{ valid }; poke<std::uint16_t>( b, payload + 2, 1 ); expect_rejected<Bitmap32>( b, "duplicate array value" ); }
+    { auto b{ valid }; poke<std::uint16_t>( b, payload, 3 ); poke<std::uint16_t>( b, payload + 2, 2 ); expect_loaded_but_invalid<Bitmap32>( b, "unsorted array" ); }
+    { auto b{ valid }; poke<std::uint16_t>( b, payload + 2, 1 ); expect_loaded_but_invalid<Bitmap32>( b, "duplicate array value" ); }
 
     // A bitset whose popcount disagrees with the descriptive header.
+    // (Every third value, so that the chunk is a bitset and not a run.)
     std::vector<std::uint64_t> dense;
-    append_range( dense, 0, 20000 );
+    for ( std::uint64_t i{ 0 }; i < 20000; ++i ) {
+        dense.push_back( 3 * i );
+    }
     auto const bitset_bytes{ frsr_bytes<Reference32>( build_frsr<Reference32>( dense, false ) ) };
+    ASSERT_EQ( bitset_bytes.size(), 8U + 8U + 8192U );
+    ASSERT_EQ( Bitmap32::portable_deserialize( bitset_bytes )->statistics().bitset_containers, 1U );
     { auto b{ bitset_bytes }; b[ b.size() - 1 ] ^= std::byte{ 1 }; expect_rejected<Bitmap32>( b, "bitset popcount" ); }
+
+    // The same with the cardinality far from the popcount, either way, and with no bit set. (One container: cookie, count,
+    // key, cardinality less one, offset, then the 8 KiB of words.)
+    for ( std::uint16_t const declared : { std::uint16_t{ 4096 }, std::uint16_t{ 20000 }, std::uint16_t{ 65535 } } ) {
+        for ( std::byte const fill : { std::byte{ 0x00 }, std::byte{ 0xFF }, std::byte{ 0x01 } } ) {
+            auto b{ bitset_bytes };
+            poke<std::uint16_t>( b, descriptive + 2, declared );
+            std::fill( b.end() - 8192, b.end(), fill );
+            if ( declared == 65535 && fill == std::byte{ 0xFF } ) {
+                EXPECT_TRUE( Bitmap32::portable_deserialize( b ).has_value() );   // every bit set: the one that fits
+            } else {
+                expect_rejected<Bitmap32>( b, "bitset count far from its popcount" );
+            }
+        }
+    }
 
     // Run containers: out of range, overlapping, and a cardinality mismatch.
     std::vector<std::uint64_t> runs;
@@ -374,7 +472,7 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
     auto const run_payload{ run_bytes.size() - ( 2 + 8 ) };
     ASSERT_TRUE( Bitmap32::portable_deserialize( run_bytes ).has_value() );
     { auto b{ run_bytes }; poke<std::uint16_t>( b, run_payload + 2 + 4, 65530 ); expect_rejected<Bitmap32>( b, "run beyond 65535" ); }
-    { auto b{ run_bytes }; poke<std::uint16_t>( b, run_payload + 2 + 4, 15 ); expect_rejected<Bitmap32>( b, "overlapping runs" ); }
+    { auto b{ run_bytes }; poke<std::uint16_t>( b, run_payload + 2 + 4, 15 ); expect_loaded_but_invalid<Bitmap32>( b, "overlapping runs" ); }
     { auto b{ run_bytes }; poke<std::uint16_t>( b, run_payload + 2 + 6, 3 ); expect_rejected<Bitmap32>( b, "run cardinality mismatch" ); }
     { auto b{ run_bytes }; poke<std::uint16_t>( b, run_payload, 0 ); expect_rejected<Bitmap32>( b, "zero runs" ); }
 
@@ -385,6 +483,8 @@ TEST( FrsrRoaringPortable, RejectsStructurallyInvalidInput ) {
     { auto b{ wide }; poke<std::uint64_t>( b, 0, 1ULL << 40 ); expect_rejected<Bitmap64>( b, "bucket count above 32 bits" ); }
     { auto b{ wide }; poke<std::uint64_t>( b, 0, 0xFFFFFFFFULL ); expect_rejected<Bitmap64>( b, "more buckets than bytes" ); }
     { auto b{ wide }; poke<std::uint32_t>( b, 8, 9 ); expect_rejected<Bitmap64>( b, "bucket keys not increasing" ); }
+    // The first bucket's array (5, 6) follows its bucket key (8 + 4), cookie, count, key and cardinality, and offset.
+    { auto b{ wide }; poke<std::uint16_t>( b, 28, 6 ); poke<std::uint16_t>( b, 30, 5 ); expect_loaded_but_invalid<Bitmap64>( b, "unsorted array in a 64-bit bitmap" ); }
 }
 
 // One chunk holding the given runs as (begin, length - 1) pairs: the 12347 cookie, the run flag, the key and
@@ -449,7 +549,7 @@ TEST( FrsrRoaringPortable, ALongRunListLoadsAsItIs ) {
     }
 }
 
-TEST( FrsrRoaringPortable, RejectsAnOverlappingOrUnsortedRunAtAnyPosition ) {
+TEST( FrsrRoaringPortable, AnOverlappingOrUnsortedRunLoadsAndValidateRefusesItAtAnyPosition ) {
     for ( auto const count : run_list_lengths ) {
         auto const valid{ separate_runs( count ) };
         for ( std::size_t at{ 1 }; at < count; ++at ) {
@@ -458,7 +558,7 @@ TEST( FrsrRoaringPortable, RejectsAnOverlappingOrUnsortedRunAtAnyPosition ) {
             for ( auto const begin : { previous_end, static_cast<std::uint16_t>( previous_end - 1 ), valid[ at - 1 ].begin } ) {
                 auto runs{ valid };
                 runs[ at ].begin = begin;
-                EXPECT_FALSE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << "run " << at << " of " << count << " begins at " << begin;
+                expect_loaded_but_invalid<Bitmap32>( one_run_chunk( runs ), "a run beginning inside or before the one before it" );
             }
         }
     }
@@ -486,11 +586,61 @@ TEST( FrsrRoaringPortable, RejectsARunListWhoseValuesDoNotAddUp ) {
     }
 }
 
-TEST( FrsrRoaringPortable, RunsThatTouchAreJoinedAtAnyPosition ) {
+TEST( FrsrRoaringPortable, RunsHoldingMoreValuesThanAChunkAreRefused ) {
+    // Overlapping, so that the runs hold more values between them than the chunk has.
+    for ( auto const count : run_list_lengths ) {
+        if ( count < 2 ) continue;
+        std::vector<wire_run> runs( count, wire_run{ 0, 65535 } );
+        EXPECT_FALSE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << count;
+        runs.assign( count, wire_run{ 0, 40000 } );
+        EXPECT_FALSE( Bitmap32::portable_deserialize( one_run_chunk( runs ) ).has_value() ) << count;
+    }
+}
+
+// A bitmap that holds touching runs (the reference loads them as they come) against the same values built the ordinary
+// way: equal, the same through optimize, and the same through every set operation with an array, a run and a bitset.
+void expect_touching_runs_behave( Bitmap32 const & loaded, std::vector<std::uint64_t> const & values, std::string const & what ) {
+    std::vector<std::uint32_t> keys( values.begin(), values.end() );
+    Bitmap32 const native{ std::span<std::uint32_t const>{ keys } };
+    EXPECT_TRUE( loaded == native ) << what;
+    EXPECT_TRUE( native == loaded ) << what;
+    EXPECT_EQ( loaded.size(), native.size() ) << what;
+    EXPECT_EQ( loaded.back(), native.back() ) << what;
+    std::vector<std::uint32_t> array_keys, run_keys, bitset_keys;
+    for ( std::uint32_t v{ 3 }; v < 600; v += 7 ) { array_keys.push_back( v ); }
+    for ( std::uint32_t v{ 20 }; v < 30; ++v ) { run_keys.push_back( v ); }
+    for ( std::uint32_t v{ 0 }; v < 20000; v += 2 ) { bitset_keys.push_back( v ); }
+    for ( auto const * const operand_keys : { &array_keys, &run_keys, &bitset_keys } ) {
+        Bitmap32 operand{ std::span<std::uint32_t const>{ *operand_keys } };
+        if ( operand_keys == &run_keys ) { operand.optimize(); }
+        auto const same{ [ & ]( auto && operation ) {
+            auto mine{ loaded };
+            auto theirs{ native };
+            operation( mine, operand );
+            operation( theirs, operand );
+            EXPECT_TRUE( mine == theirs ) << what;
+            EXPECT_EQ( mine.validate(), nullptr ) << what;
+            mine.optimize();
+            EXPECT_TRUE( mine == theirs ) << what;
+            EXPECT_EQ( mine.validate(), nullptr ) << what;
+        } };
+        same( []( Bitmap32 & l, Bitmap32 const & r ) { l &= r; } );
+        same( []( Bitmap32 & l, Bitmap32 const & r ) { l |= r; } );
+        same( []( Bitmap32 & l, Bitmap32 const & r ) { l -= r; } );
+        same( []( Bitmap32 & l, Bitmap32 const & r ) { l ^= r; } );
+        same( []( Bitmap32 & l, Bitmap32 const & r ) { Bitmap32 flipped{ r }; flipped -= l; l = flipped; } );
+        same( []( Bitmap32 & l, Bitmap32 const & r ) { Bitmap32 joined{ r }; joined |= l; l = joined; } );
+    }
+    auto optimized{ loaded };
+    optimized.optimize();
+    EXPECT_TRUE( optimized == native ) << what;
+    EXPECT_EQ( optimized.validate(), nullptr ) << what;
+}
+
+TEST( FrsrRoaringPortable, RunsThatTouchAreKeptAsTheyAreAtAnyPosition ) {
     for ( auto const count : run_list_lengths ) {
         auto const valid{ separate_runs( count ) };
-        // Each run in turn is stretched back to start on the value after the end of the one before it, so the two
-        // touch and the list holds one run less once they are joined.
+        // Each run in turn is stretched back to start on the value after the end of the one before it, so the two touch.
         for ( std::size_t at{ 1 }; at < count; ++at ) {
             auto runs{ valid };
             auto const end_before{ std::uint32_t{ runs[ at - 1 ].begin } + runs[ at - 1 ].length_less_one };
@@ -500,17 +650,22 @@ TEST( FrsrRoaringPortable, RunsThatTouchAreJoinedAtAnyPosition ) {
             auto const loaded{ Bitmap32::portable_deserialize( one_run_chunk( runs ) ) };
             ASSERT_TRUE( loaded.has_value() ) << "run " << at << " of " << count;
             EXPECT_EQ( loaded->statistics().run_containers, 1U );
+            EXPECT_EQ( loaded->validate(), nullptr );
             EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << "run " << at << " of " << count;
-            // CRoaring keeps the touching runs apart; the values it reads are the same.
+            // The runs are kept apart, as the reference keeps them: written out again they take as many bytes as they came in.
             auto const bytes{ one_run_chunk( runs ) };
+            EXPECT_EQ( loaded->portable_size_in_bytes(), bytes.size() );
             auto const reference{ Reference32::deserialize( bytes ) };
             ASSERT_TRUE( reference ) << "run " << at << " of " << count;
             EXPECT_EQ( Reference32::values( reference ), frsr_values<Reference32>( *loaded ) );
+            if ( at == 1 || at == count / 2 || at + 1 == count ) {
+                expect_touching_runs_behave( *loaded, values_of_runs( runs ), "run " + std::to_string( at ) + " of " + std::to_string( count ) );
+            }
         }
     }
 }
 
-TEST( FrsrRoaringPortable, ARunListOfTouchingRunsIsOneRun ) {
+TEST( FrsrRoaringPortable, ARunListOfTouchingRunsStaysAsGiven ) {
     for ( auto const count : run_list_lengths ) {
         std::vector<wire_run> runs;
         for ( std::size_t i{ 0 }; i < count; ++i ) {
@@ -521,14 +676,17 @@ TEST( FrsrRoaringPortable, ARunListOfTouchingRunsIsOneRun ) {
         EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << count;
         EXPECT_EQ( loaded->size(), 4 * count ) << count;
         EXPECT_EQ( loaded->statistics().run_containers, 1U ) << count;
+        EXPECT_EQ( loaded->portable_size_in_bytes(), one_run_chunk( runs ).size() ) << count;
+        expect_touching_runs_behave( *loaded, values_of_runs( runs ), "touching runs, " + std::to_string( count ) );
     }
 }
 
-// Whatever a damaged buffer decodes to must be a valid bitmap; mostly it must be refused.
+// A damaged buffer is mostly refused. What loads is read and written out under a sanitiser (see exercise_unvalidated),
+// and a bitmap that validate() accepts is an ordinary one.
 template <typename Ref>
 void fuzz( std::vector<Fixture> const & fixtures, std::size_t const rounds ) {
     std::mt19937_64 rng{ 77U };
-    std::size_t accepted{ 0 }, refused{ 0 };
+    std::size_t accepted{ 0 }, refused{ 0 }, valid{ 0 };
     for ( auto const & fixture : fixtures ) {
         if ( fixture.values.empty() || fixture.values.size() > 70000 ) continue;
         auto const original{ frsr_bytes<Ref>( build_frsr<Ref>( fixture.values, true ) ) };
@@ -554,6 +712,11 @@ void fuzz( std::vector<Fixture> const & fixtures, std::size_t const rounds ) {
                 continue;
             }
             ++accepted;
+            exercise_unvalidated( *result );
+            if ( result->validate() != nullptr ) {
+                continue;
+            }
+            ++valid;
             auto const values{ frsr_values<Ref>( *result ) };
             EXPECT_EQ( values.size(), result->size() );
             EXPECT_TRUE( std::ranges::adjacent_find( values, std::greater_equal<>{} ) == values.end() );
@@ -563,6 +726,7 @@ void fuzz( std::vector<Fixture> const & fixtures, std::size_t const rounds ) {
         }
     }
     EXPECT_GT( refused + accepted, std::size_t{ 0 } );
+    EXPECT_GT( valid, std::size_t{ 0 } );
 }
 
 TEST( FrsrRoaringPortable, MutatedInputNeverMisbehaves32 ) { fuzz<Reference32>( make_all_fixtures_32(), 60 ); }

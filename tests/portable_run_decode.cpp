@@ -1,9 +1,10 @@
 // The portable loader's run-list decoder against a plain serial decoder: the same verdict on every list, and for an
-// accepted list the same runs, value count and "some runs touch" answer. The lists are random, mutated at every
-// position that matters to a vectorised decoder (the first and last run, every position around a vector boundary, the
-// tail), and damaged in the ways a loader must refuse: overlap, wrong order, an end past 65535 in the middle and at the
-// end of the list. The input and output buffers are exactly as long as the list, so a read or write past it is caught
-// by a sanitiser.
+// accepted list the same runs and value count. The decoder refuses a list only when a run ends past the chunk or the
+// runs hold more values than a chunk can; their order and overlap are for validate() to judge, so lists that overlap or
+// run backwards are accepted and must come out as given. The lists are random, mutated at every position that matters to
+// a vectorised decoder (the first and last run, every position around a vector boundary, the tail), and damaged in the
+// ways a loader meets: overlap, wrong order, an end past 65535 in the middle and at the end of the list. The input and
+// output buffers are exactly as long as the list, so a read or write past it is caught by a sanitiser.
 
 #include "bitmap_definitions.hpp"
 
@@ -32,30 +33,25 @@ using run_list = std::vector<wire_run>;
 struct verdict {
     bool          accepted;
     std::uint32_t covered;
-    bool          touching;
     std::vector<decoded_run> runs;
 };
 
-// Straight from the definition: every run begins beyond the end of the one before it and ends within 16 bits.
+// Straight from the definition: every run ends within 16 bits and the runs hold no more than a chunk's values together.
 verdict decode_serially( std::vector<std::byte> const & bytes, std::size_t const count ) {
-    verdict result{ true, 0, false, {} };
-    std::int64_t previous_end{ -2 };
+    verdict result{ true, 0, {} };
     std::uint64_t covered{ 0 };
     for ( std::size_t r{ 0 }; r < count; ++r ) {
         std::uint16_t begin, length_less_one;
         std::memcpy( &begin, bytes.data() + 4 * r, 2 );
         std::memcpy( &length_less_one, bytes.data() + 4 * r + 2, 2 );
         std::int64_t const end{ std::int64_t{ begin } + length_less_one };
-        if ( end > 0xFFFF || begin <= previous_end ) {
+        if ( end > 0xFFFF ) {
             result.accepted = false;
-        }
-        if ( r != 0 && begin == previous_end + 1 ) {
-            result.touching = true;
         }
         covered += std::uint64_t{ length_less_one } + 1U;
         result.runs.push_back( { begin, static_cast<std::uint16_t>( end ) } );
-        previous_end = end;
     }
+    result.accepted = result.accepted && covered <= 0x10000U;
     result.covered = static_cast<std::uint32_t>( covered );
     return result;
 }
@@ -80,14 +76,12 @@ void expect_same_verdict( run_list const & list, std::string const & what ) {
 
     std::vector<decoded_run> out( list.size() );
     out.shrink_to_fit();
-    std::uint32_t covered{ 0 };
-    bool touching{ false };
-    bool const accepted{ frsr::roaring::detail::portable_decode_runs( bytes.data(), list.size(), out.data(), covered, touching ) };
+    auto const covered{ frsr::roaring::detail::portable_decode_runs( bytes.data(), list.size(), out.data() ) };
+    bool const accepted{ covered <= 0x10000U };
 
     ASSERT_EQ( accepted, expected.accepted ) << what << ", " << list.size() << " runs";
     if ( accepted ) {
         EXPECT_EQ( covered, expected.covered ) << what << ", " << list.size() << " runs";
-        EXPECT_EQ( touching, expected.touching ) << what << ", " << list.size() << " runs";
         for ( std::size_t r{ 0 }; r < list.size(); ++r ) {
             ASSERT_TRUE( out[ r ].begin == expected.runs[ r ].begin && out[ r ].end == expected.runs[ r ].end ) << what << ", run " << r << " of " << list.size();
         }
@@ -204,6 +198,38 @@ TEST( FrsrRoaringPortableRunDecode, RandomWordsAgreeWithTheSerialDecoder ) {
                 wire.length_less_one &= 7U;
             }
             expect_same_verdict( list, "sorted random runs" );
+        }
+    }
+}
+
+TEST( FrsrRoaringPortableRunDecode, OverlappingRunsHoldingMoreThanAChunkAreRefused ) {
+    // Every run is the whole chunk, or a long stretch of it: the sums in the length lanes would wrap round
+    // to a small number if they did not saturate.
+    for ( auto const count : interesting_counts() ) {
+        for ( std::uint32_t const length_less_one : { 0xFFFFU, 0x8000U, 0x4000U, 0x1000U, 0x100U } ) {
+            run_list list( count, wire_run{ 0, length_less_one } );
+            expect_same_verdict( list, "overlapping long runs" );
+            // exactly a chunk's values: accepted
+            run_list exact( count, wire_run{ 0, 0 } );
+            if ( count > 1 ) {
+                exact.resize( 1 );
+                exact[ 0 ].length_less_one = 0xFFFFU - static_cast<std::uint32_t>( count - 1 );
+                for ( std::size_t r{ 1 }; r < count; ++r ) {
+                    exact.push_back( { 0, 0 } );
+                }
+                expect_same_verdict( exact, "overlapping runs holding exactly a chunk" );
+            }
+        }
+    }
+}
+
+TEST( FrsrRoaringPortableRunDecode, RunsPastTheChunkInSeveralLanesAreRefused ) {
+    // Every run ends exactly one past the chunk: the flags of the lanes must not cancel one another out.
+    for ( auto const count : interesting_counts() ) {
+        for ( std::uint32_t const begin : { 0x8000U, 0xFFFFU, 0x4000U } ) {
+            run_list list( count, wire_run{ begin, 0x10000U - begin } );
+            for ( std::size_t r{ 0 }; r < count; ++r ) { list[ r ].length_less_one &= 0xFFFFU; }
+            expect_same_verdict( list, "every run one past the chunk" );
         }
     }
 }

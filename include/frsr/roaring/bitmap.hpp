@@ -526,7 +526,9 @@ public:
     // fold carries stale bitset cardinalities and size by design and is reported as broken until it is
     // finished. With canonical_kinds, a bitset at or below the array limit is reported too: the kind a
     // result of a set operation settles in is then a function of its cardinality, not of the operation's
-    // path. Linear in the bitmap's size: a debugging and testing aid, never a hot-path check.
+    // path. Linear in the bitmap's size: a debugging and testing aid, never a hot-path check, and the
+    // check of a bitmap that portable_deserialize() loaded from bytes of unknown origin, which
+    // leaves the order, overlap and count checks to it (the reference's roaring_bitmap_internal_validate).
     [[nodiscard]] char const * validate( bool const canonical_kinds = false ) const noexcept;
 
     [[nodiscard]] container_statistics statistics() const noexcept;
@@ -1076,10 +1078,21 @@ public:
     //
     // portable_serialize() needs `out.size() >= portable_size_in_bytes()` (programming
     // error otherwise) and returns the number of bytes written (== the size query).
-    // portable_deserialize() never trusts the input: every length is checked against
-    // `in` before it is read, keys and array values must be strictly increasing, runs
-    // in range, bitset popcounts equal the declared cardinalities. It returns nullopt
-    // on any violation; bytes after the encoded bitmap are ignored.
+    // portable_deserialize() reads what the reference's roaring_bitmap_portable_deserialize_safe
+    // reads, and looks at the values of no more than what its containers' memory safety needs:
+    // every length is checked against `in` before it is read, the chunk keys must be strictly
+    // increasing (the chunk table is built on it, and the reference asks it of 64-bit input), a
+    // run must end within its chunk, and the declared cardinality of a bitset and of a run
+    // container must be what the container holds (the kernels that write a container's values
+    // out size their buffer by it). It returns nullopt on any violation; bytes after the encoded
+    // bitmap are ignored.
+    //
+    // It does not look at the order of values: an array that is not strictly ascending, runs
+    // that overlap or are out of order load as they are, and touching runs are kept apart. That
+    // is validate()'s: call it on a bitmap loaded from bytes that did not come from a trusted
+    // writer before using it for anything but reading it. A bitmap that fails validate() answers
+    // meaninglessly (and a build with assertions on aborts when its values are walked), and must
+    // not be changed or combined with another.
     [[nodiscard]] std::size_t portable_size_in_bytes() const requires ( std::numeric_limits<Key>::digits >= 32 );
 
     std::size_t portable_serialize( std::span<std::byte> out ) const requires ( std::numeric_limits<Key>::digits >= 32 );

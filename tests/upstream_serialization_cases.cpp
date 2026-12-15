@@ -112,14 +112,17 @@ TEST( UpstreamSerialization, test_robust_deserialize_go_inputs ) {
 }
 
 // test_robust_deserialize_bad_bitmap: one array container of 1518 values, mostly zero (from the Java library). The
-// reference accepts it and fails validation afterwards; here the reader refuses it. The same bytes with the values
-// made ascending are accepted, so the refusal is for the order of the values and not for their length.
+// reference accepts it and fails validation afterwards, and so does this reader. The same bytes with the values made
+// ascending pass validation, so what validation refuses is the order of the values and not their length.
 TEST( UpstreamSerialization, test_robust_deserialize_bad_bitmap ) {
     auto const bytes{ read_fixture( "bad-bitmap.bin" ) };
     constexpr std::size_t header{ 16 };
     constexpr std::uint16_t cardinality{ 1518 };
     ASSERT_EQ( bytes.size(), header + 2U * cardinality );
-    EXPECT_TRUE( rejected( bytes ) );
+    auto const loaded{ Bitmap::portable_deserialize( bytes ) };
+    ASSERT_TRUE( loaded.has_value() );
+    EXPECT_NE( loaded->validate(), nullptr );
+    EXPECT_EQ( loaded->to_vector().size(), cardinality );
 
     auto ascending{ bytes };
     for ( std::uint16_t i{ 0 }; i < cardinality; ++i ) {
@@ -152,7 +155,7 @@ TEST( UpstreamSerialization, deserialize_run_container_end_boundary ) {
 
     poke<std::uint16_t>( data, 13, 536 );   // would end at 65536
     EXPECT_TRUE( rejected( data ) );
-    poke<std::uint16_t>( data, 7, 536 );    // the cardinality agrees with the run: only the end is wrong
+    poke<std::uint16_t>( data, 7, 536 );    // the header's cardinality is not read: the end is still past the container
     EXPECT_TRUE( rejected( data ) );
 }
 
