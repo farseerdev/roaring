@@ -1011,12 +1011,13 @@ template <short_value_kept Kept, typename T>
 // may be `small`; a write of a held value also lands at or below the long side's, so the intersection's `out` may
 // be `large` instead.
 // [croaring-ref] deps/croaring/src/array_util.c:intersect_tail_uint16, difference_skewed_small_a1_uint16
-template <bool Held, typename T>
+template <bool Held, bool CountOnly = false, typename T>
 [[ gnu::hot ]] inline std::size_t filter_skewed_short(
     T const * const small, std::size_t const ss,
     T const * const large, std::size_t const sl,
     T * const out
 ) noexcept {
+    static_assert( Held || !CountOnly );
     std::size_t j{ 0 };
     std::size_t k{ 0 };
     std::size_t i{ 0 };
@@ -1024,7 +1025,8 @@ template <bool Held, typename T>
         auto const value{ small[ i ] };
         j = gallop_forward<false>( large, j, sl, value );
         if ( ( j < sl && large[ j ] == value ) == Held ) {
-            out[ k++ ] = value;
+            if constexpr ( !CountOnly ) { out[ k ] = value; }
+            ++k;
         }
     }
     // Past the end of the long side every short-side value is absent from it.
@@ -1105,14 +1107,15 @@ template <typename T>
 // galloping, and the long side's values between two of them are handled as one block. Pairs of fewer than
 // kSkewedMergeMinTotal values in all do not gallop.
 // [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16, union_uint16, difference_uint16, xor_uint16
-// Every write goes to out[ k.. ] with k <= i, so `out` may be `a`, but not `b`.
-template <bool MayGallop, typename T>
+// Every write goes to out[ k.. ] with k <= i, so `out` may be `a`, but not `b`. With CountOnly nothing is written
+// (`out` is not read) and the result is the number of common values.
+template <bool MayGallop, bool CountOnly = false, typename T>
 [[ gnu::always_inline ]] inline std::size_t intersect_sorted_merge(
     T const * const a, std::size_t const sa,
     T const * const b, std::size_t const sb,
     T * const out
 ) noexcept {
-    assert( out != b || a == b );
+    assert( CountOnly || out != b || a == b );
     std::size_t i{ 0 }, j{ 0 }, k{ 0 };
     // Arrays kSkewedIntersectRatioThreshold times apart take the skewed intersection before they get here, so, as in
     // the reference, only the tail below gallops.
@@ -1122,14 +1125,14 @@ template <bool MayGallop, typename T>
         } else if ( b[ j + 3 ] < a[ i ] ) {
             j += 4;
         } else if ( equal_blocks4( a + i, b + j ) ) {
-            std::memmove( out + k, a + i, 4 * sizeof( T ) );
+            if constexpr ( !CountOnly ) { std::memmove( out + k, a + i, 4 * sizeof( T ) ); }
             k += 4;
             i += 4;
             j += 4;
         } else {
             for ( int step{ 0 }; step < 4; ++step ) {
                 T const x{ a[ i ] }, y{ b[ j ] };
-                out[ k ] = x;
+                if constexpr ( !CountOnly ) { out[ k ] = x; }
                 k += ( x == y );
                 i += ( x <= y );
                 j += ( x >= y );
@@ -1138,15 +1141,15 @@ template <bool MayGallop, typename T>
     }
     if constexpr ( MayGallop ) {
         if ( shorter_by( kSkewedMergeRatio, sa - i, sb - j ) ) {
-            return k + filter_skewed_short<true>( a + i, sa - i, b + j, sb - j, out + k );
+            return k + filter_skewed_short<true, CountOnly>( a + i, sa - i, b + j, sb - j, CountOnly ? out : out + k );
         }
         if ( shorter_by( kSkewedMergeRatio, sb - j, sa - i ) ) {
-            return k + filter_skewed_short<true>( b + j, sb - j, a + i, sa - i, out + k );
+            return k + filter_skewed_short<true, CountOnly>( b + j, sb - j, a + i, sa - i, CountOnly ? out : out + k );
         }
     }
     while ( i < sa && j < sb ) {
         T const x{ a[ i ] }, y{ b[ j ] };
-        out[ k ] = x;
+        if constexpr ( !CountOnly ) { out[ k ] = x; }
         k += ( x == y );
         i += ( x <= y );
         j += ( x >= y );
@@ -1175,6 +1178,16 @@ template <typename T>
         return intersect_sorted_scalar_long( a, sa, b, sb, out );
     }
     return intersect_sorted_merge<false>( a, sa, b, sb, out );
+}
+
+// How many values two sorted arrays share, by the same merge without the stores.
+// [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16_cardinality
+template <typename T>
+[[ nodiscard, gnu::hot ]] inline std::size_t intersect_sorted_scalar_cardinality(
+    T const * const a, std::size_t const sa,
+    T const * const b, std::size_t const sb
+) noexcept {
+    return intersect_sorted_merge<true, true>( a, sa, b, sb, static_cast<T *>( nullptr ) );
 }
 
 // `out` has sa + sb slots. Every write lands before out + i + j + 1, so `out` may start `sb` or more values before

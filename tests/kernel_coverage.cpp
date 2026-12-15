@@ -294,6 +294,8 @@ void scalar_merges_match( std::vector<T> const & a, std::vector<T> const & b ) {
     check( expected_union, sa + sb, [ & ]( T * const out ) { return detail::union_sorted_scalar( a.data(), sa, b.data(), sb, out ); }, "union" );
     check( expected_and, std::min( sa, sb ), [ & ]( T * const out ) { return detail::intersect_sorted_scalar( a.data(), sa, b.data(), sb, out ); }, "intersection" );
     check( expected_sub, sa, [ & ]( T * const out ) { return detail::difference_sorted_scalar( a.data(), sa, b.data(), sb, out ); }, "difference" );
+    EXPECT_EQ( detail::intersect_sorted_scalar_cardinality( a.data(), sa, b.data(), sb ), expected_and.size() ) << "intersection cardinality";
+    EXPECT_EQ( detail::intersect_sorted_scalar_cardinality( b.data(), sb, a.data(), sa ), expected_and.size() ) << "intersection cardinality, operands swapped";
     check( expected_xor, sa + sb, [ & ]( T * const out ) { return detail::xor_sorted_scalar( a.data(), sa, b.data(), sb, out ); }, "symmetric difference" );
 
     // In place over the first operand.

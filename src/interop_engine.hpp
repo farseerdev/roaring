@@ -231,16 +231,7 @@ auto interop_engine<Bitmap>::and_card( handle_type const & lhs, handle_type cons
             return intersect_cardinality_array_array_neon( left.data(), left.size(), right.data(), right.size() );
         }
 #endif
-        auto li{ left.begin() };
-        auto ri{ right.begin() };
-        while ( li != left.end() && ri != right.end() ) {
-            count += *li == *ri;
-            auto const advance_left { *li <= *ri };
-            auto const advance_right{ *ri <= *li };
-            li += advance_left;
-            ri += advance_right;
-        }
-        return count;
+        return static_cast<size_type>( intersect_sorted_scalar_cardinality( left.data(), left.size(), right.data(), right.size() ) );
     }
     return container_intersect_cardinality<layout_type, cow_policy>( lhs, rhs );
 }
