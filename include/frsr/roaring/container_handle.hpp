@@ -351,7 +351,7 @@ public:
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
         payload_alloc_stats().bitset_spill.fetch_add( 1, std::memory_order_relaxed );
 #endif
-        handle.spill_to( allocate_payload( sizeof( word_array ) ), static_cast<std::uint32_t>( Layout::word_count ) );
+        handle.spill_to( allocate_payload( sizeof( word_array ), container_kind::bitset ), static_cast<std::uint32_t>( Layout::word_count ) );
         return handle;
     }
 
@@ -590,9 +590,9 @@ public:
         if ( new_bytes * 2 > old_bytes ) {
             return 0;
         }
-        auto * const fresh{ allocate_payload( std::size_t{ count_ } * sizeof( E ) ) };
+        auto * const fresh{ allocate_payload( std::size_t{ count_ } * sizeof( E ), kind_ ) };
         std::memcpy( fresh, payload_data_raw(), std::size_t{ count_ } * sizeof( E ) );
-        free_payload( spill().data, std::size_t{ capacity } * sizeof( E ) );
+        free_payload( spill().data );
         spill_to( fresh, count_ );
         return old_bytes - new_bytes;
     }
@@ -613,7 +613,7 @@ public:
         ( spilled() ? payload_alloc_stats().grow_chain : payload_alloc_stats().grow_first ).fetch_add( 1, std::memory_order_relaxed );
 #endif
         auto const grown{ std::max( required, payload_capacity<E>() * 2U ) };
-        return { static_cast<E *>( allocate_payload( std::size_t{ grown } * sizeof( E ) ) ), grown };
+        return { static_cast<E *>( allocate_payload( std::size_t{ grown } * sizeof( E ), kind_ ) ), grown };
     }
 
     // A block of `capacity` elements for a caller that rewrites the payload into a block of its own - the
@@ -623,7 +623,7 @@ public:
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
         payload_alloc_stats().cow_clone.fetch_add( 1, std::memory_order_relaxed );
 #endif
-        return { static_cast<E *>( allocate_payload( std::size_t{ capacity } * sizeof( E ) ) ), capacity };
+        return { static_cast<E *>( allocate_payload( std::size_t{ capacity } * sizeof( E ), kind_ ) ), capacity };
     }
 
     // Makes the block the payload and lets go of the previous one: freed when this handle was its only owner, else
@@ -632,7 +632,7 @@ public:
     template <typename E>
     [[gnu::always_inline]] void adopt_grown_payload( grown_payload<E> const grown ) noexcept {
         if ( spilled() ) {
-            release_payload_of( std::size_t{ spill().capacity } * sizeof( E ) );
+            release_payload_of();
         }
         spill_to( grown.data, grown.capacity );
     }
@@ -656,7 +656,7 @@ private:
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
             payload_alloc_stats().grow_first.fetch_add( 1, std::memory_order_relaxed );
 #endif
-            handle.spill_to( allocate_payload( std::size_t{ count } * sizeof( E ) ), count );
+            handle.spill_to( allocate_payload( std::size_t{ count } * sizeof( E ), kind ), count );
         }
         return handle;
     }
@@ -763,12 +763,14 @@ private:
     // asks the allocator for nothing and starts the words at the first line.)
     static constexpr std::size_t payload_line_bytes{ 64 };
     static constexpr std::size_t payload_colour_limit{ 16 };
-    [[nodiscard]] static constexpr bool line_aligned_payload( std::size_t const bytes ) noexcept {
-        return bytes == sizeof( word_array );
+    // Whether a payload is a bitset's word block is a property of the container kind: an array of 4096 values is
+    // the same number of bytes and is an ordinary payload.
+    [[nodiscard]] static constexpr bool line_aligned_payload( container_kind const kind ) noexcept {
+        return kind == container_kind::bitset;
     }
     // A refcounted word block: placed by allocate_word_block.
-    [[nodiscard]] static constexpr bool placed_payload( std::size_t const bytes ) noexcept {
-        return line_aligned_payload( bytes ) && rc_prefix_bytes != 0;
+    [[nodiscard]] static constexpr bool placed_payload( container_kind const kind ) noexcept {
+        return line_aligned_payload( kind ) && rc_prefix_bytes != 0;
     }
     using word_block_offset = std::uint16_t;
     // What sits between the base of a word block's allocation and its words at the least: the offset and the
@@ -877,8 +879,9 @@ private:
         return data;
     }
 
-    [[nodiscard]] static void * allocate_payload( std::size_t const bytes ) {
-        if ( placed_payload( bytes ) ) {
+    // A payload of `bytes` for a container of `kind`: a bitset's is a word block, any other an ordinary block.
+    [[nodiscard]] static void * allocate_payload( std::size_t const bytes, container_kind const kind ) {
+        if ( placed_payload( kind ) ) {
             return allocate_word_block();
         }
         auto const prefix{ rc_prefix_bytes };
@@ -896,18 +899,18 @@ private:
 #if FRSR_ROARING_HAS_MIMALLOC
         void * raw;
         if ( auto * const heap{ payload_heap() } ) [[likely]] {
-            raw = line_aligned_payload( bytes )
+            raw = line_aligned_payload( kind )
                 ? mi_heap_malloc_aligned( heap, total, payload_line_bytes )
                 : mi_heap_malloc        ( heap, total );
             if ( raw == nullptr ) [[unlikely]] { throw std::bad_alloc{}; }
         } else { // mi_heap_new failure fallback: default heap, mi_new OOM semantics
-            raw = line_aligned_payload( bytes )
+            raw = line_aligned_payload( kind )
                 ? mi_new_aligned( total, payload_line_bytes )
                 : mi_new        ( total );
         }
         auto * const base{ static_cast<std::byte *>( raw ) };
 #else
-        auto * const base{ static_cast<std::byte *>( line_aligned_payload( bytes )
+        auto * const base{ static_cast<std::byte *>( line_aligned_payload( kind )
             ? ::operator new( total, std::align_val_t{ payload_line_bytes } )
             : ::operator new( total ) ) };
 #endif
@@ -918,9 +921,9 @@ private:
         return data;
     }
 
-    // `bytes` must be the size the payload was allocated with (capacity, not count).
-    static void free_payload( void * const data, std::size_t const bytes ) noexcept {
-        if ( placed_payload( bytes ) ) {
+    // `kind` must be the kind the payload was allocated for.
+    static void free_payload( void * const data, container_kind const kind ) noexcept {
+        if ( placed_payload( kind ) ) {
             free_word_block( data );
             return;
         }
@@ -928,7 +931,7 @@ private:
 #if FRSR_ROARING_HAS_MIMALLOC
         mi_free( base );
 #else
-        if ( line_aligned_payload( bytes ) ) {
+        if ( line_aligned_payload( kind ) ) {
             ::operator delete( base, std::align_val_t{ payload_line_bytes } );
         } else {
             ::operator delete( base );
@@ -956,7 +959,7 @@ private:
 #endif
     }
     void free_payload( void * const data ) const noexcept {
-        free_payload( data, std::size_t{ spill().capacity } * element_size() );
+        free_payload( data, kind_ );
     }
 
     [[nodiscard]] static void * rc_slot_of( void * const payload ) noexcept {
@@ -965,24 +968,24 @@ private:
 
     void release_payload() noexcept {
         if ( spilled() ) {
-            release_payload_of( std::size_t{ spill().capacity } * element_size() );
+            release_payload_of();
         }
     }
 
-    // Drops this handle's claim on its payload, which was allocated with `bytes`: freed when this handle was its
+    // Drops this handle's claim on its payload: freed when this handle was its
     // only owner; left to the other holders when shared; untouched when borrowed.
-    void release_payload_of( std::size_t const bytes ) noexcept {
+    void release_payload_of() noexcept {
         assert( spilled() );
         if constexpr ( CowPolicy::refcounted ) {
             if ( owner_ == storage_ownership::shared ) {
                 if ( CowPolicy::rc_decrement_is_last( rc_slot_of( spill().data ) ) ) {
-                    free_payload( spill().data, bytes );
+                    free_payload( spill().data );
                 }
                 return;
             }
         }
         if ( owner_ == storage_ownership::unique ) {
-            free_payload( spill().data, bytes );
+            free_payload( spill().data );
         }
     }
 
@@ -1026,7 +1029,7 @@ private:
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
         payload_alloc_stats().cow_clone.fetch_add( 1, std::memory_order_relaxed );
 #endif
-        auto * const fresh{ allocate_payload( std::size_t{ spill().capacity } * element_size() ) };
+        auto * const fresh{ allocate_payload( std::size_t{ spill().capacity } * element_size(), kind_ ) };
         std::memcpy( fresh, old_payload, std::size_t{ count_ } * element_size() );
         if ( CowPolicy::rc_decrement_is_last( rc_slot_of( old_payload ) ) ) {
             free_payload( old_payload );
@@ -1053,7 +1056,7 @@ private:
 #if FRSR_ROARING_PAYLOAD_ALLOC_STATS
             payload_alloc_stats().borrowed_clone.fetch_add( 1, std::memory_order_relaxed );
 #endif
-            auto * const fresh{ allocate_payload( bytes ) };
+            auto * const fresh{ allocate_payload( bytes, kind_ ) };
             std::memcpy( fresh, source, bytes );
             spill_to( fresh, count_ );
         }
@@ -1109,7 +1112,7 @@ private:
             owner_ = storage_ownership::unique;
             if ( other.spilled() ) {
                 auto const bytes{ std::size_t{ other.spill().capacity } * other.element_size() };
-                auto * const fresh{ allocate_payload( bytes ) };
+                auto * const fresh{ allocate_payload( bytes, kind_ ) };
                 std::memcpy( fresh, other.spill().data, std::size_t{ other.count_ } * other.element_size() );
                 spill().data = fresh;
             }

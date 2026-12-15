@@ -14,6 +14,7 @@
 #include <map>
 #include <random>
 #include <set>
+#include <tuple>
 
 namespace {
 
@@ -2006,5 +2007,29 @@ TEST( KernelCoverage, RangeSetInWordsMatchesBitLoop ) {
         }
     }
 }
+
+// An array of 4096 values (the array limit) is as many bytes as a bitset's word block: copied, written through a copy
+// and dropped under every sharing policy, it has to come back from the allocator the way it went in.
+template <typename Bitmap>
+void full_array_lifecycle_case() {
+    std::vector<std::uint32_t> values;
+    for ( std::uint32_t i{ 0 }; i < 4096; ++i ) { values.push_back( i * 15 + 1 ); }
+    Bitmap original;
+    for ( auto const v : values ) { std::ignore = original.add( v ); }
+    Bitmap copy{ original };
+    std::ignore = copy.remove( values[ 100 ] );
+    std::ignore = copy.add( values[ 100 ] + 1 );
+    Bitmap grown{ original };
+    for ( std::uint32_t i{ 0 }; i < 300; ++i ) { std::ignore = grown.add( 70000 + i ); }   // another chunk, and one more value in the first
+    std::ignore = grown.add( 2 );
+    EXPECT_EQ( original.size(), 4096U );
+    EXPECT_EQ( copy.size(), 4096U );
+    EXPECT_EQ( grown.size(), 4096U + 300U + 1U );
+    EXPECT_TRUE( original.contains( values[ 100 ] ) );
+    EXPECT_FALSE( copy.contains( values[ 100 ] ) );
+}
+TEST( KernelCoverage, FullArrayLifecycleValue ) { full_array_lifecycle_case<Bitmap32>(); }
+TEST( KernelCoverage, FullArrayLifecycleCow ) { full_array_lifecycle_case<CowBitmap32>(); }
+
 
 } // namespace
