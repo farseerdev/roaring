@@ -1774,13 +1774,15 @@ inline constexpr std::size_t grown_union_new_payload_min_total{ 64 };
 // The scalar in-place union moves the held values up and merges forwards while neither array is more than this many
 // times the length of the other, and the two hold this many values in all. The backward merge that smaller pairs take
 // moves the held values one by one and mispredicts more on AArch64: a pair of sixteen values, sharing none or half of
-// them, took a third to two fifths longer than the forward merge, and a fifth longer than the reference's. On x86-64
-// the backward merge is the faster below the length at which a new payload is taken.
+// them, took a third to two fifths longer than the forward merge, and a fifth longer than the reference's. A backward
+// merge also ends with a move that closes the room the values both sides hold leave unused, and for a small pair
+// sharing most of its values that is a few bytes read as one wide load straight after the narrow stores that wrote
+// them, which the hardware cannot forward.
 // [croaring-ref] deps/croaring/src/containers/mixed_union.c:array_array_container_inplace_union
 #if defined( __aarch64__ ) || defined( _M_ARM64 )
 inline constexpr std::size_t inplace_forward_union_min_total{ 24 };
 #else
-inline constexpr std::size_t inplace_forward_union_min_total{ grown_union_new_payload_min_total };
+inline constexpr std::size_t inplace_forward_union_min_total{ 8 };
 #endif
 // On AArch64 the forward merge stays the faster against the reference's, which merges forwards whatever the lengths, up
 // to a ratio of thirty: 500 values into 2000, and 128 into 2000 and into 3500, took a tenth longer with the backward
