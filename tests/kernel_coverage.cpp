@@ -210,6 +210,47 @@ TEST( KernelCoverage, Vp2DifferenceAcrossBlockEdges ) {
 }
 #endif // FRSR_ROARING_VP2
 
+#if defined( __SSE4_2__ )
+// The SSE4.2 array difference into an output of exactly sa values (no spare vector): lengths that are whole vectors
+// (where the last full-vector store ends exactly at the end of the output) and around them, operands that coincide,
+// have nothing in common or hold the value zero, which the kernel settles up front.
+TEST( KernelCoverage, Sse42DifferenceIntoExactlySlots ) {
+    std::mt19937_64 rng{ 0x5E42 };
+    constexpr std::size_t guard{ 32 };
+    constexpr std::uint16_t canary{ 0xCAFE };
+    constexpr std::size_t lengths[]{ 1, 7, 8, 9, 15, 16, 17, 24, 63, 64, 65, 255, 256, 511, 512, 513, 1024 };
+    auto const draw{ [ & ]( std::size_t const count, bool const zero, std::size_t const spread ) {
+        std::set<std::uint16_t> values;
+        if ( zero ) { values.insert( 0U ); }
+        while ( values.size() < count ) {
+            values.insert( static_cast<std::uint16_t>( 1U + rng() % ( count * spread ) ) );
+        }
+        return std::vector<std::uint16_t>( values.begin(), values.end() );
+    } };
+    for ( auto const sa : lengths ) {
+        for ( auto const sb : lengths ) {
+            for ( unsigned zeros{ 0 }; zeros < 4; ++zeros ) {
+                for ( std::size_t const spread : { 1U, 2U, 40U } ) {
+                    auto const a{ draw( sa, ( zeros & 1U ) != 0, spread ) };
+                    for ( bool const same : { false, true } ) {
+                        auto const b{ same ? a : draw( sb, ( zeros & 2U ) != 0, spread ) };
+                        std::vector<std::uint16_t> expected;
+                        std::ranges::set_difference( a, b, std::back_inserter( expected ) );
+                        std::vector<std::uint16_t> out( guard + sa + guard, canary );
+                        auto const n{ detail::difference_array_array_sse42( a.data(), sa, b.data(), b.size(), out.data() + guard ) };
+                        SCOPED_TRACE( ::testing::Message() << "sa=" << sa << " sb=" << b.size() << " zeros=" << zeros << " spread=" << spread << " same=" << same );
+                        ASSERT_EQ( n, expected.size() );
+                        EXPECT_TRUE( std::equal( expected.begin(), expected.end(), out.begin() + guard ) );
+                        EXPECT_TRUE( std::all_of( out.begin(), out.begin() + guard, [ & ]( auto const v ) { return v == canary; } ) ) << "wrote before the output";
+                        EXPECT_TRUE( std::all_of( out.data() + guard + sa, out.data() + out.size(), [ & ]( auto const v ) { return v == canary; } ) ) << "wrote past the output";
+                    }
+                }
+            }
+        }
+    }
+}
+#endif // __SSE4_2__
+
 #if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
 // The one-merge union of two short arrays: the same values on both sides, one side the other plus the domain's top
 // value, and unrelated values, into an output of its own and over either operand.

@@ -174,7 +174,7 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 // marks the lanes of the current A block that occur in the current B block; the marks
 // accumulate while B advances under that block, and once no further B value can match it
 // (a_max <= b_max) the UNMARKED lanes are compacted to the front and stored. Each store
-// writes a full 8-lane vector, so `out` must have sa + 8 slots.
+// writes a full 8-lane vector, but never past sa (see the caller), so `out` needs sa slots.
 // Zeros: PCMPISTRM treats a zero lane as a terminator, and sorted input can hold a zero
 // only at position 0 — so, as the reference does, that one element is settled up front
 // and the loop runs the implicit-length compare throughout. B's sub-vector remainder is
@@ -1996,8 +1996,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 }
 
 #if defined( __SSE4_2__ )
-// The vectorized difference into `out`. Same over-allocate-by-one-vector contract as the intersection: the kernel's
-// stores write a full vector past the true count.
+// The vectorized difference into `out`, which needs exactly `sa` slots (the reference sizes it the same way):
+// every full-vector store lands at out + count with count at most the A cursor, and the cursor stays inside the
+// whole vectors of A, so a store ends at or before sa. (The intersection kernel's extra vector of slack is not
+// needed here, and one more vector would push a 512-value result over the allocator's small-block cache.)
 template <typename Layout, typename OutVector, typename CowPolicy>
 [[ gnu::hot, gnu::noinline ]] inline void difference_array_array_to_vector_sse42(
     array_cref<Layout, CowPolicy> const lhs,
@@ -2005,9 +2007,9 @@ template <typename Layout, typename OutVector, typename CowPolicy>
     OutVector & out
 ) {
     auto const sa{ lhs.values.size() };
-    resize_uninitialized( out, sa + 8U );
+    resize_uninitialized( out, sa );
     auto const count{ difference_array_array_sse42( lhs.values.data(), sa, rhs.values.data(), rhs.values.size(), out.data() ) };
-    out.resize( static_cast<std::uint32_t>( count ) );
+    resize_uninitialized( out, count );
 }
 #endif
 
@@ -2046,8 +2048,7 @@ template <typename Layout, typename OutVector, typename CowPolicy = cow_value_se
     }
 #endif
 #if defined( __SSE4_2__ )
-    // Below one vector on either side the kernel is all setup (and the +8 slots are
-    // an over-allocation of the whole result), so those pairs take the scalar merge.
+    // Below one vector on either side the kernel is all setup, so those pairs take the scalar merge.
     if constexpr ( kSimdArrayIntersect && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
         auto const sa{ lhs.values.size() };
         auto const sb{ rhs.values.size() };
