@@ -852,13 +852,14 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 
 // The array of a bitset's `cardinality` values, in a payload of its own. The handle is made where it is returned:
 // one taken from an empty argument would be loaded whole right after its fields were stored one by one, a load
-// the stores cannot be forwarded to.
+// the stores cannot be forwarded to. The payload is allocated at its final size right here, in one step: growing
+// an empty handle to it would go through the out-of-line growth routines to copy no values at all.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> array_from_bitset(
     bitset_cref<Layout, CowPolicy> const bitset,
     std::uint32_t const cardinality
 ) {
-    container_handle<Layout, CowPolicy> result;
+    auto result{ container_handle<Layout, CowPolicy>::make_array_uninitialized( cardinality ) };
     fill_array_from_bitset<Layout, CowPolicy>( bitset, cardinality, result );
     return result;
 }
