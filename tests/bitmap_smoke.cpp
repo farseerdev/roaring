@@ -393,6 +393,46 @@ TYPED_TEST( ArrayLimitTyped, AChunkAtTheArrayLimitIsAnArrayAndOnePastItABitset )
     }
 }
 
+// A bitset thinned to few values (none, one, either side of a block of eight, one block of the bitset's words, the array
+// limit) becomes an array holding exactly the values left, by the difference in place and by the difference that makes a
+// new bitmap; the left side's other chunk and the operand are left as they were.
+TYPED_TEST( ArrayLimitTyped, AThinnedBitsetBecomesAnArrayOfTheValuesLeft ) {
+    using Bitmap = TypeParam;
+    using key_type = typename Bitmap::key_type;
+    constexpr std::size_t limit{ Bitmap::array_to_bitset_threshold - 1U };
+    std::vector<key_type> all;
+    for ( std::size_t i{ 0 }; i < limit + 1U; ++i ) {
+        all.push_back( static_cast<key_type>( 3U * i ) );
+    }
+    for ( std::size_t const left : { std::size_t{ 0 }, std::size_t{ 1 }, std::size_t{ 7 }, std::size_t{ 8 }, std::size_t{ 9 }, std::size_t{ 64 }, limit - 1U, limit } ) {
+        if ( left > limit ) {
+            continue;
+        }
+        SCOPED_TRACE( ::testing::Message() << left << " values left" );
+        std::vector<key_type> const kept( all.begin(), all.begin() + static_cast<std::ptrdiff_t>( left ) );
+        std::vector<key_type> const taken( all.begin() + static_cast<std::ptrdiff_t>( left ), all.end() );
+        Bitmap const full{ all };
+        Bitmap const operand{ taken };
+        ASSERT_EQ( full.statistics().bitset_containers, 1U );
+        auto const check{ [ & ]( Bitmap const & bm, char const * const what ) {
+            SCOPED_TRACE( what );
+            EXPECT_EQ( bm.validate( true ), nullptr );
+            EXPECT_EQ( bm.to_vector(), kept );
+            EXPECT_EQ( bm.statistics().bitset_containers, 0U );
+            EXPECT_EQ( bm.statistics().array_containers, left == 0 ? 0U : 1U );
+        } };
+        check( full - operand, "difference" );
+        auto in_place{ full };
+        in_place -= operand;
+        check( in_place, "difference in place" );
+        auto by_keys{ full };
+        by_keys.andnot_with( taken );
+        check( by_keys, "difference with keys" );
+        EXPECT_EQ( full.size(), all.size() );
+        EXPECT_EQ( operand.to_vector(), taken );
+    }
+}
+
 TEST(FrsrRoaringSmoke, SortedBulkConstructionAppendedChunkByChunkMatchesOneCall) {
     // An index is built a window of chunks at a time: values past the bitmap's last chunk are appended with the
     // caller's threshold, exactly as if all of them had been given in one call.
