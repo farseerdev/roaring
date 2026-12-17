@@ -1505,6 +1505,45 @@ TEST( KernelCoverage, InPlaceUnionOfSmallArraysWithSpareRoom ) {
     }
 }
 
+// The same at the other key widths: the merge's element type is the width of the key's low part (a byte for the narrowest
+// bitmap, two bytes for the others), and the lengths either side of eight (one pair in the narrowest bitmap reaches its
+// array limit of sixty-three values) are the ones at which the merge changes direction on x86-64.
+template <typename Bitmap>
+void in_place_union_of_small_arrays_case() {
+    using key_type = typename Bitmap::key_type;
+    constexpr std::size_t domain{ std::min<std::size_t>( std::size_t{ std::numeric_limits<key_type>::max() }, 60'000U ) + 1U };
+    std::mt19937_64 rng{ 0x5FA2 };
+    auto const draw{ [ & ]( std::size_t const count ) {
+        std::vector<key_type> values;
+        while ( values.size() < count ) {
+            values.push_back( static_cast<key_type>( rng() % domain ) );
+            values = sorted_unique( std::move( values ) );
+        }
+        return values;
+    } };
+    for ( std::size_t na{ 1 }; na <= 36; ++na ) {
+        for ( std::size_t nb{ 1 }; nb <= 36; ++nb ) {
+            for ( int const overlap : { 0, 1, 2 } ) {   // none, half, all of b held by a
+                SCOPED_TRACE( ::testing::Message() << na << " values |= " << nb << ", overlap " << overlap );
+                auto const va{ draw( na ) };
+                std::vector<key_type> vb;
+                if ( overlap == 2 ) {
+                    vb.assign( va.begin(), va.begin() + static_cast<std::ptrdiff_t>( std::min( nb, na ) ) );
+                } else {
+                    vb = draw( nb );
+                    if ( overlap == 1 ) { for ( std::size_t i{ 0 }; i < std::min( nb, na ) / 2; ++i ) { vb[ i ] = va[ i ]; } vb = sorted_unique( std::move( vb ) ); }
+                }
+                auto const expected{ set_union_of( va, vb ) };
+                auto t{ build_with_layout<Bitmap>( va, layout::spare_capacity, rng ) };
+                t |= build_with_layout<Bitmap>( vb, layout::bulk, rng );
+                EXPECT_TRUE( matches( t, expected ) );
+            }
+        }
+    }
+}
+TEST( KernelCoverage, InPlaceUnionOfSmallArraysWithSpareRoom8 ) { in_place_union_of_small_arrays_case<bitmap<std::uint8_t>>(); }
+TEST( KernelCoverage, InPlaceUnionOfSmallArraysWithSpareRoom64 ) { in_place_union_of_small_arrays_case<Bitmap64>(); }
+
 // In-place unions of arrays of very different lengths, with the length ratio on either side of the ones at which the merge
 // changes direction (4 and 30), in both orders, sharing none, half or all of the shorter one.
 TEST( KernelCoverage, InPlaceUnionOfSkewedArrays ) {
