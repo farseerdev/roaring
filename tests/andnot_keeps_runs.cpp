@@ -21,6 +21,7 @@
 #include <limits>
 #include <random>
 #include <span>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -295,6 +296,40 @@ TYPED_TEST( AndnotKeepsRuns, a_bitset_leaving_scattered_values_makes_a_bitset ) 
     auto const operand{ TestFixture::from_members( bitset_operand_leaving( survivors ) ) };
     ASSERT_EQ( TestFixture::shape_of( operand ), shape::bitset );
     TestFixture::expect_subtraction( operand, shape::bitset, "run - bitset leaving scattered values" );
+}
+
+// A stretch of whole words of every length around the blocks a long stretch is followed in, at every alignment of
+// its ends: once as words the operand holds (surrounded by words it holds only every second value of), once as
+// words it leaves to the receiver (surrounded by words it holds whole).
+TYPED_TEST( AndnotKeepsRuns, a_bitset_with_a_stretch_of_whole_words_of_any_length ) {
+    for ( bool const held_stretch : { true, false } ) {
+        for ( std::uint32_t const first_word : { 1U, 2U, 3U, 5U, 8U, 13U, 300U } ) {
+            for ( std::uint32_t length{ 0 }; length <= 40U; ++length ) {
+                for ( std::uint32_t const lead : { 0U, 31U } ) {
+                    for ( std::uint32_t const trail : { 0U, 31U } ) {
+                        members stretch( chunk_size );
+                        if ( length != 0 ) {
+                            for ( auto value{ first_word * 64U + lead }; value < ( first_word + length ) * 64U - trail; ++value ) {
+                                stretch[ value ] = true;
+                            }
+                        }
+                        members held( chunk_size );
+                        for ( std::uint32_t value{ 0 }; value < chunk_size; ++value ) {
+                            held[ value ] = held_stretch
+                                ? stretch[ value ] || ( value >= 40'000U && value % 2U == 0U )
+                                : ( value <= run_end ? !stretch[ value ] : value % 2U == 0U );
+                        }
+                        auto const operand{ TestFixture::from_members( held ) };
+                        auto const result{ TestFixture::run_receiver() - operand };
+                        auto const expected{ without( receiver_members(), held ) };
+                        auto const what{ std::string{ held_stretch ? "held" : "left" } + " stretch of " + std::to_string( length ) + " words from word " + std::to_string( first_word ) + ", lead " + std::to_string( lead ) + ", trail " + std::to_string( trail ) };
+                        EXPECT_EQ( result.validate(), nullptr ) << what;
+                        EXPECT_TRUE( std::ranges::equal( result.to_vector(), values_of( expected ) ) ) << what;
+                    }
+                }
+            }
+        }
+    }
 }
 
 TYPED_TEST( AndnotKeepsRuns, a_bitset_that_misses_the_runs_leaves_them ) {
