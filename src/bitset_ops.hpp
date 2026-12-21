@@ -235,19 +235,39 @@ FRSR_ROARING_X86_V4_KERNEL
     return index;
 }
 #endif
+// How far a stretch of words equal to `value` goes on from `index`, in blocks of sixteen words (`end` at most; the
+// words after the last whole block are not looked at). Every word of a block is compared without a branch, so the
+// compiler turns the block into a few vector instructions on every target. Not inlined: a call is dear next to the
+// eight or more words that were found equal to get here, and the scans that use it are instantiated for every layout.
+[[ nodiscard, gnu::noinline ]] inline std::size_t end_of_equal_word_blocks( std::uint64_t const * const words, std::size_t index, std::size_t const end, std::uint64_t const value ) noexcept {
+    constexpr std::size_t block{ 16 };
+    while ( index + block <= end ) {
+        std::uint64_t differing{ 0 };
+        for ( std::size_t i{ 0 }; i < block; ++i ) { differing |= words[ index + i ] ^ value; }
+        if ( differing != 0 ) {
+            break;
+        }
+        index += block;
+    }
+    return index;
+}
+
 // The same for the empty words (Full == false) or the full ones: four words at a time here, and a stretch that has
-// gone on for eight words is followed a register at a time on the AVX-512 tier.
+// gone on for eight words is followed a register at a time on the AVX-512 tier, or sixteen words at a time elsewhere.
 template <bool Full>
 [[ nodiscard, gnu::always_inline ]] inline std::size_t end_of_whole_words( std::uint64_t const * const words, std::size_t index, std::size_t const end ) noexcept {
     constexpr auto value{ Full ? ~std::uint64_t{ 0 } : std::uint64_t{ 0 } };
-    [[maybe_unused]] unsigned steps{ 0 };
+    unsigned steps{ 0 };
     while ( index + 4U <= end && ( Full ? four_words_full( words + index ) : four_words_empty( words + index ) ) ) {
         index += 4U;
+        if ( ++steps == 2U ) {
 #if FRSR_ROARING_X86_V4 && FRSR_ROARING_ENABLE_EQUAL_STRETCH_FOLLOW
-        if ( ++steps == 2U && have_x86_v4() ) {
-            return end_of_equal_words_v4( words, index, end, value );
-        }
+            if ( have_x86_v4() ) {
+                return end_of_equal_words_v4( words, index, end, value );
+            }
 #endif
+            index = end_of_equal_word_blocks( words, index, end, value );
+        }
     }
     while ( index < end && words[ index ] == value ) {
         ++index;
