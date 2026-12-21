@@ -57,6 +57,18 @@ alignas( 64 ) inline constexpr std::array<std::array<std::uint8_t, 16>, 256> arr
 #endif  // __SSE4_2__ || AArch64 NEON
 
 #if defined( __SSE4_2__ )
+// The shuffle control for the lanes named by the set bits of `row`. GCC folds the plain load into
+// the shuffle's memory operand, saving an instruction per block; Clang keeps the lddqu form: with
+// the load folded it was slower in the array intersections at some code positions.
+[[ gnu::always_inline ]] inline __m128i compact_control( std::uint64_t const row ) noexcept {
+    auto const * const control{ reinterpret_cast<__m128i const *>( array_intersect_compact_table[ row ].data() ) };
+#if defined( __clang__ )
+    return _mm_lddqu_si128( control );
+#else
+    return _mm_loadu_si128( control );
+#endif
+}
+
 // SSE4.2 sorted-array intersection — a port of CRoaring's intersect_vector16. Match
 // finding uses PCMPESTRM/PCMPISTRM ("equal any" over 8 uint16 vs 8 uint16); the matched
 // lanes of A are compacted to the front with the portable subscript-shuffle and stored,
@@ -81,11 +93,13 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 
     // Compact the matched lanes of `va_raw` (per the 8-bit mask `r`) to the front and
     // store them; advance the running count by the match population.
+    // One 64-bit copy of the mask feeds both the table index and the population count, so the
+    // mask is moved out of the vector register once.
     auto const compact_store{ [ & ]( __m128i const va_raw, int const r ) {
-        __m128i const ctrl{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( array_intersect_compact_table[ static_cast<unsigned>( r ) ].data() ) ) };
-        __m128i const p{ _mm_shuffle_epi8( va_raw, ctrl ) };
+        std::uint64_t const row{ static_cast<std::uint32_t>( r ) };
+        __m128i const p{ _mm_shuffle_epi8( va_raw, compact_control( row ) ) };
         _mm_storeu_si128( reinterpret_cast<__m128i *>( out + count ), p );
-        count += static_cast<std::size_t>( std::popcount( static_cast<unsigned>( r ) ) );
+        count += static_cast<std::size_t>( std::popcount( row ) );
     } };
 
     if ( ia < sta && ib < stb ) {
