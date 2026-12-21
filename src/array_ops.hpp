@@ -34,7 +34,9 @@ namespace frsr::roaring::detail {
 // (p[k] = va[idx[k]] over a uint16 index table) was NOT pattern-matched to pshufb
 // by clang 22 in the LTO build; it lowered to 8 scalar movzwl+vpinsrw per vector
 // and dominated the kernel's cycles (measured via profiler annotation on a downstream workload).
-inline constexpr std::array<std::array<std::uint8_t, 16>, 256> array_intersect_compact_table{ []{
+// Aligned to a cache line: with a byte alignment a build can place the table so that one 16-byte
+// control load in four straddles two lines (the reference's table sits on a 4 KB boundary).
+alignas( 64 ) inline constexpr std::array<std::array<std::uint8_t, 16>, 256> array_intersect_compact_table{ []{
     std::array<std::array<std::uint8_t, 16>, 256> table{};
     for ( unsigned mask{ 0 }; mask < 256U; ++mask ) {
         unsigned pos{ 0 };
