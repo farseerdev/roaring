@@ -482,6 +482,32 @@ TYPED_TEST( RefcountedCow, WordBlocksComeBackInTheOrderTheyWereFreed ) {
 #endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
 #if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
+// The ring is one for each thread and size of block: a bitset of another key width or refcount policy takes the
+// blocks the last one freed.
+TEST( RefcountedCowRing, WordBlocksFreedByOneHandleTypeServeAnother ) {
+    constexpr std::size_t kept{ spare_word_blocks };
+    using other_handle = container_handle<default_layout<std::uint64_t>, cow_unsynchronized_refcount>;
+
+    std::vector<handle_t<cow_atomic_refcount>> bitsets;
+    bitsets.reserve( kept );
+    add_zeroed_bitsets( bitsets, kept );
+    std::vector<void const *> blocks;
+    for ( auto const & bitset : bitsets ) {
+        blocks.push_back( payload_of( bitset ) );
+    }
+    drop_first_to_last( bitsets );
+
+    std::vector<other_handle> others;
+    others.reserve( kept );
+    for ( std::size_t i{ 0 }; i < kept; ++i ) {
+        others.push_back( other_handle::make_bitset_zeroed() );
+        EXPECT_EQ( payload_of( others.back() ), blocks[ i ] ) << i;
+        EXPECT_EQ( others.back().cardinality(), 0U );
+    }
+}
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
+
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 // A block that comes back from the ring is a new, unshared, zeroed bitset: nothing of its last use is left, and
 // copying and writing it behave as for any other.
 TYPED_TEST( RefcountedCow, WordBlockTakenFromTheRingIsAFreshBitset ) {

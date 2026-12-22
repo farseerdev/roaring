@@ -186,7 +186,7 @@ inline constexpr std::size_t kAndDemoteLimit       { FRSR_ROARING_AND_DEMOTES_SP
 inline constexpr std::size_t kAndInplaceDemoteLimit{ FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS == 1 ? 4096 : FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS };
 
 // How many of the 8 KB word blocks of bitset containers each thread keeps, instead of freeing them, for the
-// bitsets it makes next (container_handle::spare_word_block). An operation that makes a bitmap of bitset
+// bitsets it makes next (spare_word_block, container_handle.hpp). An operation that makes a bitmap of bitset
 // containers and drops it again, over and over, then takes its blocks from here and stays out of the
 // allocator, whose path for a block of this size is long: mimalloc puts about six blocks of 10 KB on a page, so
 // the results of an operation with more chunks than that spill onto a page that the free of the results empties
@@ -195,7 +195,7 @@ inline constexpr std::size_t kAndInplaceDemoteLimit{ FRSR_ROARING_AND_INPLACE_DE
 // as the last time, in the same order: taken the other way round, the blocks swap places with the operands
 // every other operation, which cost about a tenth more cache line fills in the difference operations.
 // A bitmap of more chunks than this takes the rest from the allocator as before. The price is at most this
-// many blocks held back per thread and per container type, released when the thread ends. A power of two.
+// many blocks held back per thread, released when the thread ends. A power of two.
 #ifndef FRSR_ROARING_SPARE_WORD_BLOCKS
 #   define FRSR_ROARING_SPARE_WORD_BLOCKS 8
 #endif

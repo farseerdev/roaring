@@ -134,6 +134,103 @@ enum class container_kind : std::uint8_t { array = 0, run = 1, bitset = 2 };
 
 enum class storage_ownership : std::uint8_t { unique = 0, shared = 1, borrowed = 2 };
 
+// A bitset's words live in a block of their own (container_handle::allocate_word_block), placed some lines into it,
+// with their offset and their refcount word before them. How such a block is shaped, given back and kept for reuse
+// depends on the sizes of the words and of the refcount prefix alone, so it is defined here, outside container_handle:
+// every layout and refcount policy of the same sizes then runs one copy of this code and keeps one ring of blocks per
+// thread. A ring for each handle type gives the functions of each an address of their own to refer to, and the linker
+// can then fold neither them nor any of their callers.
+inline constexpr std::size_t payload_line_bytes  { 64 };
+inline constexpr std::size_t payload_colour_limit{ 16 };
+using word_block_offset = std::uint16_t;
+
+struct word_block_shape {
+    std::size_t bytes;   // the size to ask the allocator for
+    std::size_t colours; // how many starting lines the words may take (a power of two)
+};
+// A size-class allocator places blocks of this size at a regular spacing (mimalloc: 10240 bytes), so the refcount
+// words of all the word blocks of a bitmap fall into a few dozen cache sets. A walk that only touches the refcounts
+// (a copy, a release) of more blocks than those sets hold then misses the cache on every one. In a build with
+// mimalloc, which says how large the block it hands out really is, the words start a whole number of lines further
+// into it, a number picked from the block's address, so the refcount words spread over many more sets. Only bytes the
+// allocator would leave unused anyway are taken. (Without mimalloc, and with
+// FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING=0, the words start at the first line.)
+template <std::size_t WordBytes>
+[[nodiscard]] inline word_block_shape word_block() noexcept {
+#if !FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING || !FRSR_ROARING_HAS_MIMALLOC
+    // The words start at the first line the allocation leaves room for the refcount word before.
+    return word_block_shape{ payload_line_bytes + WordBytes, 1 };
+#else
+    // Kept as one word, the colours in its low byte: a thread sees either nothing yet, and works the shape
+    // out for itself, or all of it. A local static of two fields would rely on the build guarding its
+    // initialisation, and a build may turn those guards off.
+    static std::atomic<std::size_t> packed{ 0 };
+    static_assert( payload_colour_limit < 256 );
+    auto shape{ packed.load( std::memory_order_relaxed ) };
+    if ( shape == 0 ) [[unlikely]] {
+        auto const needed{ payload_line_bytes + WordBytes };
+        auto const given { mi_good_size( needed ) };
+        auto const spare { ( given - needed ) / payload_line_bytes };
+        auto const colours{ std::min( std::bit_floor( spare + 1 ), payload_colour_limit ) };
+        shape = ( ( colours > 1 ? given : needed ) << 8U ) | colours;
+        packed.store( shape, std::memory_order_relaxed );
+    }
+    return word_block_shape{ shape >> 8U, shape & 0xFFU };
+#endif
+}
+[[nodiscard]] inline std::size_t payload_colour( std::byte const * const base, std::size_t const colours ) noexcept {
+    auto const line{ reinterpret_cast<std::uintptr_t>( base ) / payload_line_bytes };
+    return static_cast<std::size_t>( ( static_cast<std::uint64_t>( line ) * 0x9E3779B97F4A7C15ULL ) >> 32 ) & ( colours - 1 );
+}
+[[nodiscard]] inline std::byte * word_block_offset_slot( std::byte * const data, std::size_t const rc_prefix_bytes ) noexcept {
+    return data - rc_prefix_bytes - sizeof( word_block_offset );
+}
+template <std::size_t RcPrefixBytes>
+inline void release_word_block( void * const data ) noexcept {
+    auto * const words{ static_cast<std::byte *>( data ) };
+    word_block_offset offset;
+    std::memcpy( &offset, word_block_offset_slot( words, RcPrefixBytes ), sizeof( offset ) );
+#if FRSR_ROARING_HAS_MIMALLOC
+    mi_free( words - offset );
+#else
+    ::operator delete( words - offset );
+#endif
+}
+#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
+// The word blocks a thread freed last wait here, in a ring, for its next bitsets (how many: spare_word_blocks,
+// see tuning.hpp). An operation that makes bitsets and drops them, or drops some and makes others, then goes
+// round the allocator, whose path for a block of this size is long, and the blocks it gets back are still in
+// the cache. The block kept longest is taken first. They are freed when the thread ends, and a block freed
+// after that goes straight to the allocator.
+template <std::size_t WordBytes, std::size_t RcPrefixBytes>
+struct spare_word_block {
+    void *        words[ spare_word_blocks ]{};
+    std::uint32_t first{ 0 }; // the block freed longest ago: the next to be taken
+    std::uint32_t count{ 0 };
+    bool          gone { false };
+    [[nodiscard]] void * take() noexcept {
+        auto * const data{ words[ first ] };
+        first = ( first + 1 ) & ( spare_word_blocks - 1 );
+        --count;
+        return data;
+    }
+    void keep( void * const data ) noexcept {
+        words[ ( first + count++ ) & ( spare_word_blocks - 1 ) ] = data;
+    }
+    ~spare_word_block() noexcept {
+        while ( count != 0 ) {
+            release_word_block<RcPrefixBytes>( take() );
+        }
+        gone = true;
+    }
+};
+template <std::size_t WordBytes, std::size_t RcPrefixBytes>
+[[nodiscard]] inline spare_word_block<WordBytes, RcPrefixBytes> & spare_block() noexcept {
+    static thread_local spare_word_block<WordBytes, RcPrefixBytes> spare;
+    return spare;
+}
+#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
+
 template <typename Layout, typename CowPolicy = cow_value_semantics> class array_ref;
 template <typename Layout, typename CowPolicy = cow_value_semantics> class array_cref;
 template <typename Layout, typename CowPolicy = cow_value_semantics> class run_ref;
@@ -723,20 +820,6 @@ private:
     // over-allocates and trims for it). The two bytes before the refcount
     // word hold the distance from the allocation's base to the words, for
     // the free side.
-    //
-    // A size-class allocator places blocks of this size at a regular spacing
-    // (mimalloc: 10240 bytes), so the refcount words of all the word blocks
-    // of a bitmap fall into a few dozen cache sets. A walk that only touches
-    // the refcounts (a copy, a release) of more blocks than those sets hold
-    // then misses the cache on every one. In a build with mimalloc, which says
-    // how large the block it hands out really is, the words start a whole
-    // number of lines further into it, a number picked from the block's
-    // address, so the refcount words spread over many more sets. Only bytes the
-    // allocator would leave unused anyway are taken. (Without mimalloc, and with
-    // FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING=0, the words start at the
-    // first line.)
-    static constexpr std::size_t payload_line_bytes{ 64 };
-    static constexpr std::size_t payload_colour_limit{ 16 };
     // Whether a payload is a bitset's word block is a property of the container kind: an array of 4096 values is
     // the same number of bytes and is an ordinary payload.
     [[nodiscard]] static constexpr bool line_aligned_payload( container_kind const kind ) noexcept {
@@ -746,81 +829,15 @@ private:
     [[nodiscard]] static constexpr bool placed_payload( container_kind const kind ) noexcept {
         return line_aligned_payload( kind ) && rc_prefix_bytes != 0;
     }
-    using word_block_offset = std::uint16_t;
     // What sits between the base of a word block's allocation and its words at the least: the offset and the
     // refcount word. Allocations are aligned to at least this, so the words start within a line of the base.
     static constexpr std::size_t word_block_head_bytes{ 16 };
     static_assert( rc_prefix_bytes + sizeof( word_block_offset ) <= word_block_head_bytes );
     static_assert( __STDCPP_DEFAULT_NEW_ALIGNMENT__ >= word_block_head_bytes );
-    struct word_block_shape {
-        std::size_t bytes;   // the size to ask the allocator for
-        std::size_t colours; // how many starting lines the words may take (a power of two)
-    };
-    [[nodiscard]] static word_block_shape word_block() noexcept {
-#if !FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING || !FRSR_ROARING_HAS_MIMALLOC
-        // The words start at the first line the allocation leaves room for the refcount word before.
-        return word_block_shape{ payload_line_bytes + sizeof( word_array ), 1 };
-#else
-        // Kept as one word, the colours in its low byte: a thread sees either nothing yet, and works the shape
-        // out for itself, or all of it. A local static of two fields would rely on the build guarding its
-        // initialisation, and a build may turn those guards off.
-        static std::atomic<std::size_t> packed{ 0 };
-        static_assert( payload_colour_limit < 256 );
-        auto shape{ packed.load( std::memory_order_relaxed ) };
-        if ( shape == 0 ) [[unlikely]] {
-            auto const needed{ payload_line_bytes + sizeof( word_array ) };
-            auto const given { mi_good_size( needed ) };
-            auto const spare { ( given - needed ) / payload_line_bytes };
-            auto const colours{ std::min( std::bit_floor( spare + 1 ), payload_colour_limit ) };
-            shape = ( ( colours > 1 ? given : needed ) << 8U ) | colours;
-            packed.store( shape, std::memory_order_relaxed );
-        }
-        return word_block_shape{ shape >> 8U, shape & 0xFFU };
-#endif
-    }
-    [[nodiscard]] static std::size_t payload_colour( std::byte const * const base, std::size_t const colours ) noexcept {
-        auto const line{ reinterpret_cast<std::uintptr_t>( base ) / payload_line_bytes };
-        return static_cast<std::size_t>( ( static_cast<std::uint64_t>( line ) * 0x9E3779B97F4A7C15ULL ) >> 32 ) & ( colours - 1 );
-    }
-    [[nodiscard]] static std::byte * word_block_offset_slot( std::byte * const data ) noexcept {
-        return data - rc_prefix_bytes - sizeof( word_block_offset );
-    }
-#if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
-    // The word blocks a thread freed last wait here, in a ring, for its next bitsets (how many: spare_word_blocks,
-    // see tuning.hpp). An operation that makes bitsets and drops them, or drops some and makes others, then goes
-    // round the allocator, whose path for a block of this size is long, and the blocks it gets back are still in
-    // the cache. The block kept longest is taken first. They are freed when the thread ends, and a block freed
-    // after that goes straight to the allocator.
-    struct spare_word_block {
-        void *        words[ spare_word_blocks ]{};
-        std::uint32_t first{ 0 }; // the block freed longest ago: the next to be taken
-        std::uint32_t count{ 0 };
-        bool          gone { false };
-        [[nodiscard]] void * take() noexcept {
-            auto * const data{ words[ first ] };
-            first = ( first + 1 ) & ( spare_word_blocks - 1 );
-            --count;
-            return data;
-        }
-        void keep( void * const data ) noexcept {
-            words[ ( first + count++ ) & ( spare_word_blocks - 1 ) ] = data;
-        }
-        ~spare_word_block() noexcept {
-            while ( count != 0 ) {
-                release_word_block( take() );
-            }
-            gone = true;
-        }
-    };
-    [[nodiscard]] static spare_word_block & spare_block() noexcept {
-        static thread_local spare_word_block spare;
-        return spare;
-    }
-#endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
     // Out of line: a call is nothing next to the 8 KB it hands out, and its callers stay small.
     [[nodiscard, gnu::noinline]] static void * allocate_word_block() {
 #if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
-        if ( auto & spare{ spare_block() }; spare.count != 0 ) {
+        if ( auto & spare{ spare_block<sizeof( word_array ), rc_prefix_bytes>() }; spare.count != 0 ) {
             auto * const data{ static_cast<std::byte *>( spare.take() ) };
             if constexpr ( CowPolicy::refcounted ) {
                 CowPolicy::rc_construct( data - rc_prefix_bytes );
@@ -828,7 +845,7 @@ private:
             return data;
         }
 #endif
-        auto const shape{ word_block() };
+        auto const shape{ word_block<sizeof( word_array )>() };
 #if FRSR_ROARING_HAS_MIMALLOC
         void * raw;
         if ( auto * const heap{ payload_heap() } ) [[likely]] {
@@ -846,7 +863,7 @@ private:
         auto const colour { shape.colours > 1 ? payload_colour( base, shape.colours ) : std::size_t{ 0 } };
         auto const offset { static_cast<word_block_offset>( to_line + colour * payload_line_bytes ) };
         auto * const data { base + offset };
-        std::memcpy( word_block_offset_slot( data ), &offset, sizeof( offset ) );
+        std::memcpy( word_block_offset_slot( data, rc_prefix_bytes ), &offset, sizeof( offset ) );
         if constexpr ( CowPolicy::refcounted ) {
             CowPolicy::rc_construct( data - rc_prefix_bytes );
         }
@@ -915,22 +932,12 @@ private:
     // Out of line, as allocate_word_block is.
     [[gnu::noinline]] static void free_word_block( void * const data ) noexcept {
 #if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
-        if ( auto & spare{ spare_block() }; spare.count != spare_word_blocks && !spare.gone ) {
+        if ( auto & spare{ spare_block<sizeof( word_array ), rc_prefix_bytes>() }; spare.count != spare_word_blocks && !spare.gone ) {
             spare.keep( data );
             return;
         }
 #endif
-        release_word_block( data );
-    }
-    static void release_word_block( void * const data ) noexcept {
-        auto * const words{ static_cast<std::byte *>( data ) };
-        word_block_offset offset;
-        std::memcpy( &offset, word_block_offset_slot( words ), sizeof( offset ) );
-#if FRSR_ROARING_HAS_MIMALLOC
-        mi_free( words - offset );
-#else
-        ::operator delete( words - offset );
-#endif
+        release_word_block<rc_prefix_bytes>( data );
     }
     void free_payload( void * const data ) const noexcept {
         free_payload( data, kind_ );
