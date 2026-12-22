@@ -1863,7 +1863,7 @@ public:
     }
 
     [[nodiscard]] friend bool operator==( bitmap const & lhs, bitmap const & rhs ) {
-        return lhs.to_vector() == rhs.to_vector();
+        return lhs.equals( rhs );
     }
 
 private:
