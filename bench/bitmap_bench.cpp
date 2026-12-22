@@ -10349,6 +10349,22 @@ static void register_run_andnot() {
         for ( std::uint32_t i = 30'000; i < 65536; ++i ) { if ( i % 3U != 0U ) { v.push_back( base + i ); } }
         operands.push_back( { "run_bitset/no_overlap", share( std::move( v ) ), share( std::move( shorter ) ) } );
     }
+    // Stretches of whole words of a graded length between words that are partly set: full ones (one survivor a
+    // stretch) and empty ones (one value taken out a stretch; the receiver ends early so that the operand, dense
+    // above it, stays a bitset).
+    {
+        values32 shorter;
+        for ( std::uint32_t i = 0; i < 50'000; ++i ) { shorter.push_back( base + i ); }
+        auto const shared_shorter = share( std::move( shorter ) );
+        for ( std::uint32_t const words : { 12U, 20U, 28U, 44U, 76U, 140U } ) {
+            auto const period = 64U * ( words + 1U );
+            operands.push_back( { "run_bitset/full_stretches=" + std::to_string( words ), bitset_leaving( [ = ]( std::uint32_t const i ) { return i % period == 3U; } ) } );
+            values32 v;
+            for ( std::uint32_t i = 3; i < 50'000; i += period ) { v.push_back( base + i ); }
+            for ( std::uint32_t i = 50'000; i < 65536; ++i ) { if ( i % 3U != 0U ) { v.push_back( base + i ); } }
+            operands.push_back( { "run_bitset/empty_stretches=" + std::to_string( words ), share( std::move( v ) ), shared_shorter } );
+        }
+    }
     // The intersection operand that follows: a run that covers half of the receiver.
     values32 later;
     for ( std::uint32_t i = 15'000; i < 45'000; ++i ) { later.push_back( base + i ); }
