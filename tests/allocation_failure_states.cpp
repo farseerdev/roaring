@@ -138,6 +138,22 @@ TYPED_TEST( AllocationFailureStates, AContainerChangesItsFormOrStaysAsItWas ) {
         { "optimize_run_shaped", []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); self::blocks( b.target, 1, 10, 1'000, 5'000 ); }, []( all & b ) { b.target.optimize_run_shaped( 8 ); }, all_it_held },
         { "remove_many_sorted, a bitset to an array", []( all & b ) { self::spread( b.target, 0, 4'100, 10 ); },
           []( all & b ) { static constexpr typename TypeParam::key_type gone[]{ 0, 10, 20, 30, 40, 50, 60, 70 }; b.target.remove_many_sorted( gone ); }, only_what_it_held },
+        { "add_many_sorted, an array past its limit", []( all & b ) { self::spread( b.target, 0, 4'000, 10 ); },
+          []( all & b ) {
+              std::vector<typename TypeParam::key_type> keys;
+              for ( typename TypeParam::key_type i{ 0 }; i < 300; ++i ) { keys.push_back( i * 10 + 5 ); }
+              b.target.add_many_sorted( keys );
+          }, all_it_held },
+        // An array built from 2,500 values at once and grown by one add() has room for the 1,600 of the union.
+        { "|=, an array with room for more than its limit",
+          []( all & b ) {
+              std::vector<typename TypeParam::key_type> keys;
+              for ( typename TypeParam::key_type i{ 0 }; i < 2'500; ++i ) { keys.push_back( i * 2 ); }
+              b.target.add_many_sorted( keys );
+              std::ignore = b.target.add( 5'000 );
+              for ( typename TypeParam::key_type i{ 0 }; i < 1'600; ++i ) { std::ignore = b.first.add( i * 2 + 1 ); }
+          },
+          []( all & b ) { b.target |= b.first; }, all_it_held },
     };
     self::check( scenarios );
 }
@@ -234,8 +250,121 @@ TYPED_TEST( AllocationFailureStates, AUnionOfManyIntoACopyFailsWhileMemoryIsOut 
     EXPECT_TRUE( std::ranges::includes( self::keys_of( copy ), held ) );
 }
 
+// The result of a materializing operation is a bitmap like any other: the chunks it already holds are counted. The operands
+// have the pairs of containers that are combined by kernels of their own, runs against a bitset in each of its three forms among them.
+TYPED_TEST( AllocationFailureStates, AResultIsCounted ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using all  = typename self::bitmaps;
+    using enum keeps;
+    auto const operands{ []( all & b ) {
+        self::spread( b.first , 0, 300, 7 );       self::spread( b.second, 0, 300, 5 );
+        self::spread( b.first , 1, 5'000, 7 );     self::spread( b.second, 1, 5'000, 9 );
+        self::spread( b.first , 2, 300, 7 );       self::spread( b.second, 3, 300, 7 );
+        self::blocks( b.first , 4, 2, 20'000, 30'000 );  self::spread( b.second, 4, 20'000, 3 );   // few runs
+        self::blocks( b.first , 5, 300, 60, 200 );       self::spread( b.second, 5, 20'000, 3 );   // many
+        self::blocks( b.first , 6, 3, 21'000, 21'500 );  self::spread( b.second, 6, 20'000, 3 );   // nearly the whole chunk
+        self::spread( b.first , 7, 300, 7 );       self::spread( b.second, 7, 300, 7 );
+        b.first.optimize();
+    } };
+    auto const with_used_result{ [ operands ]( all & b ) {
+        operands( b );
+        for ( typename TypeParam::key_type chunk{ 0 }; chunk < 3; ++chunk ) { self::spread( b.result, chunk, 300, 7 ); }
+    } };
+    typename self::scenario const scenarios[]{
+        { "union_into",                        operands,         []( all & b ) { b.first.union_into     ( b.second, b.result ); }, neither },
+        { "difference_into",                   operands,         []( all & b ) { b.first.difference_into( b.second, b.result ); }, neither },
+        { "difference_into, the other way",    operands,         []( all & b ) { b.second.difference_into( b.first, b.result ); }, neither },
+        { "xor_into",                          operands,         []( all & b ) { b.first.xor_into       ( b.second, b.result ); }, neither },
+        { "intersect_into",                    operands,         []( all & b ) { b.first.intersect_into ( b.second, b.result ); }, neither },
+        { "intersect_into, the other way",     operands,         []( all & b ) { b.second.intersect_into( b.first, b.result ); }, neither },
+        { "union_into a used result",          with_used_result, []( all & b ) { b.first.union_into     ( b.second, b.result ); }, neither },
+        { "difference_into a used result",     with_used_result, []( all & b ) { b.first.difference_into( b.second, b.result ); }, neither },
+        { "xor_into a used result",            with_used_result, []( all & b ) { b.first.xor_into       ( b.second, b.result ); }, neither },
+        { "intersect_into a used result",      with_used_result, []( all & b ) { b.first.intersect_into ( b.second, b.result ); }, neither },
+        { "and_many_into",                     operands,         []( all & b ) { TypeParam const * const both[]{ &b.first, &b.second }; TypeParam::and_many_into( both, b.result ); }, neither },
+        { "&, a view",                         operands,         []( all & b ) { b.first.intersect_into ( fr::view_of( b.second ), b.result ); }, neither },
+        { "-, a view",                         operands,         []( all & b ) { b.first.difference_into( fr::view_of( b.second ), b.result ); }, neither },
+        { "&=",                                []( all & b ) { self::spread( b.target, 0, 5'000, 7 ); self::spread( b.first, 0, 5'000, 9 ); }, []( all & b ) { TypeParam shared{ b.target }; shared &= b.first; b.target &= b.first; b.target = shared; }, only_what_it_held },
+    };
+    self::check( scenarios );
+}
+
+// The table of a wide chunk key allocates as chunks are appended to it, whatever its payloads do: here a result gets enough
+// chunks of one pair of kinds, or chunks that only one side holds, for one of those allocations to fail at each append.
+TYPED_TEST( AllocationFailureStates, AResultOfManyChunksIsCounted ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self     = TestFixture;
+    using all      = typename self::bitmaps;
+    using key_type = typename TypeParam::key_type;
+    using enum keeps;
+    constexpr key_type chunks{ 20 };
+    enum class kind { array, bitset, run };
+    auto const with_chunks{ [ = ]( kind const of, key_type const first_chunk, key_type const step, bool const right ) {
+        TypeParam bitmap;
+        for ( key_type i{ 0 }; i < chunks; ++i ) {
+            auto const chunk{ first_chunk + i * step };
+            switch ( of ) {
+                case kind::array : self::spread( bitmap, chunk, 300, right ? 193 : 211 ); break;
+                case kind::bitset: self::spread( bitmap, chunk, 5'000, right ? 9 : 7 ); break;
+                case kind::run   : self::blocks( bitmap, chunk, 3, 1'000, right ? 15'000 : 20'000 ); break;
+            }
+        }
+        bitmap.optimize();
+        return bitmap;
+    } };
+    auto const check_results_of{ []( std::string const & what, TypeParam const & left, TypeParam const & right, bool const intersect ) {
+        auto const operands{ [ & ]( all & b ) { b.first = left; b.second = right; } };
+        std::string const names[]{ "union_into, " + what, "difference_into, " + what, "xor_into, " + what, "intersect_into, " + what };
+        typename self::scenario const scenarios[]{
+            { names[ 0 ].c_str(), operands, []( all & b ) { b.first.union_into     ( b.second, b.result ); }, neither },
+            { names[ 1 ].c_str(), operands, []( all & b ) { b.first.difference_into( b.second, b.result ); }, neither },
+            { names[ 2 ].c_str(), operands, []( all & b ) { b.first.xor_into       ( b.second, b.result ); }, neither },
+            { names[ 3 ].c_str(), operands, []( all & b ) { b.first.intersect_into ( b.second, b.result ); }, neither },
+        };
+        self::check( std::span{ scenarios }.first( intersect ? 4 : 3 ) );
+    } };
+    std::pair<kind, char const *> const kinds[]{ { kind::array, "array" }, { kind::bitset, "bitset" }, { kind::run, "run" } };
+    for ( auto const & [ left, left_name ] : kinds ) {
+        for ( auto const & [ right, right_name ] : kinds ) {
+            check_results_of( std::string{ left_name } + " and " + right_name, with_chunks( left, 0, 1, false ), with_chunks( right, 0, 1, true ), true );
+        }
+    }
+    auto const even{ with_chunks( kind::array, 0, 2, false ) };
+    auto const odd { with_chunks( kind::array, 1, 2, true  ) };
+    auto const past{ with_chunks( kind::array, 2 * chunks, 1, true ) };
+    check_results_of( "chunks of one side only",  even, odd,  false );
+    check_results_of( "chunks past the other's",  even, past, false );
+    check_results_of( "chunks past the other's, on the left", past, even, false );
+}
+
+TYPED_TEST( AllocationFailureStates, ABatchIsCounted ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self     = TestFixture;
+    using all      = typename self::bitmaps;
+    using key_type = typename TypeParam::key_type;
+    using enum keeps;
+    auto const nothing{ []( all & ) {} };
+    typename self::scenario const scenarios[]{
+        { "add_many, a bitset in a new chunk", nothing, []( all & b ) {
+              std::vector<key_type> keys;
+              for ( key_type i{ 0 }; i < 5'000; ++i ) { keys.push_back( i * 10 ); }
+              b.target.add_many( keys );
+          }, all_it_held },
+        { "add_many, runs in a new chunk", nothing, []( all & b ) {
+              std::vector<key_type> keys;
+              for ( key_type i{ 0 }; i < 5'000; ++i ) { keys.push_back( i ); }
+              b.target.add_many( keys );
+          }, all_it_held },
+        { "add_many of a view", nothing, []( all & b ) {
+              b.target.add_many( std::views::iota( 0, 5'000 ) | std::views::transform( []( int const i ) { return static_cast<key_type>( i * 10 ); } ) );
+          }, all_it_held },
+    };
+    self::check( scenarios );
+}
+
 // The chunks of a lazy union that a repair got to have their counts when it fails, the others do not: the size stays
-// deferred, so that the next repair counts them all.
+// deferred, so that the next operation that needs it counts them all.
 TYPED_TEST( AllocationFailureStates, ARepairThatFailedIsDoneAgain ) {
     FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     using self = TestFixture;
@@ -258,13 +387,31 @@ TYPED_TEST( AllocationFailureStates, ARepairThatFailedIsDoneAgain ) {
             threw = true;
         }
         alloc_fault::counter = 0;
-        b.target.repair_cardinality();
+        b.target.add_many_sorted( std::span{ expected }.first( 1 ) );   // held already
         self::expect_valid( b.target, "failing allocation " + std::to_string( fail_at ) );
         EXPECT_EQ( self::keys_of( b.target ), expected ) << fail_at;
         if ( !threw ) { break; }
         ++failures;
     }
     EXPECT_NE( failures, 0U );
+}
+
+// A bitmap that is to borrow the containers of an image and cannot is left empty.
+TYPED_TEST( AllocationFailureStates, ABorrowThatFailsLeavesNothing ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using all  = typename self::bitmaps;
+    TypeParam source;
+    for ( typename TypeParam::key_type chunk{ 0 }; chunk < 40; ++chunk ) { self::spread( source, chunk, 30, 7 ); }
+    std::vector<std::uint64_t> image( source.frozen_size_bytes() / 8 + 1 );
+    auto const bytes{ std::as_writable_bytes( std::span{ image } ).first( source.frozen_size_bytes() ) };
+    ASSERT_EQ( source.frozen_serialize( bytes ), bytes.size() );
+    auto const view{ TypeParam::frozen_view_from( bytes ) };
+    ASSERT_TRUE( static_cast<bool>( view ) );
+    typename self::scenario const scenarios[]{
+        { "borrow_into", []( all & b ) { self::spread( b.target, 0, 300, 7 ); }, [ & ]( all & b ) { view.borrow_into( b.target ); }, keeps::neither },
+    };
+    self::check( scenarios );
 }
 
 // An assignment of one container to another copies first: when the copy cannot be made the container still owns the

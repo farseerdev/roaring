@@ -400,8 +400,8 @@ struct interop_engine {
             auto const & slot{ self.chunks_.slot( at ) };
             auto result{ is_full( piece ) ? own( slot ) : combine( out, slot, piece, set_operation::bit_and, and_demotes_sparse_bitsets<Source> ) };
             if ( auto const count{ result.cardinality() }; count != 0 ) {
-                out.size_ += count;
                 out.chunks_.push_back( self.chunks_.key( at ), std::move( result ) );
+                out.size_ += count;
             }
             return true;
         } );
@@ -427,8 +427,8 @@ struct interop_engine {
                 result = own( slot );
             }
             if ( auto const count{ result.cardinality() }; count != 0 ) {
-                out.size_ += count;
                 out.chunks_.push_back( key, std::move( result ) );
+                out.size_ += count;
             }
         }
     }

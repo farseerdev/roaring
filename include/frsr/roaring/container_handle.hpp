@@ -1575,6 +1575,12 @@ public:
     // single resize and memcpy. Otherwise the group is merged in place, backward
     // from the end (union_sorted_inplace).
     // [croaring-ref] deps/croaring/src/containers/array.c:array_container_append
+    // (GCC is told to inline it: add_many_sorted() has a second call, for the array that may pass its limit, and GCC then
+    // calls it from both. It is `inline` there too, or a build without LTO has no body to inline: the class is declared
+    // extern template.)
+#if defined( __GNUC__ ) && !defined( __clang__ )
+    [[gnu::always_inline]] inline
+#endif
     std::size_t add_sorted( std::span<low_type const> const sorted_values );
 
     // Removes every value of the sorted, duplicate-free `sorted_values` that is
@@ -1761,6 +1767,11 @@ public:
     // as_run_for_merge): one shared with a copy, or borrowed, is only read, its result is written into a
     // block of its own, and it stays as it was when nothing is added. Returns how many values were new.
     // Precondition: sorted_values is strictly ascending (sorted and duplicate-free).
+    // (GCC compiles its loops less well inside container_add_sorted(): inlined there, a batch of 64 values or more takes 4 to
+    // 7% longer.)
+#if defined( __GNUC__ ) && !defined( __clang__ )
+    [[ gnu::noinline ]]
+#endif
     std::size_t add_sorted( std::span<low_type const> const sorted_values );
 
     [[nodiscard]] bool remove( low_type const value ) {

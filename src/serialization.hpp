@@ -437,7 +437,7 @@ void bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view::borr
     }
 
     out.chunks_.reserve( header_->chunk_count );
-    out.size_ = static_cast<std::size_t>( header_->value_count );
+    detail::failure_guard emptied{ [ &out ]() noexcept { out.chunks_.clear(); } };   // nothing is counted yet
     for ( std::uint32_t i = 0; i < header_->chunk_count; ++i ) {
         auto const & entry{ index_[ i ] };
         auto const kind{ container_kind_of( static_cast<frozen_container_kind>( entry.container_kind ) ) };
@@ -451,6 +451,8 @@ void bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view::borr
             )
         );
     }
+    out.size_ = static_cast<std::size_t>( header_->value_count );
+    emptied.dismiss();
 }
 
 template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy>

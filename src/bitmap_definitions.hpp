@@ -263,8 +263,13 @@ void FRSR_ROARING_BITMAP::add_many_sorted( std::span<key_type const> const sorte
             chunks_.insert( at, chunk, make_policy_container_from_sorted_values( lows, array_to_bitset_threshold ) );
             size_ += lows.size();
         } else {
-            size_ += detail::container_add_sorted_keys( chunks_.slot( at ), keys, low_parts );
-            promote_if_needed( chunks_.slot( at ) );
+            auto & slot{ chunks_.slot( at ) };
+            if ( may_fail_past_array_limit( slot, keys.size() ) ) [[unlikely]] {
+                merge_past_array_limit( slot, [ & ] { size_ += slot.as_array().add_sorted( low_parts() ); } );
+                return;
+            }
+            size_ += detail::container_add_sorted_keys( slot, keys, low_parts );
+            promote_if_needed( slot );
         }
     } );
 }
@@ -406,15 +411,15 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
         if ( left_key < right_key ) {
             auto const & left_container{ chunks_.slot( left ) };
             if ( detail::container_size( left_container ) != 0 ) {
-                scratch.size_ += detail::container_size( left_container );
                 scratch.chunks_.push_back( left_key, left_container );
+                scratch.size_ += detail::container_size( left_container );
             }
             ++left;
         } else if ( right_key < left_key ) {
             auto const & right_container{ other.chunks_.slot( right ) };
             if ( detail::container_size( right_container ) != 0 ) {
-                scratch.size_ += detail::container_size( right_container );
                 scratch.chunks_.push_back( right_key, right_container );
+                scratch.size_ += detail::container_size( right_container );
             }
             ++right;
         } else {
@@ -430,8 +435,9 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
                     right_container.as_array(),
                     array_union_scratch
                 ) };
-                scratch.size_ += detail::container_size( container );
+                auto const count{ static_cast<size_type>( detail::container_size( container ) ) };
                 scratch.chunks_.push_back( left_key, std::move( container ) );
+                scratch.size_ += count;
                 ++left;
                 ++right;
                 continue;
@@ -443,8 +449,9 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
                     detail::set_operation::bit_or,
                     scratch.chunks_.take_retired( detail::container_kind::bitset )
                 ) };
-                scratch.size_ += detail::container_size( container );
+                auto const count{ static_cast<size_type>( detail::container_size( container ) ) };
                 scratch.chunks_.push_back( left_key, std::move( container ) );
+                scratch.size_ += count;
                 ++left;
                 ++right;
                 continue;
@@ -454,8 +461,9 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
                 right_container,
                 detail::set_operation::bit_or
             ) };
-            scratch.size_ += detail::container_size( container );
+            auto const count{ static_cast<size_type>( detail::container_size( container ) ) };
             scratch.chunks_.push_back( left_key, std::move( container ) );
+            scratch.size_ += count;
             ++left;
             ++right;
         }
@@ -464,16 +472,16 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
     while ( left != chunks_.end() ) {
         auto const & left_container{ chunks_.slot( left ) };
         if ( detail::container_size( left_container ) != 0 ) {
-            scratch.size_ += detail::container_size( left_container );
             scratch.chunks_.push_back( chunks_.key( left ), left_container );
+            scratch.size_ += detail::container_size( left_container );
         }
         ++left;
     }
     while ( right != other.chunks_.end() ) {
         auto const & right_container{ other.chunks_.slot( right ) };
         if ( detail::container_size( right_container ) != 0 ) {
-            scratch.size_ += detail::container_size( right_container );
             scratch.chunks_.push_back( other.chunks_.key( right ), right_container );
+            scratch.size_ += detail::container_size( right_container );
         }
         ++right;
     }
@@ -508,8 +516,8 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
     auto const push_result{ [ &scratch ]( auto const key, handle_type && container ) {
         demote_sparse_bitset( container, scratch.chunks_ );
         if ( auto const count{ detail::container_size( container ) }; count != 0 ) {
-            scratch.size_ += count;
             scratch.chunks_.push_back( key, std::move( container ) );
+            scratch.size_ += count;
         }
     } };
 
@@ -524,8 +532,8 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
         if ( right == other.chunks_.end() || left_key < other.chunks_.key( right ) ) {
             auto const & left_container{ chunks_.slot( left ) };
             if ( detail::container_size( left_container ) != 0 ) {
-                scratch.size_ += detail::container_size( left_container );
                 scratch.chunks_.push_back( left_key, left_container );
+                scratch.size_ += detail::container_size( left_container );
             }
         } else {
             auto const & left_container { chunks_.slot( left ) };
@@ -543,8 +551,9 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
                 );
                 if ( !result_array.values.empty() ) {
                     result_array.sync_header();
-                    scratch.size_ += result_array.values.size();
+                    auto const count{ static_cast<size_type>( result_array.values.size() ) };
                     scratch.chunks_.push_back( left_key, std::move( result_handle ) );
+                    scratch.size_ += count;
                 }
                 ++left;
                 continue;
@@ -574,8 +583,9 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
                 );
                 if ( !result_array.values.empty() ) {
                     result_array.sync_header();
-                    scratch.size_ += result_array.values.size();
+                    auto const count{ static_cast<size_type>( result_array.values.size() ) };
                     scratch.chunks_.push_back( left_key, std::move( result_handle ) );
+                    scratch.size_ += count;
                 }
                 ++left;
                 continue;
@@ -598,8 +608,12 @@ void FRSR_ROARING_BITMAP::union_same_key( detail::chunk_store<layout_type, CowPo
         auto const right_count{ static_cast<std::size_t>( right_container.count() ) };
         bool const into_new_payload{ mutate_left && left_count + right_count >= detail::grown_union_new_payload_min_total && left_container.as_array().values.capacity() < left_count + right_count };
         if ( mutate_left && !into_new_payload ) {
-            detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
-            left_container = make_fast_container( std::move( left_container ) );
+            if ( may_fail_past_array_limit( left_container, right_count ) ) [[unlikely]] {
+                merge_past_array_limit( left_container, [ & ] { detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() ); } );
+            } else {
+                detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+                left_container = make_fast_container( std::move( left_container ) );
+            }
         } else {
             left_container = make_array_union_container_reusing(
                 store,
@@ -1018,7 +1032,6 @@ private:
 #if FRSR_ROARING_COMBINE_STATS
         detail::combine_stats().record_result( container );
 #endif
-        result_->size_ += count;
         if ( in_place ) {
             // Retire (not free) the consumed slot being overwritten: its
             // payload becomes the next pair's / next call's result buffer
@@ -1027,6 +1040,7 @@ private:
         } else {
             result_->chunks_.push_back( key, std::move( container ) );
         }
+        result_->size_ += count;   // counted once it is in: an append that fails adds nothing
     }
 
     // A result container an arm fills itself (rather than receiving one by
@@ -1847,8 +1861,8 @@ void FRSR_ROARING_BITMAP::xor_into( bitmap const & other, bitmap & scratch ) con
     scratch.chunks_.reserve( chunks_.size() + other.chunks_.size() );
     auto const push_alone{ [ & ]( chunk_type const key, handle_type const & container ) {
         if ( auto const count{ detail::container_size( container ) }; count != 0 ) {
-            scratch.size_ += count;
             scratch.chunks_.push_back( key, container );
+            scratch.size_ += count;
         }
     } };
     auto left{ chunks_.begin() };
@@ -1865,8 +1879,8 @@ void FRSR_ROARING_BITMAP::xor_into( bitmap const & other, bitmap & scratch ) con
         } else {
             auto container{ xor_pair( scratch.chunks_, chunks_.slot( left ), other.chunks_.slot( right ) ) };
             if ( auto const count{ detail::container_size( container ) }; count != 0 ) {
-                scratch.size_ += count;
                 scratch.chunks_.push_back( left_key, std::move( container ) );
+                scratch.size_ += count;
             }
             ++left;
             ++right;

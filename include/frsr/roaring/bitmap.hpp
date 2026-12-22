@@ -778,6 +778,7 @@ public:
     template <std::ranges::input_range Range>
         requires std::convertible_to<std::ranges::range_reference_t<Range>, key_type>
     [[ gnu::hot ]] void add_many( Range && values ) noexcept( detail::allocation_failure_terminates && detail::nothrow_key_range<Range, key_type> ) {
+        FRSR_ROARING_WRITE_SCOPE;
         if constexpr ( detail::contiguous_key_values<Range, key_type> ) {
             add_many_unsorted( std::span<key_type const>{ std::ranges::data( values ), static_cast<std::size_t>( std::ranges::size( values ) ) } );
             return;
@@ -2047,6 +2048,29 @@ private:
         return std::move( array_handle );
     }
 
+    // Whether merging up to `incoming` values into `slot` may take an array past its limit, where the allocation of the
+    // bitset it then becomes may fail: such a merge is made by merge_past_array_limit().
+    [[nodiscard, gnu::always_inline]] static bool
+    may_fail_past_array_limit( [[maybe_unused]] handle_type const & slot, [[maybe_unused]] std::size_t const incoming ) noexcept {
+        if constexpr ( supports_bitset_container && !detail::allocation_failure_terminates ) {
+            return slot.holds_array() && slot.count() + incoming >= array_to_bitset_threshold;
+        }
+        return false;
+    }
+
+    // `merge` adds the values to the array in `slot`. The block of the bitset that an array past its limit becomes is
+    // allocated before that, while the array is still as it was, so that the conversion cannot fail once the values are
+    // in; it is freed again when the array stays within the limit.
+    template <typename Merge>
+    [[gnu::noinline]] static void merge_past_array_limit( handle_type & slot, Merge const & merge ) {
+        auto block{ handle_type::make_bitset_uninitialized() };
+        merge();
+        if ( slot.count() >= array_to_bitset_threshold ) {
+            auto const values{ std::as_const( slot ).as_array().values };
+            slot = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() }, std::move( block ) );
+        }
+    }
+
     // Fast container creation from a scratch span: copies values and skips run detection.
     // Preserves the scratch buffer's capacity for reuse across loop iterations.
     [[nodiscard, gnu::always_inline]] static handle_type
@@ -2270,8 +2294,8 @@ private:
             auto const bitset_bytes{ layout_type::word_count * sizeof( std::uint64_t ) };
             if constexpr ( supports_bitset_container ) {
                 if ( bitset_cardinality >= array_to_bitset_threshold && bitset_bytes <= array_bytes ) {
+                    chunks_.push_back( chunk, std::move( bitset_handle ) );   // counted once it is in: an append that fails adds nothing
                     size_ = bitset_cardinality;
-                    chunks_.push_back( chunk, std::move( bitset_handle ) );
                     return true;
                 }
             }
