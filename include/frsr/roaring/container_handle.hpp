@@ -82,40 +82,7 @@
 #include <arm_neon.h>
 #endif
 
-// A program built without mimalloc can still run on it (preloaded, or linked in
-// by the host); it is then found by name at run time.
-#if FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING && !FRSR_ROARING_HAS_MIMALLOC && !defined( _WIN32 ) && __has_include( <dlfcn.h> )
-#   include <dlfcn.h>
-#   define FRSR_ROARING_FINDS_MIMALLOC 1
-#else
-#   define FRSR_ROARING_FINDS_MIMALLOC 0
-#endif
-
 namespace frsr::roaring::detail {
-
-#if FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
-// The size of the block the allocator hands out for a request of this many
-// bytes, where the allocator can be asked; the request itself otherwise.
-// Makes one trial allocation, so callers keep the answer.
-[[nodiscard]] inline std::size_t allocator_block_bytes( std::size_t const bytes ) noexcept {
-#if FRSR_ROARING_HAS_MIMALLOC
-    return mi_good_size( bytes );
-#elif FRSR_ROARING_FINDS_MIMALLOC
-    auto * const good_size{ reinterpret_cast<std::size_t (*)( std::size_t )>( ::dlsym( RTLD_DEFAULT, "mi_good_size"         ) ) };
-    auto * const in_heap  { reinterpret_cast<bool (*)( void const * )      >( ::dlsym( RTLD_DEFAULT, "mi_is_in_heap_region" ) ) };
-    if ( !good_size || !in_heap ) {
-        return bytes;
-    }
-    // mimalloc being present does not mean operator new goes to it.
-    auto * const trial{ ::operator new( bytes, std::nothrow ) };
-    auto const from_mimalloc{ trial != nullptr && in_heap( trial ) };
-    ::operator delete( trial );
-    return from_mimalloc ? good_size( bytes ) : bytes;
-#else
-    return bytes;
-#endif
-}
-#endif // FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
 
 #if FRSR_ROARING_HAS_MIMALLOC && FRSR_ROARING_ENABLE_PAYLOAD_HEAP
 // Container payloads allocate from a DEDICATED per-thread mimalloc heap rather
@@ -761,12 +728,13 @@ private:
     // (mimalloc: 10240 bytes), so the refcount words of all the word blocks
     // of a bitmap fall into a few dozen cache sets. A walk that only touches
     // the refcounts (a copy, a release) of more blocks than those sets hold
-    // then misses the cache on every one. Where the allocator can say how
-    // large the block it hands out really is, the words start a whole number
-    // of lines further into it, a number picked from the block's address, so
-    // the refcount words spread over many more sets. Only bytes the allocator
-    // would leave unused anyway are taken. (FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING=0
-    // asks the allocator for nothing and starts the words at the first line.)
+    // then misses the cache on every one. In a build with mimalloc, which says
+    // how large the block it hands out really is, the words start a whole
+    // number of lines further into it, a number picked from the block's
+    // address, so the refcount words spread over many more sets. Only bytes the
+    // allocator would leave unused anyway are taken. (Without mimalloc, and with
+    // FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING=0, the words start at the
+    // first line.)
     static constexpr std::size_t payload_line_bytes{ 64 };
     static constexpr std::size_t payload_colour_limit{ 16 };
     // Whether a payload is a bitset's word block is a property of the container kind: an array of 4096 values is
@@ -789,7 +757,7 @@ private:
         std::size_t colours; // how many starting lines the words may take (a power of two)
     };
     [[nodiscard]] static word_block_shape word_block() noexcept {
-#if !FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING
+#if !FRSR_ROARING_ENABLE_MIMALLOC_BLOCK_COLOURING || !FRSR_ROARING_HAS_MIMALLOC
         // The words start at the first line the allocation leaves room for the refcount word before.
         return word_block_shape{ payload_line_bytes + sizeof( word_array ), 1 };
 #else
@@ -801,7 +769,7 @@ private:
         auto shape{ packed.load( std::memory_order_relaxed ) };
         if ( shape == 0 ) [[unlikely]] {
             auto const needed{ payload_line_bytes + sizeof( word_array ) };
-            auto const given { allocator_block_bytes( needed ) };
+            auto const given { mi_good_size( needed ) };
             auto const spare { ( given - needed ) / payload_line_bytes };
             auto const colours{ std::min( std::bit_floor( spare + 1 ), payload_colour_limit ) };
             shape = ( ( colours > 1 ? given : needed ) << 8U ) | colours;

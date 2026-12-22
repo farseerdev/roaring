@@ -21,8 +21,8 @@
 //                              instead of testing eight words at a time as the reference does
 //   NEON_ARRAY_INTERSECT       the AArch64 NEON array intersection (the sorted merge, its cardinality and its in-place form)
 //   SPARE_WORD_BLOCKS          each thread keeping the 8 KB word blocks of freed bitsets for its next bitsets
-//   MIMALLOC_BLOCK_COLOURING   the words of a bitset block starting at an offset chosen from the block's address when the
-//                              allocator is mimalloc (linked in, or found by name at run time)
+//   MIMALLOC_BLOCK_COLOURING   the words of a bitset block starting at an offset chosen from the block's address (a build
+//                              with mimalloc, FRSR_ROARING_HAS_MIMALLOC)
 //   PAYLOAD_HEAP               container payloads coming from a mimalloc heap of the thread's own (a build that links mimalloc,
 //                              FRSR_ROARING_HAS_MIMALLOC)
 //   PDEP_SELECT                select_in_word (the ranked view) taking the BMI2 pdep instruction where the build has it
