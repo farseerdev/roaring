@@ -1226,7 +1226,7 @@ private:
     leaf_ptr *    dir_            { nullptr };
     key_t         dir_base_       { 0 };
     std::uint32_t dir_buckets_    { 0 };        // the capacity of the table
-    std::uint32_t dir_lo_         { 0 };        // the bucket of the smallest key; the buckets below it are not kept
+    std::uint32_t dir_lo_         { 0 };        // inside the table and no higher than the smallest key's bucket; the buckets below it are not kept
     std::uint32_t next_eval_      { initial_next_eval };   // the table size at which a directory is next considered
 };
 

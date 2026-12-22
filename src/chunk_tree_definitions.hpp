@@ -314,7 +314,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::insert_staged( cursor const at, ke
 template <typename Handle, std::uint64_t DirectoryMinEntries>
 auto chunk_tree<Handle, DirectoryMinEntries>::validate_indexed() const noexcept -> char const * {
     if ( height_ != 1 || root_ == nullptr || prev_leaf( first_leaf() ) != nullptr ) { return "a directory's table does not begin at the first leaf"; }
-    if ( dir_lo_ != bucket_of( first_leaf()[ 0 ] ) ) { return "the first kept bucket is not the bucket of the smallest key"; }
+    if ( dir_lo_ >= dir_buckets_ || dir_lo_ > bucket_of( first_leaf()[ 0 ] ) ) { return "the first kept bucket is outside the table or above the smallest key"; }
     std::uint32_t counted{ 0 };
     leaf_ptr      previous{ nullptr };
     for ( auto l{ first_leaf() }; l != nullptr; l = links( l )[ 0 ] ) {
@@ -398,7 +398,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase_indexed( cursor const at ) -
         unlink( leaf );
         retarget( leaf, was, following );
         if ( was_first && following != nullptr ) {
-            dir_lo_ = std::max( dir_lo_, static_cast<std::uint32_t>( bucket_of( following[ 0 ] ) ) );
+            dir_lo_ = bucket_clamped( following[ 0 ] );   // (the last leaf may begin beyond the table)
             root_   = following;
         }
         free_leaf_block( leaf );
@@ -410,7 +410,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase_indexed( cursor const at ) -
         return following == nullptr ? cursor{} : cursor{ following, 0 };
     }
     if ( was_last ) { last_decreased( leaf, was ); }
-    if ( was_first ) { dir_lo_ = std::max( dir_lo_, static_cast<std::uint32_t>( bucket_of( leaf[ 0 ] ) ) ); }
+    if ( was_first ) { dir_lo_ = bucket_clamped( leaf[ 0 ] ); }
     if ( left == merge_below - 1 ) {
         // an underfull leaf joins the leaf behind it, else the one before it, when the two fit one leaf comfortably
         auto const right{ next_nonempty( leaf ) };

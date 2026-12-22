@@ -694,6 +694,24 @@ TYPED_TEST(ChunkTreeTyped, ALeafFilledAfterSplitsBesideItStaysWithinTheBucketLim
     }
 }
 
+// Keys far above the rest go into the last leaf without the table being made to reach them. Erasing everything before
+// them leaves a smallest key whose bucket is beyond the table, and the first kept bucket has to stay inside it.
+TYPED_TEST(ChunkTreeTyped, ASmallestKeyBeyondTheDirectoryKeepsTheKeptPartInsideTheTable) {
+    constexpr std::uint64_t far{ std::uint64_t{ 1 } << 20 };
+    TypeParam t;
+    model m;
+    for ( std::uint64_t k{ 0 }; k < 31; ++k ) { t.push_back( k, make( tag_for( k ) ) ); m[ k ] = tag_for( k ); }
+    for ( std::uint64_t k{ 0 }; k < 13; ++k ) { t.push_back( far + k, make( tag_for( far + k ) ) ); m[ far + k ] = tag_for( far + k ); }
+    for ( std::uint64_t k{ 0 }; k < 31; ++k ) {
+        take( t, m, k );
+        ASSERT_EQ( t.validate(), nullptr ) << t.validate();
+    }
+    expect_same( t, m );
+    for ( std::uint64_t k{ 0 }; k < 13; ++k ) { check_lower_bound( t, m, far + k ); }
+    check_lower_bound( t, m, 0 );
+    check_lower_bound( t, m, far + 13 );
+}
+
 TEST(ChunkTree, NodeBytesPerChunk) {
     std::printf( "[ bytes   ] sizeof( bitmap<uint64_t> ) = %zu, sizeof( bitmap<uint32_t> ) = %zu\n", sizeof( frsr::roaring::bitmap<std::uint64_t> ), sizeof( frsr::roaring::bitmap<std::uint32_t> ) );
     for ( std::uint64_t const count : { 1ULL, 4ULL, 15ULL, 1000ULL, 100'000ULL } ) {
