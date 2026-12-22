@@ -176,7 +176,7 @@ TYPED_TEST( OptimizeStorage, RunToSelf ) {
 }
 
 // A run container that single removals have left with too many runs for its values becomes an array: 300 runs of
-// one value, runs around the 32 values a conversion step stores, and a last run that reaches the top of the chunk.
+// one value, runs long enough for a fill of their own, and a last run that reaches the top of the chunk.
 TYPED_TEST( OptimizeStorage, RunToArrayWithRunsOfAnyLength ) {
     for ( auto const last_length : { 1U, 20U, 31U, 32U, 33U, 65U } ) {
         auto values{ runs_of( chunk, 1U, 600U, 0U ) };
