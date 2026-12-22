@@ -850,6 +850,9 @@ public:
     // [croaring-ref] deps/croaring/src/roaring.c:roaring_bitmap_to_uint32_array
     [[ gnu::hot ]] std::size_t to_array_into( std::span<key_type> const out ) const;
 
+    // The keys in a vector. A bitmap can hold more keys than the vector's size type counts (2^32 of them or more, where
+    // the vector counts in 32 bits, as psi::vm's does): the call then fails the way an allocation does. to_array_into()
+    // has no such limit.
     [[nodiscard]] detail::heap_vector<key_type> to_vector() const;
     [[nodiscard]] detail::heap_vector<key_type> to_array() const { return to_vector(); }
 
@@ -1052,16 +1055,24 @@ public:
 
     [[nodiscard]] std::size_t frozen_size_bytes( frozen_options options = {} ) const;
 
+    // The keys one after another behind a small header. Fails the way an allocation does when the image is too large
+    // for the vector (4 GiB, where the vector counts in 32 bits), and so may to_vector(), which it goes through.
     void serialize_to_vm_vector( serialized_byte_vector & out ) const;
 
+    // The frozen image (docs/frozen-format.md), whose 32-bit offsets limit it to 4 GiB: fails the way an allocation does
+    // when frozen_size_bytes() is more.
     void serialize_frozen_to_vm_vector( serialized_byte_vector & out, frozen_options options = {} ) const;
 
     // The frozen image written into caller storage, which needs
     // `out.size() >= frozen_size_bytes()` and an 8-byte aligned `out.data()` (the image's
     // offsets are relative to its start; a programming error otherwise) and need not
-    // be zeroed; returns the bytes written (== frozen_size_bytes( options )).
+    // be zeroed; returns the bytes written (== frozen_size_bytes( options )), or 0, with nothing written, when the image
+    // would be larger than the 4 GiB its offsets can address.
     std::size_t frozen_serialize( std::span<std::byte> out, frozen_options options = {} ) const;
 
+    // Empty when the header or the size is wrong. The keys are added as they come, and must be ascending: an image that
+    // may not be one serialize_to_vm_vector() wrote has to be checked with validate() before anything else is asked of
+    // the bitmap.
     [[nodiscard]] static bitmap deserialize_from_vm_vector( serialized_byte_vector const & in );
 
     [[nodiscard]] static frozen_view frozen_view_from_vm_vector( serialized_byte_vector const & in );

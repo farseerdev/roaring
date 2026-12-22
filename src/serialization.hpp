@@ -36,6 +36,7 @@ namespace frsr::roaring {
 template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy>
     requires detail::valid_container_set<Key, ContainerSet>
 std::size_t bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::serialized_size_bytes() const noexcept {
+    assert( !counts_deferred() && "a lazy fold has to be finished before the bitmap is serialized" );
     return sizeof( serialized_header ) + ( static_cast<std::size_t>( size_ ) * sizeof( key_type ) );
 }
 
@@ -60,9 +61,7 @@ template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy,
     requires detail::valid_container_set<Key, ContainerSet>
 void bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::serialize_to_vm_vector( serialized_byte_vector & out ) const {
     auto const values{ to_vector() };
-    auto const byte_count{
-        static_cast<std::uint32_t>( sizeof( serialized_header ) + values.size() * sizeof( key_type ) )
-    };
+    auto const byte_count{ detail::vector_size<typename serialized_byte_vector::size_type>( serialized_size_bytes() ) };
 #if defined(FRSR_ROARING_HAS_PSI_VM) && defined(FRSR_ROARING_ENABLE_VM_VECTOR_SERIALIZATION)
     if ( out.has_attached_storage() ) {
         // Pre-mapped storage (e.g. file-backed via persistent_bitmap::store):
@@ -90,7 +89,7 @@ void bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::serialize_to_vm_v
 template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy>
     requires detail::valid_container_set<Key, ContainerSet>
 void bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::serialize_frozen_to_vm_vector( serialized_byte_vector & out, frozen_options const options ) const {
-    auto const byte_count{ static_cast<std::uint32_t>( frozen_size_bytes( options ) ) };
+    auto const byte_count{ detail::vector_size<std::uint32_t>( frozen_size_bytes( options ) ) };   // the offsets in the image are 32 bits wide
 #if defined(FRSR_ROARING_HAS_PSI_VM) && defined(FRSR_ROARING_ENABLE_VM_VECTOR_SERIALIZATION)
     if ( out.has_attached_storage() ) {
         // Pre-mapped storage (e.g. file-backed via persistent_bitmap::store):
@@ -108,6 +107,10 @@ void bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::serialize_frozen_
 template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy>
     requires detail::valid_container_set<Key, ContainerSet>
 std::size_t bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_serialize( std::span<std::byte> const out, frozen_options const options ) const {
+    // An offset past 32 bits would not fit the index. Only a buffer larger than that can be meant for such an image.
+    if ( out.size() > std::numeric_limits<std::uint32_t>::max() && frozen_size_bytes( options ) > std::numeric_limits<std::uint32_t>::max() ) {
+        return 0;
+    }
     assert( out.size() >= frozen_size_bytes( options ) );
     assert( reinterpret_cast<std::uintptr_t>( out.data() ) % alignof( std::uint64_t ) == 0 );
     assert( ( !options.ranked || ( std::numeric_limits<key_type>::digits <= 32 && size_ < ( std::size_t{ 1 } << 32 ) ) ) && "a ranked image holds a key type of at most 32 bits and fewer than 2^32 values" );
@@ -220,13 +223,14 @@ bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy> bitmap<Key, ContainerSe
         return {};
     }
 
-    auto const payload_size{ static_cast<std::size_t>( header.value_count ) * sizeof( key_type ) };
-    if ( in.size() != sizeof( serialized_header ) + payload_size ) {
+    // The count is compared with the values there is room for: multiplied out, a wrong one could wrap round to fit.
+    auto const payload_size{ static_cast<std::size_t>( in.size() ) - sizeof( serialized_header ) };
+    if ( payload_size % sizeof( key_type ) != 0 || header.value_count != payload_size / sizeof( key_type ) ) {
         return {};
     }
 
     detail::heap_vector<key_type> values;
-    values.resize( static_cast<std::uint32_t>( header.value_count ) );
+    values.resize( detail::vector_size<typename detail::heap_vector<key_type>::size_type>( static_cast<std::size_t>( header.value_count ) ) );
     if ( !values.empty() ) {
         std::memcpy( values.data(), in.data() + sizeof( serialized_header ), payload_size );
     }

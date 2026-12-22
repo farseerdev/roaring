@@ -119,4 +119,97 @@ TEST( FrozenImageLimits, ARunForEveryValueOfTheChunkIsRefused ) {
     EXPECT_TRUE( static_cast<bool>( image_of_runs<Bitmap>( runs ).view() ) );
 }
 
+// The offsets in an image are 32 bits wide. The bitmap here has more bitsets than fit it, all of them one block that an
+// image with one payload for every chunk lends them.
+TEST( FrozenImageLimits, AnImageTooLargeForItsOffsetsIsNotWritten ) {
+    using Bitmap = bitmap_of<std::uint64_t>;
+    using image  = frozen_image<Bitmap>;
+    constexpr std::uint32_t chunks{ 530'000 };
+    frozen_image<Bitmap> const one{ odd_values<Bitmap>() };
+    auto const payload_at{ image::index_at + chunks * sizeof( typename image::entry_type ) };
+    image const many{ payload_at + 8'192 };
+    many.header() = one.header();
+    many.header().chunk_count = chunks;
+    many.header().value_count = std::uint64_t{ chunks } * 32'768;
+    for ( std::uint32_t chunk{ 0 }; chunk < chunks; ++chunk ) {
+        auto & entry{ many.entry( chunk ) };
+        entry                = one.entry( 0 );
+        entry.chunk          = chunk;
+        entry.payload_offset = static_cast<std::uint32_t>( payload_at );
+    }
+    std::memcpy( many.bytes().data() + payload_at, one.bytes().data() + one.entry( 0 ).payload_offset, 8'192 );
+    ASSERT_TRUE( static_cast<bool>( many.view() ) );
+    Bitmap bitmap;
+    many.view().borrow_into( bitmap );
+    ASSERT_GT( bitmap.frozen_size_bytes(), std::size_t{ std::numeric_limits<std::uint32_t>::max() } );
+    std::vector<std::uint64_t> small( 512 );
+    // the size asked for, over memory that would show a write at its start
+    EXPECT_EQ( bitmap.frozen_serialize( { reinterpret_cast<std::byte *>( small.data() ), bitmap.frozen_size_bytes() } ), 0U );
+    EXPECT_TRUE( std::ranges::all_of( small, []( std::uint64_t const word ) { return word == 0; } ) );
+    if constexpr ( !detail::allocation_failure_terminates ) {
+        typename Bitmap::serialized_byte_vector out;
+        EXPECT_THROW( bitmap.serialize_frozen_to_vm_vector( out ), std::bad_alloc );
+    }
+}
+
+template <typename Bitmap>
+[[nodiscard]] Bitmap load_replay( std::vector<typename Bitmap::key_type> const & keys, std::uint64_t const value_count ) {
+    typename Bitmap::serialized_header const header{
+        .magic = Bitmap::serialization_magic, .key_bits = std::numeric_limits<typename Bitmap::key_type>::digits, .value_count = value_count
+    };
+    typename Bitmap::serialized_byte_vector in;
+    in.resize( static_cast<std::uint32_t>( sizeof( header ) + keys.size() * sizeof( keys[ 0 ] ) ) );
+    std::memcpy( in.data(), &header, sizeof( header ) );
+    std::memcpy( in.data() + sizeof( header ), keys.data(), keys.size() * sizeof( keys[ 0 ] ) );
+    return Bitmap::deserialize_from_vm_vector( in );
+}
+
+// A count that comes to the size of the image only when their product wraps is wrong all the same.
+TEST( ReplayImageLimits, TheCountIsThatOfTheKeys ) {
+    EXPECT_EQ( load_replay<bitmap_of<std::uint32_t>>( { 1, 2, 3 }, 3 ).size(), 3U );
+    EXPECT_EQ( load_replay<bitmap_of<std::uint64_t>>( { 1, 2, 3 }, 3 ).size(), 3U );
+    for ( std::uint64_t const wrong : { std::uint64_t{ 2 }, std::uint64_t{ 4 }, ( std::uint64_t{ 1 } << 62 ) + 3, ( std::uint64_t{ 1 } << 61 ) + 3, ( std::uint64_t{ 1 } << 32 ) + 3 } ) {
+        EXPECT_TRUE( load_replay<bitmap_of<std::uint32_t>>( { 1, 2, 3 }, wrong ).empty() ) << wrong;
+        EXPECT_TRUE( load_replay<bitmap_of<std::uint64_t>>( { 1, 2, 3 }, wrong ).empty() ) << wrong;
+    }
+}
+
+// A bitmap of every 32-bit key: more keys than 32 bits count.
+TEST( WholeKeySpace, IsComparedAndCounted ) {
+    using Bitmap = bitmap_of<std::uint32_t>;
+    constexpr auto last_key{ std::numeric_limits<std::uint32_t>::max() };
+    Bitmap all;
+    all.add_closed_range( 0, last_key );
+    ASSERT_EQ( all.size(), std::size_t{ 1 } << 32 );
+    auto const copy{ all };
+    EXPECT_TRUE( all == copy );
+    EXPECT_FALSE( all == Bitmap{} );
+    EXPECT_FALSE( Bitmap{} == all );
+    auto all_but_one{ all };
+    ASSERT_TRUE( all_but_one.remove( 77'777 ) );
+    EXPECT_FALSE( all == all_but_one );
+    EXPECT_TRUE( bitmap_view{ all } == bitmap_view{ copy } );
+    EXPECT_FALSE( bitmap_view{ all } == bitmap_view{ all_but_one } );
+
+    using Wide = bitmap_of<std::uint64_t>;
+    Wide wide;
+    wide.add_closed_range( 5, 5 + ( std::uint64_t{ 1 } << 32 ) + 2 );
+    auto shifted{ wide };
+    EXPECT_TRUE( wide == shifted );
+    ASSERT_TRUE( shifted.remove( 5 ) );
+    ASSERT_TRUE( shifted.add( 1 ) );
+    EXPECT_FALSE( wide == shifted );
+}
+
+#ifdef FRSR_ROARING_HAS_PSI_VM
+// The size of the vector has 32 bits.
+TEST( WholeKeySpace, AVectorTooSmallToHoldItIsNotMade ) {
+    if constexpr ( !detail::allocation_failure_terminates ) {
+        bitmap_of<std::uint32_t> all;
+        all.add_closed_range( 0, std::numeric_limits<std::uint32_t>::max() );
+        EXPECT_THROW( std::ignore = all.to_vector(), std::bad_alloc );
+    }
+}
+#endif
+
 } // namespace

@@ -23,6 +23,9 @@
 #endif
 
 #include <concepts>
+#include <cstddef>
+#include <limits>
+#include <new>
 #include <ranges>
 #include <utility>
 
@@ -56,6 +59,16 @@ private:
     Recover recover_;
     bool    armed_{ true };
 };
+
+// `count` in the size type of the vector that is to hold that many elements. More than the type can count is a request no
+// allocation could satisfy, and fails as one: without the check the vector would come out short of the elements.
+template <typename Size>
+[[nodiscard]] constexpr Size vector_size( std::size_t const count ) noexcept( allocation_failure_terminates ) {
+    if ( count > std::numeric_limits<Size>::max() ) [[unlikely]] {
+        throw std::bad_alloc{};
+    }
+    return static_cast<Size>( count );
+}
 
 // A range of keys that is walked without calling anything that can throw (contiguous storage of the keys).
 template <typename Range, typename Key>

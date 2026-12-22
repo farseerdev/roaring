@@ -380,10 +380,9 @@ std::size_t FRSR_ROARING_BITMAP::to_array_into( std::span<key_type> const out ) 
 FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::to_vector() const -> detail::heap_vector<key_type> {
     detail::heap_vector<key_type> result;
-    detail::resize_uninitialized( result, static_cast<std::uint32_t>( size_ ) );
-    auto const written{ to_array_into( { result.data(), result.size() } ) };
+    detail::resize_uninitialized( result, detail::vector_size<typename detail::heap_vector<key_type>::size_type>( size() ) );
+    [[maybe_unused]] auto const written{ to_array_into( { result.data(), result.size() } ) };
     assert( written == size_ );
-    result.resize( static_cast<std::uint32_t>( written ) );
     return result;
 }
 
