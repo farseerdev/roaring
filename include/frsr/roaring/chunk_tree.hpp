@@ -634,7 +634,7 @@ private:
             deallocate( bytes( leaf ) - keys_offset( cap ) );
         }
     }
-    static void destroy_leaf( leaf_ptr const leaf ) noexcept {
+    [[gnu::noinline]] static void destroy_leaf( leaf_ptr const leaf ) noexcept {
         for ( unsigned i{ 0 }; i < head( leaf ).size; ++i ) { slot_at( leaf, i ).~Handle(); }
         free_leaf_block( leaf );
     }
@@ -845,6 +845,7 @@ private:
     // A full leaf is about to split: the left half ends no higher than the entry the split moves up,
     // and the table has to reach it and be able to take another leaf in the buckets it spans.
     void prepare_split( leaf_ptr const leaf ) {
+        drop_uncommitted_leaf();   // the leaves of a bucket are counted without it, and an append that fills it would be one too many
         if ( split_overflows( leaf ) ) {
             abandon_directory();
         } else {
@@ -894,6 +895,12 @@ private:
     }
 
     cursor erase_indexed( cursor const at );
+
+    // Frees the empty last leaf that an open_back() without a commit_back() leaves, if there is one. Not for an empty tree.
+    void drop_uncommitted_leaf() noexcept {
+        if ( head( tail_ ).size == 0 ) [[unlikely]] { free_empty_last_leaf(); }
+    }
+    [[gnu::cold, gnu::noinline]] void free_empty_last_leaf() noexcept;
 
     // ---- adopting and giving up the directory -----------------------------------------------
     // Called where a leaf is about to be added: adopts the directory when the table has reached the

@@ -644,6 +644,56 @@ TYPED_TEST(ChunkTreeTyped, ANewSmallestKeyThatSplitsTheFirstLeafKeepsTheDirector
     for ( auto const & [key, tag] : m ) { check_lower_bound( t, m, key ); }
 }
 
+// The empty leaf of an abandoned open_back() is indexed just above the largest key, so it has to go before that key is
+// erased: keys appended afterwards may lie below it.
+TYPED_TEST(ChunkTreeTyped, AKeyAppendedAfterTheLargestWasErasedBesideAnAbandonedLeafIsFound) {
+    for ( std::uint32_t const count : { 30U, 300U, 3000U } ) {   // full leaves, on the tree and on a directory
+        TypeParam t;
+        model m;
+        for ( std::uint64_t k{ 0 }; k < count; ++k ) { t.push_back( 10 * k, make( tag_for( 10 * k ) ) ); m[ 10 * k ] = tag_for( 10 * k ); }
+        bool moved{ false };
+        (void)t.open_back( moved );                              // abandoned
+        auto const largest{ 10 * std::uint64_t{ count - 1 } };
+        take( t, m, largest );
+        for ( std::uint64_t const k : { largest - 5, largest - 3, largest - 1 } ) { put( t, m, k ); }
+        expect_same( t, m );
+        for ( auto const & [key, tag] : m ) { check_lower_bound( t, m, key ); }
+    }
+}
+
+// The same through the public bitmap: an intersection whose last chunk comes out empty leaves such a leaf behind.
+TEST(ChunkTree, ABitmapKeepsTheKeysAddedAfterAnIntersectionLostItsLastChunk) {
+    using bitmap = frsr::roaring::bitmap<std::uint64_t>;
+    auto const value{ []( std::uint64_t const chunk ) { return chunk << 16; } };
+    bitmap a, b;
+    for ( std::uint64_t i{ 0 }; i < 30; ++i ) { (void)a.add( value( i * 10 ) ); (void)b.add( value( i * 10 ) ); }   // 30 chunks: two full leaves
+    (void)a.add( value( 300 ) ); (void)b.add( value( 300 ) + 1 );                                                   // a chunk of which nothing is left
+    auto result{ a & b };
+    ASSERT_EQ( result.size(), 30U );
+    ASSERT_TRUE( result.remove( value( 290 ) ) );
+    for ( std::uint64_t const k : { 285U, 287U, 289U } ) { (void)result.add( value( k ) ); }
+    for ( std::uint64_t const k : { 285U, 287U, 289U } ) { EXPECT_TRUE( result.contains( value( k ) ) ) << k; }
+}
+
+// A split counts the leaves of a bucket without an abandoned leaf, so that one may not stay behind: filled by a later
+// append it would be one leaf more than a bucket is allowed.
+TYPED_TEST(ChunkTreeTyped, ALeafFilledAfterSplitsBesideItStaysWithinTheBucketLimit) {
+    constexpr std::uint64_t count{ 1500 }, gap{ 1000 };
+    auto const largest{ ( count - 1 ) * gap };
+    for ( std::uint64_t splits{ 0 }; splits < 150; ++splits ) {
+        TypeParam t;
+        for ( std::uint64_t k{ 0 }; k < count; ++k ) { t.push_back( k * gap, make( 1 ) ); }
+        bool moved{ false };
+        (void)t.open_back( moved );                              // abandoned
+        for ( std::uint64_t k{ 0 }; k < splits; ++k ) {          // between the two largest keys: the leaves there split
+            auto const key{ largest - gap + 1 + k };
+            t.insert( t.lower_bound( key ), key, make( 1 ) );
+        }
+        for ( std::uint64_t k{ 1 }; k <= 15; ++k ) { t.push_back( largest + k, make( 1 ) ); }
+        ASSERT_EQ( t.validate(), nullptr ) << splits << ": " << t.validate();
+    }
+}
+
 TEST(ChunkTree, NodeBytesPerChunk) {
     std::printf( "[ bytes   ] sizeof( bitmap<uint64_t> ) = %zu, sizeof( bitmap<uint32_t> ) = %zu\n", sizeof( frsr::roaring::bitmap<std::uint64_t> ), sizeof( frsr::roaring::bitmap<std::uint32_t> ) );
     for ( std::uint64_t const count : { 1ULL, 4ULL, 15ULL, 1000ULL, 100'000ULL } ) {

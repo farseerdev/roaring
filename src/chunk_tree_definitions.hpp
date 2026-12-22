@@ -395,7 +395,6 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase_indexed( cursor const at ) -
     auto const was_first{ at.index_ == 0 && prev_leaf( leaf ) == nullptr };
     if ( left == 0 ) {
         auto const following{ next_nonempty( leaf ) };
-        auto const raw_next{ links( leaf )[ 0 ] };
         unlink( leaf );
         retarget( leaf, was, following );
         if ( was_first && following != nullptr ) {
@@ -404,8 +403,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase_indexed( cursor const at ) -
         }
         free_leaf_block( leaf );
         if ( size_ == 0 ) {
-            if ( raw_next != nullptr ) { destroy_leaf( raw_next ); }   // the empty last leaf of an abandoned open_back()
-            root_ = nullptr;                                            // no leaf is left to walk
+            root_ = nullptr;   // no leaf is left to walk
             release();
             return cursor{};
         }
@@ -499,23 +497,27 @@ void chunk_tree<Handle, DirectoryMinEntries>::copy_from( chunk_tree const & othe
 }
 
 template <typename Handle, std::uint64_t DirectoryMinEntries>
+void chunk_tree<Handle, DirectoryMinEntries>::free_empty_last_leaf() noexcept {
+    auto const dropped{ tail_ };
+    if ( dir_ != nullptr ) {
+        unlink( dropped );   // the directory never pointed at it
+    } else {
+        path_t path;
+        [[maybe_unused]] auto const found{ descend_rightmost( path ) };
+        assert( found == dropped );
+        unlink( dropped );
+        remove_child( path, 0 );
+    }
+    free_leaf_block( dropped );
+}
+
+template <typename Handle, std::uint64_t DirectoryMinEntries>
 void chunk_tree<Handle, DirectoryMinEntries>::shrink_to_fit() {
     if ( size_ == 0 ) {
         release();
         return;
     }
-    if ( head( tail_ ).size == 0 ) {                   // the empty last leaf of an abandoned open_back()
-        auto const dropped{ tail_ };
-        if ( dir_ != nullptr ) {
-            unlink( dropped );                          // the directory never pointed at it
-        } else {
-            path_t path;
-            descend_rightmost( path );
-            unlink( dropped );
-            remove_child( path, 0 );
-        }
-        free_leaf_block( dropped );
-    }
+    drop_uncommitted_leaf();
     if ( height_ != 0 ) { return; }
     auto const leaf{ static_cast<leaf_ptr>( root_ ) };
     auto const cap{ root_capacity_for( head( leaf ).size ) };
@@ -558,6 +560,9 @@ auto chunk_tree<Handle, DirectoryMinEntries>::open_back_in_new_leaf( bool & move
 
 template <typename Handle, std::uint64_t DirectoryMinEntries>
 auto chunk_tree<Handle, DirectoryMinEntries>::erase( cursor const at ) -> cursor {
+    // The separator of an uncommitted last leaf stands just above the largest key: were that key erased first, a key
+    // appended to the leaf afterwards could lie below the separator and would not be found.
+    drop_uncommitted_leaf();
     if ( dir_ != nullptr && prepare_erase( at ) ) { return erase_indexed( at ); }
     auto const leaf{ at.leaf_ };
     auto const removed{ leaf[ at.index_ ] };
@@ -568,7 +573,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase( cursor const at ) -> cursor
         // the leaf stays; it is only looked at for a merge in the call that makes it underfull
         if ( at.index_ < left ) { return cursor{ leaf, at.index_ }; }
         auto const following{ next_leaf( leaf ) };
-        return ( following == nullptr || head( following ).size == 0 ) ? cursor{} : cursor{ following, 0 };
+        return following == nullptr ? cursor{} : cursor{ following, 0 };
     }
     if ( height_ == 0 ) {                               // the only leaf has emptied
         free_leaf_block( leaf );
@@ -583,7 +588,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase( cursor const at ) -> cursor
         unlink( leaf );
         remove_child( path, 0 );
         free_leaf_block( leaf );
-        return ( following == nullptr || head( following ).size == 0 ) ? cursor{} : cursor{ following, 0 };
+        return following == nullptr ? cursor{} : cursor{ following, 0 };
     }
     // an underfull leaf joins a neighbour under the same parent when the two fit one leaf comfortably
     auto * const parent{ path.node[ 0 ] };
@@ -599,7 +604,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase( cursor const at ) -> cursor
         }
         if ( at.index_ < head( leaf ).size ) { return cursor{ leaf, at.index_ }; }
         auto const following{ next_leaf( leaf ) };
-        return ( following == nullptr || head( following ).size == 0 ) ? cursor{} : cursor{ following, 0 };
+        return following == nullptr ? cursor{} : cursor{ following, 0 };
     }
     if ( child > 0 ) {
         auto const before{ static_cast<leaf_ptr>( parent->child[ child - 1 ] ) };
@@ -611,12 +616,12 @@ auto chunk_tree<Handle, DirectoryMinEntries>::erase( cursor const at ) -> cursor
             free_leaf_block( leaf );
             if ( offset < head( before ).size ) { return cursor{ before, offset }; }
             auto const following{ next_leaf( before ) };
-            return ( following == nullptr || head( following ).size == 0 ) ? cursor{} : cursor{ following, 0 };
+            return following == nullptr ? cursor{} : cursor{ following, 0 };
         }
     }
     if ( at.index_ < left ) { return cursor{ leaf, at.index_ }; }
     auto const following{ next_leaf( leaf ) };
-    return ( following == nullptr || head( following ).size == 0 ) ? cursor{} : cursor{ following, 0 };
+    return following == nullptr ? cursor{} : cursor{ following, 0 };
 }
 
 
