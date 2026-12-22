@@ -131,10 +131,10 @@ public:
     // The entry holding `key` (end() if there is none). A probe in the final chunk, the usual shape for a
     // dense set or a miss just past the end, is answered by one compare of the last key, as the reference
     // does, unless the table is so short that a probe spread over its chunks lands in the final one often
-    // enough for that branch to be mispredicted (up to four chunks). A table of up to 16 chunks has its
-    // keys compared in one vector (no branch, whatever the probe) but for one of one or two, which the
-    // halving settles in a step; a target without the vector compare takes a table of four chunks through
-    // the unrolled halving of find_in_four(). A larger table up to two cache lines of keys is searched by
+    // enough for that branch to be mispredicted (up to four chunks). A table of one or two chunks is
+    // answered by the halving, unrolled. Up to 16 chunks the keys are compared in one vector (no branch,
+    // whatever the probe); a target without the vector compare takes a table of four chunks through the
+    // unrolled halving of find_in_four(). A larger table up to two cache lines of keys is searched by
     // the halving (its keys are in cache after the first probe, so nothing is prefetched), and a still
     // larger one by the prefetching lower bound. A pure read. Always inlined: a call would cost about what
     // the vector compare does.
@@ -147,12 +147,10 @@ public:
             }
         } else if ( size_ < window_min_keys ) {
             if ( size_ == 0 ) { return end(); }
-#if !FRSR_ROARING_NODE_SCAN_AVX2
             // One or two keys: the halving, unrolled.
             if ( size_ == 1 ) { return keys_[ 0 ] == key ? cursor{ 0 } : end(); }
             auto const base{ select_unpredictable( keys_[ 1 ] <= key, index_type{ 1 }, index_type{ 0 } ) };
             return keys_[ base ] == key ? cursor{ base } : end();
-#endif
         } else {
             if ( size_ >= shortcut_min_chunks && keys_[ size_ - 1 ] == key ) { return last(); }
 #if FRSR_ROARING_NODE_SCAN_AVX2
@@ -162,14 +160,10 @@ public:
 #endif
         }
         // The halving ends on the last key not above `key`, which either is `key` or no key is.
-#if FRSR_ROARING_NODE_SCAN_AVX2
-        auto const wanted{ key };
-#else
         // The key as a whole register: left to the compiler, the extraction of the key from the probe is moved to each
         // use, as an operand of every compare of the halving, which makes each of its steps a cycle longer.
         std::common_type_t<chunk_type, std::uint32_t> wanted{ key };
         keep_in_register( wanted );
-#endif
         auto base  { index_type{ 0 } };
         auto length{ size_ };
         while ( length > 1 ) {
