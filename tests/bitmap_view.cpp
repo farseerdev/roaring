@@ -109,6 +109,22 @@ TEST( BitmapView, IterateEarlyExit ) {
     EXPECT_EQ( visited, 10u );
 }
 
+// A callable is taken as it is given: a temporary, a named one (whose state is then the caller's) or a const one.
+TEST( BitmapView, IterateTakesAnyCallable ) {
+    auto const bm{ make_populated<bitmap<std::uint32_t>>() };
+    bitmap_view const view{ bm };
+    std::uint64_t sum{ 0 };
+    EXPECT_TRUE( view.iterate( [ & ]( std::uint64_t const value ) { sum += value; return true; } ) );
+    std::uint64_t named_sum{ 0 };
+    auto named{ [ &named_sum, visited = 0U ]( std::uint64_t const value ) mutable { named_sum += value; ++visited; return true; } };
+    EXPECT_TRUE( view.iterate( named ) );
+    EXPECT_EQ( named_sum, sum );
+    std::uint64_t const_sum{ 0 };
+    auto const constant{ [ &const_sum ]( std::uint64_t const value ) { const_sum += value; return true; } };
+    EXPECT_TRUE( view.iterate( constant ) );
+    EXPECT_EQ( const_sum, sum );
+}
+
 TEST( BitmapView, EqualitySameInstantiation ) {
     auto const a{ make_populated<bitmap<std::uint32_t>>() };
     auto const b{ make_populated<bitmap<std::uint32_t>>() };

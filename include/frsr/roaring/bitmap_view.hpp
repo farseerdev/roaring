@@ -112,10 +112,11 @@ public:
     // the full set was visited.
     template <typename F>
     bool iterate( F && f ) const {
+        using callable = std::remove_reference_t<F>;
         return vt_->iterate(
             obj_,
-            []( value_type const value, void * const context ) { return ( *static_cast<F *>( context ) )( value ); },
-            &f
+            []( value_type const value, void * const context ) -> bool { return ( *static_cast<callable *>( context ) )( value ); },
+            const_cast<void *>( static_cast<void const *>( std::addressof( f ) ) )
         );
     }
 
