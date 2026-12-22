@@ -1922,18 +1922,6 @@ private:
         handle_type const & container
     ) noexcept;
 
-    [[nodiscard]] static constexpr std::size_t frozen_payload_alignment( frozen_chunk_index const & entry ) noexcept {
-        switch ( static_cast<frozen_container_kind>( entry.container_kind ) ) {
-            case frozen_container_kind::array:
-                return alignof( low_type );
-            case frozen_container_kind::run:
-                return alignof( typename run_container_type::run );
-            case frozen_container_kind::bitset:
-                return alignof( std::uint64_t );
-        }
-        return 0U;
-    }
-
     // The bytes of the rank block that follows a payload in a ranked image: a u16 per word of a bitset (the values in the
     // earlier words) and a u16 per run of a run container (the values in the earlier runs); none for an array, whose
     // position is its rank.
@@ -1974,23 +1962,25 @@ private:
         switch ( static_cast<frozen_container_kind>( entry.container_kind ) ) {
             case frozen_container_kind::array : return entry.payload_count == entry.cardinality;
             case frozen_container_kind::run   : return entry.payload_count != 0U && entry.payload_count <= entry.cardinality;   // a run holds a value at least
-            case frozen_container_kind::bitset: return entry.payload_count == layout_type::word_count;
+            case frozen_container_kind::bitset: return true;   // see frozen_payload_is_legal()
         }
         return false;
     }
 
-    [[nodiscard]] static constexpr std::size_t frozen_expected_payload_bytes(
-        frozen_chunk_index const & entry
-    ) noexcept {
+    // Whether an index entry describes a payload a container can have: aligned for its elements, with the bytes for its count,
+    // and of a count that is possible. A bitset is a whole block of words, and a chunk holds fewer runs than values, so that a
+    // run count fits 16 bits. validate() compares the counts with the cardinality.
+    [[nodiscard]] static constexpr bool frozen_payload_is_legal( frozen_chunk_index const & entry ) noexcept {
+        using run = typename run_container_type::run;
+        std::size_t const at   { entry.payload_offset };
+        std::size_t const bytes{ entry.payload_bytes };
+        std::size_t const count{ entry.payload_count };
         switch ( static_cast<frozen_container_kind>( entry.container_kind ) ) {
-            case frozen_container_kind::array:
-                return static_cast<std::size_t>( entry.payload_count ) * sizeof( low_type );
-            case frozen_container_kind::run:
-                return static_cast<std::size_t>( entry.payload_count ) * sizeof( typename run_container_type::run );
-            case frozen_container_kind::bitset:
-                return static_cast<std::size_t>( layout_type::word_count ) * sizeof( std::uint64_t );
+            case frozen_container_kind::array : return at % alignof( low_type      ) == 0 && bytes == count * sizeof( low_type );
+            case frozen_container_kind::run   : return at % alignof( run           ) == 0 && bytes == count * sizeof( run ) && count < layout_type::low_domain_size;
+            case frozen_container_kind::bitset: return at % alignof( std::uint64_t ) == 0 && bytes == count * sizeof( std::uint64_t ) && count == layout_type::word_count;
         }
-        return 0U;
+        return false;
     }
 
     // ---- portable (standard Roaring) format helpers; defined in serialization.hpp ----

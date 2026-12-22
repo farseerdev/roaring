@@ -456,6 +456,7 @@ public:
         std::uint32_t const cardinality
     ) noexcept {
         container_handle handle;
+        assert( ( kind != container_kind::bitset || count == Layout::word_count ) && "a bitset payload is a whole block of words" );
         handle.kind_        = kind;
         handle.count_       = count;
         handle.cardinality_ = cardinality;

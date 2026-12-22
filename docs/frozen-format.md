@@ -81,10 +81,9 @@ starts at or after the end of the previous chunk's rank block.
 ## Validation performed by `frozen_view_from` / `frozen_view_from_vm_vector`
 
 Rejects (returns a null view) on: short buffer, magic / key_bits / version
-mismatch, unsorted or duplicate chunk keys, chunk keys wider than the reading
-bitmap's chunk key type, misaligned or out-of-bounds
-payload offsets, payload_bytes not matching the kind-derived size, and
-Σ cardinality ≠ header value_count. A v2 image is also rejected for a key type wider than 32 bits, for `value_count`
+mismatch, unsorted or duplicate chunk keys, chunk keys past the last chunk of the key type, misaligned or out-of-bounds
+payload offsets, payload_bytes not matching the kind-derived size, a bitset whose `payload_count` is not `word_count`,
+a run chunk of as many runs as a chunk has values, and Σ cardinality ≠ header value_count. A v2 image is also rejected for a key type wider than 32 bits, for `value_count`
 of 2^32 or more (so that "absent" is never a valid rank), for a `base` that is not the running Σ cardinality, for a
 payload that starts before the previous chunk's rank block ends, and for a rank block that runs past the image.
 Per chunk, a v2 image is also rejected unless its counts agree: an array has `payload_count` equal to `cardinality`,

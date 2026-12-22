@@ -287,23 +287,16 @@ typename bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view b
         if ( !first_chunk && entry.chunk <= previous_chunk ) {
             return {};
         }
-        if ( entry.chunk > std::numeric_limits<chunk_type>::max() ) {
-            return {};  // narrowed to the chunk key type it would alias another chunk
-        }
         first_chunk = false;
         previous_chunk = entry.chunk;
 
-        auto const expected_alignment{ frozen_payload_alignment( entry ) };
-        if ( expected_alignment == 0U || ( entry.payload_offset % expected_alignment ) != 0U ) {
-            return {};
-        }
         if ( entry.payload_offset < payload_floor || entry.payload_offset > in.size() ) {
             return {};
         }
         if ( entry.payload_bytes > in.size() - entry.payload_offset ) {
             return {};
         }
-        if ( entry.payload_bytes != frozen_expected_payload_bytes( entry ) ) {
+        if ( !frozen_payload_is_legal( entry ) ) {
             return {};
         }
         auto rank_end{ std::uint64_t{ entry.payload_offset } + entry.payload_bytes };
@@ -320,6 +313,11 @@ typename bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view b
         image_end = std::max( image_end, rank_end );
         total_cardinality += entry.cardinality;
         any_empty |= ( entry.cardinality == 0 );
+    }
+    // The chunks ascend, so the last tells whether each is one of the key type: the keys of any other would come out as
+    // those of another chunk.
+    if ( previous_chunk > layout_type::chunk_key( std::numeric_limits<key_type>::max() ) ) {
+        return {};
     }
     // a chunk never holds an empty container
     if ( any_empty || total_cardinality != header->value_count ) {
