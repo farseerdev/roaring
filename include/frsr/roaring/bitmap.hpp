@@ -343,7 +343,7 @@ public:
     // A context belongs to the bitmap it was filled from. It holds the resolved slot
     // itself, as the reference caches its container, together with the chunk table's
     // generation at the time: any call that restructures the table (a chunk added or
-    // removed, a set operation, a swap) advances the generation, the context is then
+    // removed, a set operation, a swap, a move) advances the generation, the context is then
     // stale, and the next call locates the chunk again. The slot pointer and the cursor
     // are never dereferenced before the generation has been compared.
     struct bulk_context {
@@ -444,7 +444,8 @@ public:
 
     bitmap( bitmap const & ) noexcept( detail::allocation_failure_terminates ) = default;
 
-    bitmap( bitmap && ) noexcept = default;
+    // The moved-from bitmap is empty and can be used as a new one, and a bulk_context on it is stale.
+    bitmap( bitmap && other ) noexcept : bitmap{} { swap( other ); }
 
     bitmap & operator=( bitmap const & other ) noexcept( detail::allocation_failure_terminates ) {
         if ( this != &other ) [[likely]] {
@@ -454,7 +455,12 @@ public:
         return *this;
     }
 
-    bitmap & operator=( bitmap && ) noexcept = default;
+    // As the move construction; what this bitmap held is released here. Moving a bitmap into itself changes nothing.
+    bitmap & operator=( bitmap && other ) noexcept {
+        bitmap moved{ std::move( other ) };
+        swap( moved );
+        return *this;
+    }
 
     ~bitmap() = default;
 

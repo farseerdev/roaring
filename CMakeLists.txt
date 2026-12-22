@@ -518,6 +518,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/symmetric_difference.cpp
         tests/noexcept_policy.cpp
         tests/ranked_view.cpp
+        tests/bitmap_moves.cpp
         tests/bitmap_bounds.cpp
         tests/bitmap_iteration.cpp
         tests/in_place_allocation_failure.cpp
