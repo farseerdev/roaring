@@ -2822,6 +2822,19 @@ void FRSR_ROARING_BITMAP::apply_closed_range_operation( key_type const begin_val
 
     auto current{ begin_value };
     while ( true ) {
+        if constexpr ( detail::chunk_store<layout_type, CowPolicy>::wide ) {
+            // A removal visits the chunks held, not every chunk of the range, of which there can be 2^48.
+            if ( operation == detail::range_operation::remove ) {
+                auto const next{ chunks_.lower_bound( layout_type::chunk_key( current ) ) };
+                if ( next == chunks_.end() ) {
+                    return;
+                }
+                current = std::max( current, layout_type::compose( chunks_.key( next ), low_type{ 0 } ) );
+                if ( current > end_value ) {
+                    return;
+                }
+            }
+        }
         auto const chunk{ layout_type::chunk_key( current ) };
         auto const low_begin{ layout_type::low_key( current ) };
         auto const chunk_end_value{ layout_type::compose( chunk, std::numeric_limits<low_type>::max() ) };
@@ -2841,25 +2854,25 @@ void FRSR_ROARING_BITMAP::apply_chunk_range_operation( chunk_type const chunk, l
     auto at{ chunks_.lower_bound( chunk ) };
     if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
         if ( operation == detail::range_operation::remove ) { return; }
-        at = chunks_.insert( at, chunk, handle_type{} );
+        auto added{ detail::apply_range_to_container<layout_type, CowPolicy, RunSelectionPolicy>( handle_type{}, low_begin, low_end, operation, array_to_bitset_threshold ) };
+        if constexpr ( !uses_default_container_set ) {
+            added = optimize_container_for_policy( std::move( added ) );
+        }
+        auto const count{ static_cast<size_type>( detail::container_size( added ) ) };
+        chunks_.insert( at, chunk, std::move( added ) );   // counted once it is in: an insertion that fails adds nothing
+        size_ += count;
+        return;
     }
 
-    auto const previous_size{ detail::container_size( chunks_.slot( at ) ) };
     {
         auto & slot{ chunks_.slot( at ) };
+        size_reconciliation const counted{ size_, slot };   // a failed change of form leaves the runs with the range applied
         slot = detail::apply_range_to_container<layout_type, CowPolicy, RunSelectionPolicy>( std::move( slot ), low_begin, low_end, operation, array_to_bitset_threshold );
         if constexpr ( !uses_default_container_set ) {
             slot = optimize_container_for_policy( std::move( slot ) );
         }
     }
-    auto const updated_size{ detail::container_size( chunks_.slot( at ) ) };
-
-    if ( updated_size > previous_size ) {
-        size_ += updated_size - previous_size;
-    } else {
-        size_ -= previous_size - updated_size;
-    }
-    if ( updated_size == 0 ) {
+    if ( detail::container_size( chunks_.slot( at ) ) == 0 ) {
         chunks_.erase( at );
     }
 }

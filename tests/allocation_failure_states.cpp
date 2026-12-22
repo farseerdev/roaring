@@ -142,6 +142,32 @@ TYPED_TEST( AllocationFailureStates, AContainerChangesItsFormOrStaysAsItWas ) {
     self::check( scenarios );
 }
 
+TYPED_TEST( AllocationFailureStates, AClosedRangeIsAppliedToWholeContainers ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using all  = typename self::bitmaps;
+    using enum keeps;
+    auto const array { []( all & b ) { self::spread( b.target, 0, 300, 100 ); } };
+    auto const runs  { []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); b.target.optimize(); } };
+    auto const bitset{ []( all & b ) { self::spread( b.target, 0, 6'000, 10 ); } };
+    auto const nearly_full{ []( all & b ) { self::blocks( b.target, 0, 2'000, 19, 20 ); } };
+    typename self::scenario const scenarios[]{
+        { "add_closed_range, array",       array , []( all & b ) { b.target.add_closed_range( 10, 5'000 ); }, all_it_held },
+        { "add_closed_range, runs",        runs  , []( all & b ) { b.target.add_closed_range( 20'000, 20'100 ); }, all_it_held },
+        { "add_closed_range, bitset",      bitset, []( all & b ) { b.target.add_closed_range( 1'000, 50'000 ); }, all_it_held },
+        { "add_closed_range, new chunks",  array , []( all & b ) { b.target.add_closed_range( 5 * 65'536, 9 * 65'536 + 5 ); }, all_it_held },
+        { "remove_closed_range, array",    []( all & b ) { self::spread( b.target, 0, 3'000, 10 ); }, []( all & b ) { b.target.remove_closed_range( 1'000, 5'000 ); }, only_what_it_held },
+        { "remove_closed_range, runs",     runs  , []( all & b ) { b.target.remove_closed_range( 510, 520 ); }, only_what_it_held },
+        { "remove_closed_range, bitset",   bitset, []( all & b ) { b.target.remove_closed_range( 1'000, 50'000 ); }, only_what_it_held },
+        { "flip_closed_range, array",      array , []( all & b ) { b.target.flip_closed_range( 1'000, 5'000 ); }, neither },
+        { "flip_closed_range, runs",       runs  , []( all & b ) { b.target.flip_closed_range( 0, 70'000 ); }, neither },
+        // the 2,000 values that the bitset lacks in the range are what remains, as an array
+        { "flip_closed_range, bitset to array",     nearly_full, []( all & b ) { b.target.flip_closed_range( 0, 39'999 ); }, neither },
+        { "xor_with( key_range ), bitset to array", nearly_full, []( all & b ) { b.target.xor_with( fr::key_range::closed( 0, 39'999 ) ); }, neither },
+    };
+    self::check( scenarios );
+}
+
 TYPED_TEST( AllocationFailureStates, AUnionOfManyIsCounted ) {
     FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     using self = TestFixture;
@@ -267,6 +293,43 @@ TYPED_TEST( AllocationFailureStates, AContainerSurvivesAFailedAssignment ) {
     auto const held{ std::as_const( to ).as_array().values };
     EXPECT_TRUE( std::ranges::equal( std::span{ held.data(), held.size() }, threw ? few : many ) );
     EXPECT_FALSE( threw && to.shares_payload_with( from ) );
+}
+
+// A long table of a wide chunk key is held by a directory that is rebuilt narrower, or given up, as chunks go. That
+// only keeps lookups short: a removal goes through where there is no memory for it.
+// (Without inline payloads a flip, or a range that ends inside a chunk, allocates the container that it makes: the
+// range here takes whole chunks, and there is no flip.)
+TYPED_TEST( AllocationFailureStates, AChunkLeavesALongTableWithNoMemoryForItsDirectory ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    if constexpr ( sizeof( typename TypeParam::key_type ) == sizeof( std::uint32_t ) ) {
+        GTEST_SKIP() << "taking a chunk out of the table of 32-bit keys allocates nothing";
+    }
+    using self     = TestFixture;
+    using key_type = typename TypeParam::key_type;
+    constexpr key_type chunks{ 3'000 };
+    std::vector<key_type> all_but_ten;
+    for ( key_type chunk{ 0 }; chunk < chunks - 10; ++chunk ) { all_but_ten.push_back( chunk * 65'536 ); }
+    std::pair<char const *, std::function<void( TypeParam & )>> const removals[]{
+        { "remove",              []( TypeParam & b ) { for ( key_type chunk{ 0 }; chunk < chunks; ++chunk ) { std::ignore = b.remove( chunk * 65'536 ); } } },
+        { "remove_many_sorted",  [ & ]( TypeParam & b ) { b.remove_many_sorted( all_but_ten ); } },
+        { "remove_closed_range", []( TypeParam & b ) { b.remove_closed_range( 0, ( chunks - 10 ) * 65'536 - 1 ); } },
+    };
+    for ( auto const & [ name, removal ] : removals ) {
+        TypeParam bitmap;
+        TypeParam expected;
+        for ( key_type chunk{ 0 }; chunk < chunks; ++chunk ) {
+            std::ignore = bitmap  .add( chunk * 65'536 );
+            std::ignore = expected.add( chunk * 65'536 );
+        }
+        removal( expected );
+        {
+            alloc_fault::armed const armed{ 1 };
+            EXPECT_NO_THROW( removal( bitmap ) ) << name;
+        }
+        alloc_fault::counter = 0;
+        self::expect_valid( bitmap, name );
+        EXPECT_EQ( self::keys_of( bitmap ), self::keys_of( expected ) ) << name;
+    }
 }
 
 } // namespace

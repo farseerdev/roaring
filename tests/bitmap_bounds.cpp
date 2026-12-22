@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <string>
 #include <tuple>
@@ -296,6 +297,26 @@ TYPED_TEST( BitmapBounds, ContainerCountOfEveryChunkOf32Bits ) {
     }
     EXPECT_EQ( bitmap.container_count(), 65'536U );
     EXPECT_EQ( bitmap.statistics().container_count(), 65'536U );
+}
+
+// A range is removed from the chunks held: the ones it runs over without meeting any are not visited one by one.
+TEST( BitmapBoundsOf64Bits, ARemovalOfNearlyTheWholeKeySpaceEnds ) {
+    using Bitmap = bitmap_of<std::uint64_t, detail::cow_value_semantics>;
+    constexpr auto last_key{ std::numeric_limits<std::uint64_t>::max() };
+    Bitmap bitmap;
+    for ( std::uint64_t const key : { std::uint64_t{ 5 }, std::uint64_t{ 6 }, std::uint64_t{ 1 } << 40, last_key - 70'000, last_key - 1, last_key } ) {
+        ASSERT_TRUE( bitmap.add( key ) );
+    }
+    bitmap.remove_closed_range( 6, last_key - 1 );
+    EXPECT_EQ( bitmap.size(), 2U );
+    EXPECT_TRUE( bitmap.contains( 5 ) );
+    EXPECT_TRUE( bitmap.contains( last_key ) );
+    EXPECT_EQ( bitmap.validate(), nullptr );
+    bitmap.remove_closed_range( 6, last_key - 1 );
+    EXPECT_EQ( bitmap.size(), 2U );
+    bitmap.remove_closed_range( 0, last_key );
+    EXPECT_TRUE( bitmap.empty() );
+    EXPECT_EQ( bitmap.validate(), nullptr );
 }
 
 } // namespace

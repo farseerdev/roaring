@@ -330,6 +330,7 @@ public:
         std::swap( dir_lo_, other.dir_lo_ );
         std::swap( dir_shift_, other.dir_shift_ );
         std::swap( next_eval_, other.next_eval_ );
+        std::swap( over_pile_limit_, other.over_pile_limit_ );
     }
 
     // Gives back the spare capacity: a root leaf shrinks to the smallest size that holds its entries.
@@ -877,9 +878,11 @@ private:
     // Makes the directory fit an erase of the entry at `at`: narrowed or given up if it has become much
     // larger than the table needs, given up if the erase would pile too many leaves into a bucket (when
     // the leaf's last key falls into the bucket of leaves before it). False if it was given up.
+    // Both only keep lookups short, and an erase does not fail for want of memory for them: the directory stays, and
+    // the erase goes on in it, a bucket then holding more leaves than the limit where it was to be piled.
     bool prepare_erase( cursor const at ) {
         if ( dir_buckets_ > size_ + 2 * dir_table_slack ) {
-            if ( size_ <= DirectoryMinEntries / 2 || !adopt_directory( first_leaf() ) ) { abandon_directory(); }
+            if ( size_ <= DirectoryMinEntries / 2 || !adopt_directory_if_possible() ) { abandon_directory_if_possible(); }
             if ( dir_ == nullptr ) { return false; }
         }
         auto const leaf{ at.leaf_ };
@@ -887,11 +890,26 @@ private:
         if ( at.index_ + 1 == n && n > 1 ) {
             auto const now{ bucket_clamped( leaf[ n - 2 ] ) };
             if ( now != bucket_clamped( leaf[ n - 1 ] ) && pile_at( now ) >= dir_pile_limit ) {
-                abandon_directory();
-                return false;
+                abandon_directory_if_possible();
+                if ( dir_ == nullptr ) { return false; }
+                over_pile_limit_ = true;
             }
         }
         return true;
+    }
+    // adopt_directory() and abandon_directory() where running out of memory leaves what stands.
+    [[nodiscard]] bool adopt_directory_if_possible() noexcept {
+        try {
+            return adopt_directory( first_leaf() );
+        } catch ( std::bad_alloc const & ) {
+            return false;
+        }
+    }
+    void abandon_directory_if_possible() noexcept {
+        try {
+            abandon_directory();
+        } catch ( std::bad_alloc const & ) {
+        }
     }
 
     cursor erase_indexed( cursor const at );
@@ -963,6 +981,7 @@ private:
         dir_lo_          = other.dir_lo_;
         dir_shift_       = other.dir_shift_;
         next_eval_       = std::exchange( other.next_eval_, initial_next_eval );
+        over_pile_limit_ = other.over_pile_limit_;
     }
     [[nodiscard]] static std::size_t subtree_bytes( void const * const node, unsigned const level ) noexcept {
         if ( level == 0 ) {
@@ -1223,6 +1242,7 @@ private:
     // The flat directory that stands in for the inner levels (see "the leaf directory"). While it is
     // held, root_ is the first leaf and height_ is 1.
     std::uint8_t  dir_shift_      { 0 };
+    bool          over_pile_limit_{ false };    // an erase had no memory to give the directory up (prepare_erase)
     leaf_ptr *    dir_            { nullptr };
     key_t         dir_base_       { 0 };
     std::uint32_t dir_buckets_    { 0 };        // the capacity of the table

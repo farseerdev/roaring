@@ -504,6 +504,53 @@ TYPED_TEST(ChunkTreeTyped, AShrinkingTableDoesNotKeepAnOversizedDirectory) {
     expect_same( t, m );
 }
 
+// An erase gives a crowded directory up for the inner levels, and narrows one that has grown too large, only to keep
+// lookups short: with no memory for either it goes through in the directory that stands.
+TYPED_TEST(ChunkTreeTyped, AnEraseGoesThroughWithNoMemoryToChangeTheIndex) {
+    using tree = TypeParam;
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    constexpr std::uint64_t stride{ 1024 };
+    for ( std::uint64_t seed{ 1 }; seed <= 32; ++seed ) {
+        std::mt19937_64 rng{ seed };
+        auto const start{ stride * ( 500 + rng() % 2000 ) };
+        std::vector<std::uint64_t> dense;
+        for ( int i{ 0 }; i < 200; ++i ) { dense.push_back( start + rng() % ( 4 * stride ) ); }
+        // an evenly spread table, then `count` keys of a dense stretch inside it
+        auto const build{ [ & ]( tree & t, model & m, std::size_t const count ) {
+            for ( std::uint64_t k{ 0 }; k < 3000; ++k ) { t.push_back( stride * k, make( tag_for( stride * k ) ) ); m[ stride * k ] = tag_for( stride * k ); }
+            for ( std::size_t i{ 0 }; i < count; ++i ) { put( t, m, dense[ i ] ); }
+        } };
+        // as many of them as the table stays on the directory with
+        std::size_t fitting{ 0 };
+        {
+            tree t;
+            model m;
+            build( t, m, 0 );
+            ASSERT_TRUE( t.indexed() );
+            for ( ; fitting < dense.size(); ++fitting ) {
+                put( t, m, dense[ fitting ] );
+                if ( !t.indexed() ) { break; }
+            }
+        }
+        tree t;
+        model m;
+        build( t, m, fitting );
+        // the keys of the stretch and above it go from the top down, so leaves come to end inside crowded buckets
+        std::vector<std::uint64_t> doomed;
+        for ( auto it{ m.lower_bound( start ) }; it != m.end() && it->first < start + 32 * stride; ++it ) { doomed.push_back( it->first ); }
+        while ( !doomed.empty() ) {
+            {
+                alloc_fault::armed const armed{ 1 };
+                take( t, m, doomed.back() );
+            }
+            alloc_fault::counter = 0;
+            ASSERT_EQ( t.validate(), nullptr ) << t.validate() << ", seed " << seed;
+            doomed.pop_back();
+        }
+        expect_same( t, m );
+    }
+}
+
 // A table on the directory is read through its table and the leaf chain only, so any number of
 // threads may read it at once (the test is meant to run under ThreadSanitizer as well).
 TYPED_TEST(ChunkTreeTyped, ConcurrentReadersOfADirectoryTable) {

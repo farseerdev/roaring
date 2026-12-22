@@ -331,7 +331,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::validate_indexed() const noexcept 
         }
         counted += hd.size;
         previous = l;
-        if ( hd.size != 0 && pile_at( bucket_of( last_key( l ) ) ) > dir_pile_limit ) { return "too many leaves end in one bucket"; }
+        if ( hd.size != 0 && !over_pile_limit_ && pile_at( bucket_of( last_key( l ) ) ) > dir_pile_limit ) { return "too many leaves end in one bucket"; }
         if ( hd.size != 0 && l != max_leaf() && bucket_of( last_key( l ) ) >= dir_buckets_ ) { return "a leaf ends beyond the table"; }
     }
     if ( counted != size_ ) { return "the size differs from the number of entries"; }
@@ -379,6 +379,7 @@ auto chunk_tree<Handle, DirectoryMinEntries>::adopt_directory( leaf_ptr const fi
     dir_buckets_ = static_cast<std::uint32_t>( capacity );
     dir_lo_      = 0;
     dir_shift_   = static_cast<std::uint8_t>( shift );
+    over_pile_limit_ = false;
     root_        = first;
     height_      = 1;
     return true;
