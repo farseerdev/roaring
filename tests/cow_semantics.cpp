@@ -831,6 +831,39 @@ TEST( AtomicCowThreaded, WordBlocksKeptByAnEndedThreadAreReleased ) {
     // the other thread's blocks and everything it kept are gone: none of its blocks stays allocated
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load() + kept, live_before );
 }
+
+// A thread_local object made before the thread's first bitset outlives what the thread keeps for its bitsets: the
+// ones it holds are freed, and any it makes in its destructor are made and freed, without that.
+struct outlives_the_ring {
+    std::vector<handle_t<cow_atomic_refcount>> bitsets;
+    bool                                       makes_more{ false };
+    ~outlives_the_ring() {
+        bitsets.clear();
+        if ( makes_more ) {
+            add_zeroed_bitsets( bitsets, 3 );
+            bitsets.clear();
+        }
+    }
+};
+thread_local outlives_the_ring bitsets_until_the_end;
+
+TEST( AtomicCowThreaded, BitsetsThatOutliveTheKeptWordBlocksAreFreed ) {
+    for ( auto const makes_more : { false, true } ) {
+        SCOPED_TRACE( makes_more );
+        auto const live_before{ g_live_allocations.load() };
+        for ( int round{ 0 }; round < 20; ++round ) {
+            uncounted_scope const thread_bookkeeping;
+            std::thread thread{ [ makes_more ] {
+                bitsets_until_the_end.makes_more = makes_more;
+                add_zeroed_bitsets( bitsets_until_the_end.bitsets, 3 );
+                std::vector<handle_t<cow_atomic_refcount>> freed_before_the_end;
+                add_zeroed_bitsets( freed_before_the_end, 3 );
+            } };
+            thread.join();
+        }
+        FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
+    }
+}
 #endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
 } // anonymous namespace

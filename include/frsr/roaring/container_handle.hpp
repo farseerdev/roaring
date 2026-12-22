@@ -204,10 +204,13 @@ inline void release_word_block( void * const data ) noexcept {
 // after that goes straight to the allocator.
 template <std::size_t WordBytes, std::size_t RcPrefixBytes>
 struct spare_word_block {
+    // Set when the thread's ring has been destroyed. It is outside the ring, and has no destructor, so that it can
+    // still be read when a bitset is freed after that.
+    static inline thread_local bool gone{ false };
+
     void *        words[ spare_word_blocks ]{};
     std::uint32_t first{ 0 }; // the block freed longest ago: the next to be taken
     std::uint32_t count{ 0 };
-    bool          gone { false };
     [[nodiscard]] void * take() noexcept {
         auto * const data{ words[ first ] };
         first = ( first + 1 ) & ( spare_word_blocks - 1 );
@@ -837,12 +840,14 @@ private:
     // Out of line: a call is nothing next to the 8 KB it hands out, and its callers stay small.
     [[nodiscard, gnu::noinline]] static void * allocate_word_block() {
 #if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
-        if ( auto & spare{ spare_block<sizeof( word_array ), rc_prefix_bytes>() }; spare.count != 0 ) {
-            auto * const data{ static_cast<std::byte *>( spare.take() ) };
-            if constexpr ( CowPolicy::refcounted ) {
-                CowPolicy::rc_construct( data - rc_prefix_bytes );
+        if ( !spare_word_block<sizeof( word_array ), rc_prefix_bytes>::gone ) [[likely]] {
+            if ( auto & spare{ spare_block<sizeof( word_array ), rc_prefix_bytes>() }; spare.count != 0 ) {
+                auto * const data{ static_cast<std::byte *>( spare.take() ) };
+                if constexpr ( CowPolicy::refcounted ) {
+                    CowPolicy::rc_construct( data - rc_prefix_bytes );
+                }
+                return data;
             }
-            return data;
         }
 #endif
         auto const shape{ word_block<sizeof( word_array )>() };
@@ -932,9 +937,11 @@ private:
     // Out of line, as allocate_word_block is.
     [[gnu::noinline]] static void free_word_block( void * const data ) noexcept {
 #if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
-        if ( auto & spare{ spare_block<sizeof( word_array ), rc_prefix_bytes>() }; spare.count != spare_word_blocks && !spare.gone ) {
-            spare.keep( data );
-            return;
+        if ( !spare_word_block<sizeof( word_array ), rc_prefix_bytes>::gone ) [[likely]] {
+            if ( auto & spare{ spare_block<sizeof( word_array ), rc_prefix_bytes>() }; spare.count != spare_word_blocks ) {
+                spare.keep( data );
+                return;
+            }
         }
 #endif
         release_word_block<rc_prefix_bytes>( data );
