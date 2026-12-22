@@ -110,20 +110,30 @@ namespace frsr::roaring::detail {
 // failure leaves the cache null: the cold path is then re-entered on every
 // allocation, each falling back to the default heap (same fallback semantics
 // as before, failure case only).
+// A thread that allocates a payload after its holder is gone (from the destructor of another thread_local) gets it from the
+// default heap: the cached pointer is cleared with the heap, and `payload_heap_gone` keeps it from being asked for again.
+inline thread_local mi_heap_t * cached_payload_heap; // POD/zero-init: guard-free access
+inline thread_local bool        payload_heap_gone;
 [[nodiscard, gnu::cold, gnu::noinline]] inline mi_heap_t * create_payload_heap() noexcept {
     struct holder_t {
         mi_heap_t * const heap{ mi_heap_new() };
-        ~holder_t() noexcept { if ( heap ) { mi_heap_delete( heap ); } }
+        ~holder_t() noexcept {
+            cached_payload_heap = nullptr;
+            payload_heap_gone   = true;
+            if ( heap ) { mi_heap_delete( heap ); }
+        }
     };
+    if ( payload_heap_gone ) {
+        return nullptr;
+    }
     static thread_local holder_t const holder;
     return holder.heap;
 }
 [[nodiscard]] inline mi_heap_t * payload_heap() noexcept {
-    static thread_local mi_heap_t * cached; // POD/zero-init: guard-free access
-    if ( cached == nullptr ) [[unlikely]] {
-        cached = create_payload_heap();
+    if ( cached_payload_heap == nullptr ) [[unlikely]] {
+        cached_payload_heap = create_payload_heap();
     }
-    return cached;
+    return cached_payload_heap;
 }
 #elif FRSR_ROARING_HAS_MIMALLOC
 // FRSR_ROARING_ENABLE_PAYLOAD_HEAP=0: payloads come from the thread's default heap, as the reference's come from malloc.

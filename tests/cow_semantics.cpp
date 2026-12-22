@@ -866,4 +866,23 @@ TEST( AtomicCowThreaded, BitsetsThatOutliveTheKeptWordBlocksAreFreed ) {
 }
 #endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
 
+#if FRSR_ROARING_HAS_MIMALLOC && FRSR_ROARING_ENABLE_PAYLOAD_HEAP
+// The same for the heap the payloads of a thread come from: once it is deleted the thread's payloads come from the
+// default one.
+struct outlives_the_payload_heap {
+    std::atomic<bool> * default_heap{ nullptr };
+    ~outlives_the_payload_heap() { if ( default_heap != nullptr ) { default_heap->store( payload_heap() == nullptr ); } }
+};
+thread_local outlives_the_payload_heap asks_for_the_heap_at_the_end;
+
+TEST( PayloadHeap, IsNotUsedOnceItIsDeleted ) {
+    std::atomic<bool> default_heap{ false };
+    std::thread{ [ & ] {
+        asks_for_the_heap_at_the_end.default_heap = &default_heap;
+        EXPECT_NE( payload_heap(), nullptr );
+    } }.join();
+    EXPECT_TRUE( default_heap.load() );
+}
+#endif // FRSR_ROARING_HAS_MIMALLOC && FRSR_ROARING_ENABLE_PAYLOAD_HEAP
+
 } // anonymous namespace
