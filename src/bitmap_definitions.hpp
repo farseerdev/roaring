@@ -390,6 +390,7 @@ auto FRSR_ROARING_BITMAP::to_vector() const -> detail::heap_vector<key_type> {
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
+    assert( &scratch != this && &scratch != &other );
     if ( this == &other ) {
         scratch = *this;
         return;
@@ -1855,6 +1856,7 @@ void FRSR_ROARING_BITMAP::xor_same_key( detail::chunk_store<layout_type, CowPoli
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::xor_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
+    assert( &scratch != this && &scratch != &other );
     scratch.clear_keep_capacity();
     if ( this == &other ) {
         return;

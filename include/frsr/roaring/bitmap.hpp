@@ -1149,6 +1149,7 @@ public:
     // caller that hands it a fresh scratch bitmap lets the compiler drop the clearing of that scratch.
     [[ gnu::hot ]] void intersect_into( bitmap const & other, bitmap & scratch ) const noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
+        assert( &scratch != this && &scratch != &other );
         if ( this == &other ) {
             scratch = *this;
             return;
