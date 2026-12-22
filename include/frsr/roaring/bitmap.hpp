@@ -1318,8 +1318,11 @@ public:
     // fails the bitmap is valid and holds the union of the operands folded so far, and possibly part of the next.
     [[ gnu::hot ]] void or_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates );
 
+    // or_many_in_place with the largest operands first. The span is reordered; null entries are skipped (they end up
+    // after the operands).
     [[ gnu::hot ]] void or_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates );
 
+    // or_many_sorted_in_place under the name the reference gives its heap-driven form.
     void or_many_heap_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates );
 
     // ---- exclusive-or (symmetric difference) --------------------------------------------------------------
@@ -1407,6 +1410,8 @@ public:
 
     [[nodiscard]] static bitmap xor_many( std::span<bitmap const * const> const operands ) noexcept( detail::allocation_failure_terminates );
 
+    // `this &= *others[ 0 ] &= ...` with the smallest operands first. The span is reordered; null entries are skipped
+    // (they end up after the operands).
     [[ gnu::hot ]] void and_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates );
 
     // ---- n-way AND ------------------------------------------------------------------------------

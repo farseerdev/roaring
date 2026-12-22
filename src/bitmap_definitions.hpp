@@ -1790,10 +1790,11 @@ void FRSR_ROARING_BITMAP::or_many_in_place( std::span<bitmap const * const> cons
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::or_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
-    std::ranges::sort( others, []( bitmap const * const lhs, bitmap const * const rhs ) {
+    auto const held{ std::ranges::partition( others, []( bitmap const * const other ) { return other != nullptr; } ).begin() };
+    std::ranges::sort( others.begin(), held, []( bitmap const * const lhs, bitmap const * const rhs ) {
         return lhs->data_byte_size() > rhs->data_byte_size();
     } );
-    or_many_in_place( { others.data(), others.size() } );
+    or_many_in_place( { others.begin(), held } );
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
@@ -2119,15 +2120,14 @@ auto FRSR_ROARING_BITMAP::xor_many( std::span<bitmap const * const> const operan
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::and_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
-    std::ranges::sort( others, []( bitmap const * const lhs, bitmap const * const rhs ) {
+    auto const held{ std::ranges::partition( others, []( bitmap const * const other ) { return other != nullptr; } ).begin() };
+    std::ranges::sort( others.begin(), held, []( bitmap const * const lhs, bitmap const * const rhs ) {
         return lhs->data_byte_size() < rhs->data_byte_size();
     } );
-    for ( auto const other : others ) {
-        if ( other != nullptr ) {
-            *this &= *other;
-            if ( empty() ) {
-                return;
-            }
+    for ( auto const other : std::span{ others.begin(), held } ) {
+        *this &= *other;
+        if ( empty() ) {
+            return;
         }
     }
 }

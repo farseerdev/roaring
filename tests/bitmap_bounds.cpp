@@ -319,4 +319,29 @@ TEST( BitmapBoundsOf64Bits, ARemovalOfNearlyTheWholeKeySpaceEnds ) {
     EXPECT_EQ( bitmap.validate(), nullptr );
 }
 
+// The operand lists of the many-operand forms may hold nulls, which stand for no operand.
+TYPED_TEST( BitmapBounds, NullOperandsAreSkipped ) {
+    auto const base  { make_bitmap<TypeParam>( { 1, 2, 3, 70'000 } ) };
+    auto const large { make_bitmap<TypeParam>( span_of( 0, 300 ) ) };
+    auto const small { make_bitmap<TypeParam>( { 2, 3, 70'000 } ) };
+    std::vector<TypeParam const *> const operands{ nullptr, &small, nullptr, &large, nullptr };
+    auto united{ base };
+    auto list{ operands };
+    united.or_many_sorted_in_place( list );
+    EXPECT_TRUE( united == make_bitmap<TypeParam>( [] { auto values{ span_of( 0, 300 ) }; values.push_back( 70'000 ); return values; }() ) );
+    EXPECT_EQ( std::ranges::count( list, nullptr ), 3 );
+    list = operands;
+    united = base;
+    united.or_many_heap_in_place( list );
+    EXPECT_EQ( united.size(), 302U );
+    auto common{ base };
+    list = operands;
+    common.and_many_sorted_in_place( list );
+    EXPECT_TRUE( common == make_bitmap<TypeParam>( { 2, 3 } ) );
+    std::vector<TypeParam const *> nulls{ nullptr, nullptr };
+    common.and_many_sorted_in_place( nulls );
+    common.or_many_sorted_in_place( nulls );
+    EXPECT_EQ( common.size(), 2U );
+}
+
 } // namespace
