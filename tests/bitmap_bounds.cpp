@@ -289,4 +289,13 @@ TYPED_TEST( BitmapBounds, EmptyBitmapHasNoIntersection ) {
     EXPECT_TRUE( empty.empty() );
 }
 
+TYPED_TEST( BitmapBounds, ContainerCountOfEveryChunkOf32Bits ) {
+    TypeParam bitmap;
+    for ( std::uint64_t chunk{ 0 }; chunk < 65'536; ++chunk ) {
+        std::ignore = bitmap.add( static_cast<typename TypeParam::key_type>( chunk * chunk_span ) );
+    }
+    EXPECT_EQ( bitmap.container_count(), 65'536U );
+    EXPECT_EQ( bitmap.statistics().container_count(), 65'536U );
+}
+
 } // namespace

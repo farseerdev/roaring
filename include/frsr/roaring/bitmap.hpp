@@ -516,9 +516,6 @@ public:
     // a bitmap of up to eight chunks. Constant time for the flat (16-bit key) table; a wide-key bitmap
     // has no random access to its chunks and answers with data_byte_size().
     [[nodiscard]] size_type estimated_data_byte_size() const noexcept;
-    [[nodiscard]] std::uint16_t container_count() const noexcept {
-        return static_cast<std::uint16_t>( chunks_.size() );
-    }
     // Checks the structural invariants the set operations and the portable format rely on, and returns a
     // short description of the first one that does not hold, or nullptr when they all do. The portable
     // format tells an array from a bitset by cardinality alone, so an array above the array limit is not a
