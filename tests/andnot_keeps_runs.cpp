@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <iterator>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <span>
 #include <string>
@@ -303,8 +304,13 @@ TYPED_TEST( AndnotKeepsRuns, a_bitset_leaving_scattered_values_makes_a_bitset ) 
 // words it leaves to the receiver (surrounded by words it holds whole).
 TYPED_TEST( AndnotKeepsRuns, a_bitset_with_a_stretch_of_whole_words_of_any_length ) {
     for ( bool const held_stretch : { true, false } ) {
-        for ( std::uint32_t const first_word : { 1U, 2U, 3U, 5U, 8U, 13U, 300U } ) {
-            for ( std::uint32_t length{ 0 }; length <= 40U; ++length ) {
+        // every start within a 64-byte line, two starts further on, and (0) a stretch ending at the receiver's last whole word
+        for ( std::uint32_t const start : { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 13U, 300U } ) {
+            std::vector<std::uint32_t> lengths( 41 );
+            std::iota( lengths.begin(), lengths.end(), 0U );
+            lengths.insert( lengths.end(), { 47U, 48U, 49U, 55U, 56U, 57U, 63U, 64U, 65U, 71U, 72U, 73U, 88U, 89U, 104U, 105U, 136U, 137U, 300U } );
+            for ( std::uint32_t const length : lengths ) {
+                auto const first_word{ start != 0 ? start : run_end / 64U - length };
                 for ( std::uint32_t const lead : { 0U, 31U } ) {
                     for ( std::uint32_t const trail : { 0U, 31U } ) {
                         members stretch( chunk_size );
