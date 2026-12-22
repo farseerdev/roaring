@@ -119,6 +119,22 @@ TEST( FrozenImageLimits, ARunForEveryValueOfTheChunkIsRefused ) {
     EXPECT_TRUE( static_cast<bool>( image_of_runs<Bitmap>( runs ).view() ) );
 }
 
+// Loading does not look at the runs themselves: validate() does. Until it has, a walk over a run that ends before it
+// begins gives keys of no meaning, but no more of them than a chunk holds.
+TEST( FrozenImageLimits, AWalkOverAReversedRunEnds ) {
+    using Bitmap = bitmap_of<std::uint64_t>;
+    auto const image{ image_of_runs<Bitmap>( { { 100, 199 }, { 300, 290 } } ) };
+    ASSERT_TRUE( static_cast<bool>( image.view() ) );
+    Bitmap borrowed;
+    image.view().borrow_into( borrowed );
+    EXPECT_STREQ( borrowed.validate(), "a run ends before it begins" );
+    std::size_t visited{ 0 };
+    borrowed.for_each( [ &visited ]( std::uint64_t ) {
+        if ( ++visited > 1'000'000 ) { throw std::length_error{ "the walk does not end" }; }
+    } );
+    EXPECT_LE( visited, 2U * 65'536 );
+}
+
 // Runs that touch should have been one run: no operation leaves them, so that no operation has to expect them. The first,
 // a middle and the last run of a list, up to the last value of the chunk.
 template <typename Bitmap>

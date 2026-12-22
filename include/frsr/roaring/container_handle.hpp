@@ -1716,7 +1716,7 @@ public:
         using key_type = typename Layout::key_type;
         for ( auto const & current : runs ) {
             auto const first { static_cast<key_type>( base + current.begin ) };
-            auto const length{ static_cast<key_type>( current.end - current.begin ) };
+            auto const length{ static_cast<typename Layout::low_type>( current.end - current.begin ) };   // of 16 bits, also for a run of a damaged image that ends before it begins
             for ( key_type step{}; ; ++step ) {
                 f( static_cast<key_type>( first + step ) );
                 if ( step == length ) {
