@@ -298,7 +298,8 @@ private:
         // fresh result of every materializing operator arrives here empty.
         if ( live_.size() != 0 ) {
             if constexpr ( wide ) {
-                retired_.reserve( live_.size() );
+                // Payloads the pool cannot get the room for are freed.
+                try { retired_.reserve( live_.size() ); } catch ( std::bad_alloc const & ) { live_.destroy_all(); }
                 for ( auto & slot : live_.slots() ) {
                     retired_.push_back( chunk_type{}, std::move( slot ) );
                 }

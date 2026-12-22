@@ -295,6 +295,25 @@ TYPED_TEST( AllocationFailureStates, AContainerSurvivesAFailedAssignment ) {
     EXPECT_FALSE( threw && to.shares_payload_with( from ) );
 }
 
+// Clearing a bitmap allocates nothing it cannot do without: when the pool has no room for the payloads they are freed.
+TYPED_TEST( AllocationFailureStates, ClearingNeverFails ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    typename self::bitmaps b;
+    for ( typename TypeParam::key_type chunk{ 0 }; chunk < 20; ++chunk ) { self::spread( b.target, chunk, 300, 7 ); }
+    {
+        alloc_fault::counter = 0;
+        alloc_fault::armed const armed{ 1 };
+        b.target.clear_keep_capacity();
+    }
+    alloc_fault::counter = 0;
+    EXPECT_TRUE( b.target.empty() );
+    EXPECT_EQ( b.target.validate(), nullptr );
+    self::spread( b.target, 3, 300, 7 );
+    self::expect_valid( b.target, "a bitmap filled again" );
+    EXPECT_EQ( b.target.size(), 300U );
+}
+
 // A long table of a wide chunk key is held by a directory that is rebuilt narrower, or given up, as chunks go. That
 // only keeps lookups short: a removal goes through where there is no memory for it.
 // (Without inline payloads a flip, or a range that ends inside a chunk, allocates the container that it makes: the
