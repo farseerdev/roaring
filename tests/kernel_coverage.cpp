@@ -11,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <bitset>
+#include <initializer_list>
 #include <map>
 #include <random>
 #include <set>
@@ -778,6 +779,29 @@ TEST( KernelCoverage, Uint64ToVectorOfSparseIntersection ) {
     auto const values{ even_and_last.to_vector() };
     ASSERT_EQ( values.size(), 1U );
     EXPECT_EQ( values[ 0 ], base + 65535 );
+}
+
+// A block whose values lie in its first words: the stretch of nonzero words ends inside the first eight, at them, inside
+// the next eight, at sixteen or past it, with or without a value far behind it.
+TEST( KernelCoverage, BitsetExtractionLeadingWords ) {
+    if ( !detail::have_x86_v4() ) {
+        GTEST_SKIP() << "no AVX-512 VBMI2";
+    }
+    for ( std::size_t const leading : std::initializer_list<std::size_t>{ 7, 8, 9, 15, 16, 17, 24 } ) {
+        for ( bool const far_value : { false, true } ) {
+            block_words words{};
+            for ( std::size_t i{ 0 }; i < leading; ++i ) {
+                words[ i ] = ( std::uint64_t{ 1 } << ( i % 64 ) ) | ( std::uint64_t{ 1 } << 63U );
+            }
+            if ( far_value ) {
+                words[ 900 ] = 1U;
+            }
+            for ( std::size_t const n : std::initializer_list<std::size_t>{ 1024, 24, 16, 12, 8 } ) {
+                SCOPED_TRACE( ::testing::Message() << "leading " << leading << " far " << far_value << " n " << n );
+                expect_setbits_extracted( words, n );
+            }
+        }
+    }
 }
 
 TEST( KernelCoverage, BitsetExtractionSparse ) {
