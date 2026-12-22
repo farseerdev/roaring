@@ -40,8 +40,8 @@ namespace detail {
 
 template <typename T>
 inline constexpr bool is_frsr_bitmap{ false };
-template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy>
-inline constexpr bool is_frsr_bitmap<bitmap<Key, ContainerSet, CowPolicy>>{ true };
+template <std::unsigned_integral Key, typename ContainerSet, typename CowPolicy, typename RunSelectionPolicy>
+inline constexpr bool is_frsr_bitmap<bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>>{ true };
 
 } // namespace detail
 

@@ -84,6 +84,12 @@ void expect_query_parity() {
 TEST( BitmapView, QueryParityU16 ) { expect_query_parity<bitmap<std::uint16_t>>(); }
 TEST( BitmapView, QueryParityU32 ) { expect_query_parity<bitmap<std::uint32_t>>(); }
 TEST( BitmapView, QueryParityU64 ) { expect_query_parity<bitmap<std::uint64_t>>(); }
+TEST( BitmapView, QueryParityLazyRunSelection ) {
+    expect_query_parity<bitmap<
+        std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>,
+        frsr::roaring::detail::cow_atomic_refcount, frsr::roaring::detail::run_selection_lazy
+    >>();
+}
 
 TEST( BitmapView, OutOfDomainValuesAreNotMembers ) {
     bitmap<std::uint16_t> bm;
