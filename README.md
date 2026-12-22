@@ -223,8 +223,16 @@ The library honours the toolchain's link-time optimization: set `CMAKE_INTERPROC
 link it, and calls into it inline across the boundary.
 
 The options that change the compiled code (`FRSR_ROARING_NO_SBO`, `FRSR_ROARING_COMBINE_STATS`, the
-allocation policy, psi::vm containers and file-mapped serialization) must be the same in the library and in
-the program. A program built with other settings fails to link instead of running mismatched code.
+allocation policy, psi::vm containers and file-mapped serialization, `FRSR_ROARING_HAS_MIMALLOC`, the table sharing
+knobs, the machinery switches, `FRSR_ROARING_SPARE_WORD_BLOCKS`, `FRSR_ROARING_PAYLOAD_ALLOC_STATS` and
+`FRSR_ROARING_TEST_SHARE_EVERY_TABLE`) must be the same in the library and in the program. A program built with
+other settings fails to link instead of running mismatched code: the missing symbol is
+`frsr::roaring::detail::library_configuration<...>::witness`.
+
+`FRSR_ROARING_HAS_MIMALLOC` (1: the payloads come from mimalloc) follows `PSI_VM_HAS_MIMALLOC`, which psi::vm defines
+for the targets that link it. The library links psi::vm only for file-mapped serialization, so a program that links a
+psi::vm with mimalloc of its own sets the CMake cache variable `FRSR_ROARING_HAS_MIMALLOC` to 1 or 0, which gives
+the library and everything that links it the same value.
 
 ## Design constraints
 

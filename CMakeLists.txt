@@ -220,6 +220,12 @@ if(FRSR_ROARING_TEST_SHARE_EVERY_TABLE)
     target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_TEST_SHARE_EVERY_TABLE=1)
 endif()
 
+# Whether the payloads come from mimalloc (README, "Compiled library"). Empty: as psi::vm says to the targets that link it.
+set(FRSR_ROARING_HAS_MIMALLOC "" CACHE STRING "Allocate the container payloads with mimalloc: 1, 0, or empty to follow psi::vm")
+if(NOT "${FRSR_ROARING_HAS_MIMALLOC}" STREQUAL "")
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_HAS_MIMALLOC=${FRSR_ROARING_HAS_MIMALLOC})
+endif()
+
 # The knobs of chunk-table sharing (include/frsr/roaring/table_sharing_policy.hpp says what each trades). Empty keeps
 # the header's default. They change the compiled bitmaps, so they are a usage requirement of the library.
 foreach(_knob TABLE_SHARING TABLE_SHARING_SMALL_CAPACITY TABLE_SHARING_UNION_CHECKS_FIRST TABLE_SHARING_SUBTRACT_CHECKS_FIRST
@@ -556,6 +562,21 @@ if(FRSR_ROARING_BUILD_TESTS)
     )
     frsr_roaring_cxx_standard(frsr_roaring_consumer_tests)
     gtest_discover_tests(frsr_roaring_consumer_tests)
+
+    # Programs built with other settings than the library: each has to fail to link, for want of the library's witness
+    # (library_configuration.hpp), which the linker has to name. Number 0 changes nothing and links.
+    foreach(_mismatch RANGE 0 5)
+        add_executable(frsr_roaring_mismatch_${_mismatch} EXCLUDE_FROM_ALL tests/configuration_mismatch.cpp)
+        target_link_libraries(frsr_roaring_mismatch_${_mismatch} PRIVATE frsr_roaring)
+        frsr_roaring_cxx_standard(frsr_roaring_mismatch_${_mismatch})
+        target_compile_definitions(frsr_roaring_mismatch_${_mismatch} PRIVATE FRSR_TESTS_MISMATCH=${_mismatch})
+        add_test(NAME frsr_roaring_mismatch_${_mismatch}
+            COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}" --config $<CONFIG> --target frsr_roaring_mismatch_${_mismatch})
+        set_tests_properties(frsr_roaring_mismatch_${_mismatch} PROPERTIES RESOURCE_LOCK frsr_roaring_build)
+        if(_mismatch GREATER 0)
+            set_tests_properties(frsr_roaring_mismatch_${_mismatch} PROPERTIES PASS_REGULAR_EXPRESSION "([Uu]ndefined|unresolved external).*library_configuration<.*>::witness")
+        endif()
+    endforeach()
 
     # The exception specifications under an allocation policy in which a failed allocation cannot be observed as an
     # exception: compiled (the static_asserts are the test), never linked, since the policy changes the
