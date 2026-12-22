@@ -1055,6 +1055,46 @@ TEST( ArrayMinusRuns, array_and_run_set ) { array_minus_runs_trials<array_run_bi
 TEST( ArrayMinusRuns, sixteen_bit_keys ) { array_minus_runs_trials<bitmap<std::uint16_t>>( 0xA2203 ); }
 TEST( ArrayMinusRuns, eight_bit_keys ) { array_minus_runs_trials<bitmap<std::uint8_t>>( 0xA2204 ); }
 
+// Many short runs minus a few cuts: the runs below the first cut and above the last are copied whole, at every key width.
+template <typename Bitmap>
+void many_runs_minus_few_case() {
+    using key_t = typename Bitmap::key_type;
+    constexpr std::uint32_t domain{ std::numeric_limits<key_t>::digits == 8 ? 256U : 65'536U };
+    auto const runs_of{ []( std::vector<key_t> const & values ) {
+        Bitmap result;
+        result.add_many_sorted( { values.data(), values.size() } );
+        result.optimize_run_shaped( 1 );
+        return result;
+    } };
+    std::vector<key_t> left_values;
+    for ( std::uint32_t begin{ 0 }; begin < domain; begin += 8 ) {
+        for ( std::uint32_t i{ 0 }; i < 5; ++i ) { left_values.push_back( static_cast<key_t>( begin + i ) ); }
+    }
+    auto const left{ runs_of( left_values ) };
+    ASSERT_EQ( left.statistics().run_containers, 1U );
+    auto const middle{ domain / 2U };
+    for ( auto const & [ first, last ] : { std::pair{ middle + 2U, middle + 2U }, std::pair{ middle, middle + 20U }, std::pair{ 0U, 2U }, std::pair{ domain - 1U, domain - 1U }, std::pair{ domain - 6U, domain - 1U } } ) {
+        SCOPED_TRACE( ::testing::Message() << first << ".." << last );
+        std::vector<key_t> cut;
+        for ( auto value{ first }; value <= last; ++value ) { cut.push_back( static_cast<key_t>( value ) ); }
+        auto const right{ runs_of( cut ) };
+        ASSERT_EQ( right.statistics().run_containers, 1U );
+        std::vector<key_t> expected;
+        std::ranges::set_difference( left_values, cut, std::back_inserter( expected ) );
+        auto const difference{ left - right };
+        EXPECT_EQ( difference.validate(), nullptr );
+        EXPECT_TRUE( std::ranges::equal( difference.to_vector(), expected ) );
+        auto in_place{ left };
+        in_place -= right;
+        EXPECT_EQ( in_place.validate(), nullptr );
+        EXPECT_TRUE( std::ranges::equal( in_place.to_vector(), expected ) );
+        EXPECT_TRUE( std::ranges::equal( left.to_vector(), left_values ) ) << "the other holder";
+    }
+}
+TEST( ManyRunsMinusFew, eight_bit_keys )     { many_runs_minus_few_case<bitmap<std::uint8_t >>(); }
+TEST( ManyRunsMinusFew, sixteen_bit_keys )   { many_runs_minus_few_case<bitmap<std::uint16_t>>(); }
+TEST( ManyRunsMinusFew, sixty_four_bit_keys ){ many_runs_minus_few_case<bitmap<std::uint64_t>>(); }
+
 // ---- an array against a long run list: values that skip from none to hundreds of runs --------------------------
 // A short run every `period` values over the whole chunk, the last one ending a few values before the chunk's end, and
 // a sparse array whose consecutive values lie zero to a few hundred runs apart: before, inside and after a run, a
