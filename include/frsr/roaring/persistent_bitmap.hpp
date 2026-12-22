@@ -48,9 +48,11 @@ public:
 
     // Writes `source` to `file_name` in the frozen format (creating or
     // truncating it), through a file mapping — the same bytes open() borrows.
-    // `options.ranked` stores the rank data too (see ranked_view.hpp); open() accepts both.
-    [[nodiscard]] static bool store( auto const * const file_name, bitmap_type const & source, frozen_options const options = {} ) {
-        typename bitmap_type::serialized_byte_vector out;
+    // `options.ranked` stores the rank data too (see ranked_view.hpp); open() accepts both. The image does not depend on
+    // the copy-on-write and run selection policies, so a bitmap with any of them (a rank_table_bitmap, say) is accepted.
+    template <typename CowPolicy, typename RunSelectionPolicy>
+    [[nodiscard]] static bool store( auto const * const file_name, bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy> const & source, frozen_options const options = {} ) {
+        typename bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::serialized_byte_vector out;
         if ( !out.map_file( file_name, psi::vm::flags::named_object_construction_policy::create_new_or_truncate_existing ).succeeded() ) {
             return false;
         }

@@ -415,6 +415,15 @@ TEST( FrsrRoaringRanked, PersistentBitmapKeepsTheRanks ) {
         EXPECT_FALSE( table_view::from( opened->frozen() ) );
         EXPECT_EQ( ( *opened )->size(), table.size() );
     }
+    // the type of bitmap that ranked tables are best built with
+    rank_table_bitmap<std::uint32_t> without_runs;
+    without_runs.add_many( std::vector<std::uint32_t>( ids.begin(), ids.end() ) );
+    ASSERT_TRUE( ( persistent_bitmap<std::uint32_t>::store( file_name.c_str(), without_runs, { .ranked = true } ) ) );
+    {
+        auto opened{ persistent_bitmap<std::uint32_t>::open( file_name.c_str() ) };
+        ASSERT_TRUE( opened.has_value() );
+        expect_matches_oracle( table_view::from( opened->frozen() ), std::vector<std::uint32_t>( ids.begin(), ids.end() ), "mapped, without runs" );
+    }
     std::remove( file_name.c_str() );
 }
 
