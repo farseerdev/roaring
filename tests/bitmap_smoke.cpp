@@ -735,6 +735,54 @@ TEST(FrsrRoaringSmoke, ArrayIntoBitsetScatterAgreesAcrossBothDensityRegimes) {
     }
 }
 
+// The word-grouped scatter takes the values of one word in strides of eight and four and the rest one at a time.
+// Every number of values of one word from 1 to 32 is put where it ends at the word's last bit, with the next word full, and
+// where it ends the array, for the fold and for the counting union.
+TEST(FrsrRoaringSmoke, ArrayIntoBitsetScatterTakesEveryNumberOfValuesAWordHolds) {
+    // Enough values for a bitset, all of them far above the operand's words: a bit set in the wrong place there shows.
+    std::vector<std::uint32_t> seed;
+    for ( std::uint32_t i{ 0U }; i < 5'000U; ++i ) { seed.push_back( 30'000U + i * 2U ); }
+    TestBitmap const base{ seed };
+
+    // The operand's values are two apart, so that it stays an array: adjacent values would be stored as runs.
+    auto const bit_of_nth{ []( std::uint32_t const n ) { return n * 2U; } };
+    constexpr std::uint32_t most_a_word_holds{ 32U };
+
+    for ( std::uint32_t held{ 1U }; held <= most_a_word_holds; ++held ) {
+        std::vector<std::uint32_t> operand;
+        auto const add{ [ & ]( std::uint32_t const word, std::uint32_t const first_bit, std::uint32_t const count ) {
+            for ( std::uint32_t i{ 0U }; i < count; ++i ) { operand.push_back( word * 64U + first_bit + bit_of_nth( i ) ); }
+        } };
+        add( 0U, 0U, most_a_word_holds );
+        add( 1U, 0U, most_a_word_holds );
+        add( 3U, 63U - bit_of_nth( held - 1U ), held ); // ends at the last bit of its word
+        add( 4U, 0U, most_a_word_holds );
+        add( 6U, 0U, held );                            // ends the array
+
+        std::vector<std::uint32_t> expected;
+        std::ranges::set_union( operand, seed, std::back_inserter( expected ) );
+
+        // The bitmap is built with one value more after the last, which is then removed: the value stays in the storage
+        // behind the array's end, where a stride that passes the end by one takes it.
+        auto const one_more{ 6U * 64U + bit_of_nth( held ) };
+        operand.push_back( one_more );
+        TestBitmap values{ operand };
+        ASSERT_TRUE( values.remove( one_more ) );
+        ASSERT_EQ( values.statistics().array_containers, 1U ) << held;
+
+        TestBitmap folded;
+        folded.bulk_or_intermediate( base );
+        folded.bulk_or_intermediate( values );
+        folded.bulk_or_repair_after_lazy();
+        EXPECT_EQ( folded.to_vector(), expected ) << held;
+
+        TestBitmap counted{ seed };
+        counted |= values;
+        EXPECT_EQ( counted.to_vector(), expected ) << held;
+        EXPECT_EQ( counted.size(), expected.size() ) << held;
+    }
+}
+
 // The bulk-union accumulator holds a bitset whose count is stale until the fold is repaired. An eager
 // in-place operation that meets it first adjusts the count by the bits it changes, so it must count the
 // words first: otherwise the header turns exact with a wrong value, and the repair that follows trusts it.

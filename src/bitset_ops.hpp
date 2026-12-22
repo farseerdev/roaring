@@ -3,6 +3,7 @@
 #include <frsr/roaring/containers.hpp>
 #include <frsr/roaring/hw_info.hpp>
 #include <frsr/roaring/popcount_words.hpp>
+#include <frsr/roaring/sorted_search.hpp>
 
 #if defined( __x86_64__ ) || defined( _M_X64 )
 #include <immintrin.h>
@@ -1486,7 +1487,7 @@ template <typename Low>
     static_assert( sizeof( Low ) <= sizeof( unsigned ) );
     unsigned value{ loaded };
 #if defined( __GNUC__ ) && !defined( __clang__ ) && defined( __x86_64__ )
-    __asm__( "" : "+r"( value ) );
+    keep_in_register( value );
 #endif
     return value;
 }
@@ -1496,10 +1497,8 @@ template <typename Low>
 // trip whenever consecutive values land in the SAME word — worst case a
 // contiguous run, which hits one word 64 times in a row. Grouping them into a
 // register-held mask makes that one store per word instead of 64, at the price of
-// a data-dependent inner exit that mispredicts once the groups get short.
-// Grouped wins from 64 values a word (2.6x at 2048 values) down to 8; at 4 values a
-// word (4096 values spread over a chunk) the groups are short enough that the plain
-// scatter takes 40% fewer instructions and a quarter less time.
+// a data-dependent inner exit that mispredicts once the groups get short, where
+// the plain scatter is the faster one.
 inline constexpr std::size_t kScatterGroupingSpanRatio{ 8 };
 
 // In-place scatter of an array into a bitset: set each array value's bit in
@@ -1552,19 +1551,38 @@ template <bool Lazy, typename Layout, typename CowPolicy = cow_value_semantics>
     if ( span <= kScatterGroupingSpanRatio * count ) {
         auto const * next{ values };
         auto const * const end{ values + count };
+        // The bit of one value of a stride. On AArch64 the value is kept in a register: Clang otherwise makes vector code
+        // of a stride there, which runs at less than half the speed of a loop taking one value a turn.
+        auto const bit_of{ [] [[ gnu::always_inline ]] ( auto const loaded ) {
+            auto value{ whole_register( loaded ) };
+#if defined( __aarch64__ )
+            keep_in_register( value );
+#endif
+            return std::uint64_t{ 1 } << ( value & 63U );
+        } };
+        // The values of a word are taken eight and then four at a time, and only what is left of it one at a time.
+        // A loop that takes one value a turn is so short that its speed depends on where it lies in memory: at some
+        // addresses the front end supplies too few instructions a cycle. Nothing aligns a loop in a cold function.
         do {
-            auto          value{ whole_register( *next ) };
-            auto const    word_index{ std::size_t{ value >> 6U } };
+            auto const    word_index{ std::size_t{ whole_register( *next ) >> 6U } };
             std::uint64_t mask{ 0 };
-            for ( ;; ) {
-                mask |= std::uint64_t{ 1 } << ( value & 63U );
-                if ( ++next == end ) {
-                    break;
-                }
-                value = whole_register( *next );
-                if ( ( value >> 6U ) != word_index ) {
-                    break;
-                }
+            // The values are sorted: when the last of a stride lies in the word, all of the stride do.
+            auto const stride_in_word{ [ & ] [[ gnu::always_inline ]] ( std::size_t const stride ) {
+                return static_cast<std::size_t>( end - next ) >= stride && std::size_t{ whole_register( next[ stride - 1 ] ) >> 6U } == word_index;
+            } };
+            auto const bits_of_four{ [ & ] [[ gnu::always_inline ]] ( std::size_t const first ) {
+                return ( bit_of( next[ first     ] ) | bit_of( next[ first + 1 ] ) ) |
+                       ( bit_of( next[ first + 2 ] ) | bit_of( next[ first + 3 ] ) );
+            } };
+            for ( ; stride_in_word( 8 ); next += 8 ) {
+                mask |= bits_of_four( 0 ) | bits_of_four( 4 );
+            }
+            if ( stride_in_word( 4 ) ) {
+                mask |= bits_of_four( 0 );
+                next += 4;
+            }
+            for ( ; next != end && std::size_t{ whole_register( *next ) >> 6U } == word_index; ++next ) {
+                mask |= bit_of( *next );
             }
             if constexpr ( !Lazy ) {
                 gained += static_cast<std::size_t>( std::popcount( mask & ~words[ word_index ] ) );
