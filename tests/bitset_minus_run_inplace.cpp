@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <random>
 #include <tuple>
 #include <utility>
@@ -79,14 +80,20 @@ protected:
         EXPECT_EQ( actual_stats.bitset_containers, expected_stats.bitset_containers ) << what;
     }
 
-    // `left -= right` on a sole holder, through andnot_with, and on a copy that shares the payload (the original must
-    // keep its values); each against `left - right`. `make_left` builds the left operand anew for every use, so that
-    // nothing else holds its payloads.
+    // `left - right` against the set difference of the operands' values; then `left -= right` on a sole holder, through
+    // andnot_with, and on a copy that shares the payload (the original must keep its values), each against
+    // `left - right`. `make_left` builds the left operand anew for every use, so that nothing else holds its payloads.
     template <typename MakeLeft>
     static void expect_in_place_like_out_of_place( MakeLeft const & make_left, Bitmap const & right, char const * const what ) {
         auto const expected{ make_left() - right };
         EXPECT_EQ( expected.validate(), nullptr ) << what;
         auto const expected_values{ expected.to_vector() };
+        auto const left_values { make_left().to_vector() };
+        auto const right_values{ right.to_vector() };
+        std::vector<std::uint32_t> remaining;
+        std::ranges::set_difference( left_values, right_values, std::back_inserter( remaining ) );
+        EXPECT_EQ( expected_values, remaining ) << what << ": left - right";
+        EXPECT_EQ( expected.size(), remaining.size() ) << what << ": left - right";
         {
             auto sole{ make_left() };
             sole -= right;
