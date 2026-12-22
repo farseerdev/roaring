@@ -17,6 +17,9 @@
 
 #include "bitmap_definitions.hpp"
 #include "allocation_fault.hpp"
+#ifdef _WIN32
+#   include <malloc.h>
+#endif
 
 #include <frsr/roaring/container_handle.hpp>
 

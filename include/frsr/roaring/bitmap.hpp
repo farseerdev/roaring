@@ -2035,7 +2035,7 @@ private:
     // binary-op paths. Run conversion (if desired) is deferred to optimize_for_storage()
     // / bulk_or_finish().
     [[nodiscard, gnu::always_inline]] static handle_type
-    make_fast_container( handle_type && array_handle ) noexcept {
+    make_fast_container( handle_type && array_handle ) noexcept( detail::allocation_failure_terminates ) {
         if constexpr ( supports_bitset_container ) {
             if ( array_handle.count() >= array_to_bitset_threshold ) {
                 auto const values{ std::as_const( array_handle ).as_array().values };
