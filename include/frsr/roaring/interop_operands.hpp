@@ -6,8 +6,9 @@
 //   - bit_words              a span of raw bit-set words (bit i of the string is key `base + i`)
 //   - std::bitset<N>         bit i is key `base + i`; `bits_at( bits, base )` gives the base
 //   - dynamic bitset         anything shaped like boost::dynamic_bitset (no dependency on Boost headers)
-//   - a range of keys        a contiguous span or any forward/input range of unsigned integers; ascending
-//                            (duplicates allowed) is detected, or declared with `sorted_keys`
+//   - a range of keys        a contiguous span or any forward/input range of unsigned integers that can be walked
+//                            while const (a view that caches its begin(), such as a filter, cannot: collect it
+//                            first); ascending (duplicates allowed) is detected, or declared with `sorted_keys`
 //   - typed_view<Bitmap>     a finished bitmap of the bitmap's own instantiation, read without being copied
 //                            (`view_of( bitmap )`); see the contract on the class
 //
@@ -222,7 +223,7 @@ concept bit_container = is_std_bitset_v<T> || block_bitset<T> || find_bitset<T>;
 
 template <typename T>
 concept key_sequence = !bitmap_like<T> && !is_bit_words_v<T> && !is_based_bits_v<T> && !is_sorted_keys_v<T> && !bit_container<T> &&
-    !std::same_as<T, key_range> && std::ranges::input_range<T> && key_element<std::ranges::range_reference_t<T>>;
+    !std::same_as<T, key_range> && std::ranges::input_range<T const> && key_element<std::ranges::range_reference_t<T const>>;
 
 template <typename T>
 concept sorted_key_sequence = is_sorted_keys_v<T> && key_sequence<std::remove_cvref_t<decltype( std::declval<T const &>().keys )>>;
@@ -522,7 +523,12 @@ public:
 
     [[nodiscard]] bool       at_end   () const { return cur_ == end_ || !in_domain( *cur_ ); }
     [[nodiscard]] chunk_type key      () const noexcept { return chunk_; }
-    [[nodiscard]] bool       truncated() const { return cur_ != end_ && !in_domain( *cur_ ); }
+    [[nodiscard]] bool       truncated() const {
+        if constexpr ( requires { { cur_.past_key_space() } -> std::same_as<bool>; } ) {
+            if ( cur_.past_key_space() ) { return true; }
+        }
+        return cur_ != end_ && !in_domain( *cur_ );
+    }
 
     [[nodiscard]] handle_type const & piece() {
         if ( !built_ ) { build(); }
@@ -782,7 +788,8 @@ private:
     handle_type                                     piece_{};
 };
 
-// A forward iterator over the set bits of a bit-set that offers find_first / find_next, as keys `base + bit`.
+// A forward iterator over the set bits of a bit-set that offers find_first / find_next, as keys `base + bit`. It ends
+// before the first bit whose key does not fit 64 bits, and then tells so.
 template <typename Bits>
 class find_bits_iterator {
 public:
@@ -791,10 +798,10 @@ public:
     using iterator_category = std::forward_iterator_tag;
 
     find_bits_iterator() = default;
-    find_bits_iterator( Bits const & bits, std::uint64_t const base ) : bits_{ &bits }, base_{ base }, position_{ static_cast<std::size_t>( bits.find_first() ) } {}
+    find_bits_iterator( Bits const & bits, std::uint64_t const base ) : bits_{ &bits }, base_{ base } { move_to( static_cast<std::size_t>( bits.find_first() ) ); }
 
     [[nodiscard]] value_type operator*() const { return base_ + position_; }
-    find_bits_iterator & operator++() { position_ = static_cast<std::size_t>( bits_->find_next( position_ ) ); return *this; }
+    find_bits_iterator & operator++() { move_to( static_cast<std::size_t>( bits_->find_next( position_ ) ) ); return *this; }
     find_bits_iterator operator++( int ) { auto const previous{ *this }; ++*this; return previous; }
     [[nodiscard]] friend bool operator==( find_bits_iterator const & lhs, find_bits_iterator const & rhs ) noexcept { return lhs.position_ == rhs.position_; }
 
@@ -804,10 +811,20 @@ public:
         return result;
     }
 
+    // Whether the walk ended before a set bit whose key does not fit 64 bits.
+    [[nodiscard]] bool past_key_space() const noexcept { return past_key_space_; }
+
 private:
+    void move_to( std::size_t const position ) noexcept {
+        constexpr auto npos{ static_cast<std::size_t>( Bits::npos ) };
+        past_key_space_ = position != npos && position > std::numeric_limits<std::uint64_t>::max() - base_;
+        position_       = past_key_space_ ? npos : position;
+    }
+
     Bits const *  bits_{};
     std::uint64_t base_{};
     std::size_t   position_{ static_cast<std::size_t>( Bits::npos ) };
+    bool          past_key_space_{ false };
 };
 
 // Whether std::bitset<N> stores its bits as a little-endian string, bit i at bit (i % 8) of byte (i / 8), with

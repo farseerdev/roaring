@@ -15,6 +15,7 @@
 #include <list>
 #include <numeric>
 #include <random>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -1047,6 +1048,39 @@ TEST( InteropDomain, SixtyFourBitStringEndingAtTheTypeMaximum ) {
     EXPECT_TRUE( bitmap.contains_range( max, max ) );
     EXPECT_FALSE( bitmap.contains_range( max - 1, max ) );
     EXPECT_EQ( bitmap.cardinality_in_range( 0, max ), 2 );   // [0, max): everything but max itself
+}
+
+// A bit whose key does not fit 64 bits is a member the bitmap cannot hold, not the key it would wrap round to.
+TEST( InteropDomain, ABitSetPastTheEndOfTheKeySpaceEndsThere ) {
+    constexpr auto last_key{ std::numeric_limits<std::uint64_t>::max() };
+    find_only_bits bits{ 200 };
+    bits.set( 3 );
+    bits.set( 10 );
+    bits.set( 150 );
+    auto const operand{ frsr::roaring::bits_at( bits, last_key - 10 ) };   // keys last_key - 7 and last_key, and one past it
+    frsr::roaring::bitmap<std::uint64_t> united;
+    ASSERT_TRUE( united.add( 5 ) );
+    united.or_with( operand );
+    EXPECT_EQ( united.size(), 3U );
+    EXPECT_TRUE( united.contains( last_key - 7 ) );
+    EXPECT_TRUE( united.contains( last_key ) );
+    EXPECT_EQ( united.validate(), nullptr );
+    EXPECT_FALSE( united.is_superset_of( operand ) );
+    EXPECT_TRUE( united.intersects( operand ) );
+    find_only_bits past_only{ 200 };
+    past_only.set( 150 );
+    EXPECT_FALSE( united.intersects( frsr::roaring::bits_at( past_only, last_key - 10 ) ) );
+    EXPECT_FALSE( frsr::roaring::bitmap<std::uint64_t>{}.equals( frsr::roaring::bits_at( past_only, last_key - 10 ) ) );
+}
+
+// An operand is walked while const, so a range that cannot be is not one.
+TEST( InteropOperand, ARangeIsWalkedWhileConst ) {
+    using vector     = std::vector<std::uint32_t>;
+    using is_even    = bool ( * )( std::uint32_t );
+    using add_one    = std::uint32_t ( * )( std::uint32_t );
+    static_assert( frsr::roaring::interop_operand<vector> );
+    static_assert( frsr::roaring::interop_operand<std::ranges::transform_view<std::ranges::ref_view<vector const>, add_one>> );
+    static_assert( !frsr::roaring::interop_operand<std::ranges::filter_view<std::ranges::ref_view<vector const>, is_even>> );
 }
 
 // a chunk of sorted keys that holds as many distinct keys as an array container, one more and one fewer, each key listed twice
