@@ -248,7 +248,12 @@ template <typename Layout, typename CowPolicy>
 
 // Extracts every value of an arbitrary container into a fresh sorted array
 // handle (the array analog of the former array_from_bitset / array_from_run).
+// (GCC is told to keep it a function of its own: optimize() flattens its calls, and the run fills below come out slower
+// where they are inlined.)
 template <typename Layout, typename CowPolicy = cow_value_semantics>
+#if defined( __GNUC__ ) && !defined( __clang__ )
+[[gnu::noinline]]
+#endif
 [[nodiscard]] inline container_handle<Layout, CowPolicy> array_handle_from_container( container_handle<Layout, CowPolicy> const & container ) {
     container_handle<Layout, CowPolicy> result;
     auto array{ result.as_array() };
@@ -696,11 +701,13 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
-// A freshly built run container (at least one run, header synced) in the smallest of its three forms: the
-// runs as they are, an array of the values, or a bitset.
+// A run container (at least one run, header synced) in the smallest of its three forms: the runs as they are, an
+// array of the values, or a bitset. `result` is moved from only when it is itself what is returned: a conversion
+// whose allocation fails leaves it as it was, which lets a caller write `slot = settle_run_result( std::move( slot ) )`.
+// The other functions that take a container by rvalue reference and return its new form keep the same rule.
 template <typename Layout, typename CowPolicy>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> settle_run_result(
-    container_handle<Layout, CowPolicy> result,
+    container_handle<Layout, CowPolicy> && result,
     std::size_t const bitset_threshold
 ) {
     auto const runs{ std::as_const( result ).as_run().runs };
@@ -813,7 +820,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 // or the bitset). Callers that want runs considered regardless of the bitmap's own policy pass run_selection_eager.
 template <typename Layout, typename CowPolicy = cow_value_semantics, typename RunSelectionPolicy = run_selection_eager>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> optimize_container_for_storage(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     std::size_t const bitset_threshold
 );
 
@@ -823,11 +830,11 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
 // and the cardinality, and the very handle is returned when the bitset stays.
 // [croaring-ref] deps/croaring/src/containers/convert.c:convert_run_optimize
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> optimize_bitset_run_only( container_handle<Layout, CowPolicy> container );
+[[nodiscard]] inline container_handle<Layout, CowPolicy> optimize_bitset_run_only( container_handle<Layout, CowPolicy> && container );
 
 template <typename Layout, typename CowPolicy = cow_value_semantics, typename RunSelectionPolicy = run_selection_eager>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> optimize_container_keep_bitsets(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     std::size_t const bitset_threshold
 );
 
@@ -856,20 +863,22 @@ template <typename Layout, typename CowPolicy>
 );
 
 // Flip of [begin, end] in a bitset: the words flip in place, and the result is an
-// array again once it falls below the bitset threshold.
+// array again once it falls below the bitset threshold (the words are flipped back
+// when the allocation of that array fails).
 template <typename Layout, typename CowPolicy>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> flip_bitset_range(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     typename Layout::low_type const begin,
     typename Layout::low_type const end,
     std::size_t const bitset_threshold
 );
 
 // Applies add/remove/flip of the closed range [begin, end] to one chunk's
-// container (an empty handle for an absent chunk).
+// container (an empty handle for an absent chunk). When an allocation fails the
+// container is valid: as it was, or a run container with the range applied.
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy = run_selection_eager>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> apply_range_to_container(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     typename Layout::low_type const begin,
     typename Layout::low_type const end,
     range_operation const op,

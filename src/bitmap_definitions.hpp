@@ -2499,7 +2499,7 @@ void FRSR_ROARING_BITMAP::optimize_keep_bitsets() noexcept( detail::allocation_f
             }
         } else if constexpr ( supports_bitset_container ) {
             if ( slot.holds_bitset() ) {
-                auto optimized{ optimize_container_for_policy<detail::run_selection_eager>( slot ) };
+                auto optimized{ optimize_container_for_policy<detail::run_selection_eager>( handle_type{ slot } ) };
                 if ( !optimized.holds_array() ) {
                     slot = std::move( optimized );
                 }

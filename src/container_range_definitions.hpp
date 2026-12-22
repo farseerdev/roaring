@@ -345,7 +345,7 @@ inline container_handle<Layout, CowPolicy> flip_run_range(
 
 template <typename Layout, typename CowPolicy>
 inline container_handle<Layout, CowPolicy> flip_bitset_range(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     typename Layout::low_type const begin,
     typename Layout::low_type const end,
     std::size_t const bitset_threshold
@@ -357,8 +357,11 @@ inline container_handle<Layout, CowPolicy> flip_bitset_range(
     ) };
     if ( cardinality == 0 ) { return container_handle<Layout, CowPolicy>{}; }
     if ( !is_bitset_cardinality<Layout>( cardinality, bitset_threshold ) ) {
+        failure_guard flip_back{ [ & ]() noexcept { apply_range_to_words<Layout>( words, begin, end, range_operation::flip ); } };
         auto const values{ values_from_words<Layout>( words ) };
-        return container_handle<Layout, CowPolicy>::make_array_from_sorted( { values.data(), values.size() } );
+        auto array{ container_handle<Layout, CowPolicy>::make_array_from_sorted( { values.data(), values.size() } ) };
+        flip_back.dismiss();
+        return array;
     }
     container.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
     container.mark_endpoints_stale();
@@ -367,7 +370,7 @@ inline container_handle<Layout, CowPolicy> flip_bitset_range(
 
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy>
 inline container_handle<Layout, CowPolicy> apply_range_to_container(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     typename Layout::low_type const begin,
     typename Layout::low_type const end,
     range_operation const op,

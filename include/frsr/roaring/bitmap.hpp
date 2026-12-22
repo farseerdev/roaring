@@ -1302,6 +1302,8 @@ public:
     // slot and needlessly scans dense bitsets for run encoding.
     void bulk_or_repair_after_lazy() noexcept( detail::allocation_failure_terminates );
 
+    // `this |= *others[ 0 ] |= ...`, with the counts deferred to the end. Null entries are skipped. If an allocation
+    // fails the bitmap is valid and holds the union of the operands folded so far, and possibly part of the next.
     [[ gnu::hot ]] void or_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates );
 
     [[ gnu::hot ]] void or_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates );
@@ -2105,8 +2107,9 @@ private:
     );
 
     template <typename ForcedRunSelectionPolicy = RunSelectionPolicy>
-    [[nodiscard]] static handle_type optimize_container_for_policy(
-        handle_type container
+    // (Flattened: GCC otherwise calls the functions that find that a container stays as it is.)
+    [[nodiscard, gnu::flatten]] static handle_type optimize_container_for_policy(
+        handle_type && container
     ) {
         if constexpr ( uses_default_container_set ) {
             return detail::optimize_container_for_storage<layout_type, CowPolicy, ForcedRunSelectionPolicy>(
@@ -2126,7 +2129,7 @@ private:
 
     template <typename ForcedRunSelectionPolicy = RunSelectionPolicy>
     [[nodiscard]] static handle_type optimize_container_keep_bitsets_for_policy(
-        handle_type container
+        handle_type && container
     ) {
         if constexpr ( uses_default_container_set ) {
             return detail::optimize_container_keep_bitsets<layout_type, CowPolicy, ForcedRunSelectionPolicy>(

@@ -335,7 +335,7 @@ inline container_handle<Layout, CowPolicy> make_container_from_sorted_vector(
 
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy>
 inline container_handle<Layout, CowPolicy> optimize_container_for_storage(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     std::size_t const bitset_threshold
 ) {
     using handle_type = container_handle<Layout, CowPolicy>;
@@ -396,7 +396,7 @@ inline container_handle<Layout, CowPolicy> optimize_container_for_storage(
 }
 
 template <typename Layout, typename CowPolicy>
-inline container_handle<Layout, CowPolicy> optimize_bitset_run_only( container_handle<Layout, CowPolicy> container ) {
+inline container_handle<Layout, CowPolicy> optimize_bitset_run_only( container_handle<Layout, CowPolicy> && container ) {
     constexpr auto bitset_bytes{ Layout::word_count * sizeof( std::uint64_t ) };
     auto const cardinality{ static_cast<std::size_t>( container.cardinality() ) };
     std::span<std::uint64_t const> const words{ std::as_const( container ).as_bitset().words.as_array() };
@@ -412,7 +412,7 @@ inline container_handle<Layout, CowPolicy> optimize_bitset_run_only( container_h
 
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy>
 inline container_handle<Layout, CowPolicy> optimize_container_keep_bitsets(
-    container_handle<Layout, CowPolicy> container,
+    container_handle<Layout, CowPolicy> && container,
     std::size_t const bitset_threshold
 ) {
     if ( container.holds_bitset() ) {

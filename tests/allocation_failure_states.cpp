@@ -126,6 +126,121 @@ using policies = ::testing::Types<
 >;
 TYPED_TEST_SUITE( AllocationFailureStates, policies );
 
+TYPED_TEST( AllocationFailureStates, AContainerChangesItsFormOrStaysAsItWas ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using all  = typename self::bitmaps;
+    using enum keeps;
+    typename self::scenario const scenarios[]{
+        { "optimize, arrays to runs", []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); self::blocks( b.target, 1, 10, 100, 500 ); }, []( all & b ) { b.target.optimize(); }, all_it_held },
+        { "optimize, a bitset to runs", []( all & b ) { self::blocks( b.target, 0, 10, 1'000, 5'000 ); }, []( all & b ) { b.target.optimize(); }, all_it_held },
+        { "optimize_keep_bitsets", []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); }, []( all & b ) { b.target.optimize_keep_bitsets(); }, all_it_held },
+        { "optimize_run_shaped", []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); self::blocks( b.target, 1, 10, 1'000, 5'000 ); }, []( all & b ) { b.target.optimize_run_shaped( 8 ); }, all_it_held },
+        { "remove_many_sorted, a bitset to an array", []( all & b ) { self::spread( b.target, 0, 4'100, 10 ); },
+          []( all & b ) { static constexpr typename TypeParam::key_type gone[]{ 0, 10, 20, 30, 40, 50, 60, 70 }; b.target.remove_many_sorted( gone ); }, only_what_it_held },
+    };
+    self::check( scenarios );
+}
+
+TYPED_TEST( AllocationFailureStates, AUnionOfManyIsCounted ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using all  = typename self::bitmaps;
+    using enum keeps;
+    auto const mixed{ []( all & b ) {
+        self::blocks( b.target, 0, 10, 100, 500 );
+        b.target.optimize();
+        self::spread( b.target, 1, 300, 7 );
+        self::spread( b.target, 7, 5, 7 );
+        self::spread( b.first , 0, 3'000, 11 );
+        self::spread( b.first , 1, 3'000, 9 );
+        self::spread( b.first , 5, 100, 9 );
+        self::spread( b.second, 0, 3'000, 13 );
+        self::spread( b.second, 1, 5'000, 12 );
+        self::spread( b.second, 3, 100, 9 );
+    } };
+    auto const all_runs{ []( all & b ) {
+        self::blocks( b.target, 0, 10, 100, 500 ); b.target.optimize();
+        self::blocks( b.first , 0, 10, 100, 600 ); b.first .optimize();
+        self::blocks( b.second, 0, 10, 100, 700 ); b.second.optimize();
+    } };
+    typename self::scenario const scenarios[]{
+        { "or_many_in_place",         mixed   , []( all & b ) { TypeParam const * const operands[]{ &b.first, &b.second }; b.target.or_many_in_place( operands ); }, all_it_held },
+        { "or_many_in_place, runs",   all_runs, []( all & b ) { TypeParam const * const operands[]{ &b.first, &b.second }; b.target.or_many_in_place( operands ); }, all_it_held },
+        { "or_many_sorted_in_place",  mixed   , []( all & b ) { TypeParam const * operands[]{ &b.first, &b.second }; b.target.or_many_sorted_in_place( operands ); }, all_it_held },
+        { "xor_many_in_place",        mixed   , []( all & b ) { TypeParam const * const operands[]{ &b.first, &b.second }; b.target.xor_many_in_place( operands ); }, neither },
+        { "xor_many_in_place, chunks that cancel or shrink",
+          []( all & b ) {
+              for ( typename TypeParam::key_type chunk{ 0 }; chunk < 3; ++chunk ) {
+                  self::spread( b.target, chunk, 5'000, 7 );
+                  self::spread( b.first , chunk, chunk == 0 ? 5'000 : 4'990, 7 );
+              }
+          },
+          []( all & b ) { TypeParam const * const operands[]{ &b.first }; b.target.xor_many_in_place( operands ); }, neither },
+        { "and_many_sorted_in_place", mixed   , []( all & b ) { TypeParam const * operands[]{ &b.first, &b.second }; b.target.and_many_sorted_in_place( operands ); }, only_what_it_held },
+    };
+    self::check( scenarios );
+}
+
+// A union into a copy, whose chunk table may still be the original's: the first allocation a fold makes then is the one
+// that gives the copy a table of its own, and there may be no memory for that, nor for any that follows.
+TYPED_TEST( AllocationFailureStates, AUnionOfManyIntoACopyFailsWhileMemoryIsOut ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    TypeParam original;
+    TypeParam more;
+    for ( typename TypeParam::key_type chunk{ 0 }; chunk < 40; ++chunk ) {
+        self::spread( original, chunk, 300, 7 );
+        self::spread( more    , chunk, 300, 5 );
+    }
+    auto const held{ self::keys_of( original ) };
+    TypeParam copy{ original };
+    TypeParam const * const operands[]{ &more };
+    alloc_fault::counter = 0;
+    {
+        alloc_fault::armed const armed{ 1 };
+        EXPECT_THROW( copy.or_many_in_place( operands ), std::bad_alloc );
+    }
+    alloc_fault::counter = 0;
+    self::expect_valid( copy, "the copy" );
+    self::expect_valid( original, "the original" );
+    EXPECT_EQ( self::keys_of( original ), held );
+    EXPECT_TRUE( std::ranges::includes( self::keys_of( copy ), held ) );
+}
+
+// The chunks of a lazy union that a repair got to have their counts when it fails, the others do not: the size stays
+// deferred, so that the next repair counts them all.
+TYPED_TEST( AllocationFailureStates, ARepairThatFailedIsDoneAgain ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    std::uint32_t failures{ 0 };
+    for ( std::uint32_t fail_at{ 1 }; ; ++fail_at ) {
+        typename self::bitmaps b;
+        for ( typename TypeParam::key_type chunk{ 0 }; chunk < 4; ++chunk ) {
+            self::spread( b.target, chunk, 300, 7 );
+            self::blocks( b.first, chunk, 3, 100, 5'000 );   // the union is a bitset that the repair makes an array
+        }
+        b.first.optimize();
+        auto const expected{ self::keys_of( b.target | b.first ) };
+        b.target.bulk_or_intermediate( b.first, fr::lazy_union_conversion::bitset );
+        bool threw{ false };
+        alloc_fault::counter = 0;
+        try {
+            alloc_fault::armed const armed{ fail_at };
+            b.target.bulk_or_repair_after_lazy();
+        } catch ( std::bad_alloc const & ) {
+            threw = true;
+        }
+        alloc_fault::counter = 0;
+        b.target.repair_cardinality();
+        self::expect_valid( b.target, "failing allocation " + std::to_string( fail_at ) );
+        EXPECT_EQ( self::keys_of( b.target ), expected ) << fail_at;
+        if ( !threw ) { break; }
+        ++failures;
+    }
+    EXPECT_NE( failures, 0U );
+}
+
 // An assignment of one container to another copies first: when the copy cannot be made the container still owns the
 // payload it had, once.
 TYPED_TEST( AllocationFailureStates, AContainerSurvivesAFailedAssignment ) {
