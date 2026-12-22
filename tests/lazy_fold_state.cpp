@@ -411,6 +411,62 @@ TEST( lazy_fold_state, operations_between_folds_and_the_finisher ) {
 }
 
 // A view is taken of a finished bitmap: of one in the middle of a fold a debug build asserts; after the finisher it is fine.
+// A bitmap united with itself, alone or among other operands, is what it was.
+template <typename Bitmap>
+void unite_with_itself() {
+    std::mt19937_64 rng{ 5 };
+    auto const values{ []( std::uint32_t const count, std::uint32_t const step ) {
+        std::vector<std::uint32_t> keys;
+        for ( std::uint32_t i{ 0 }; i < count; ++i ) { keys.push_back( i * step + 1 ); }
+        return keys;
+    } };
+    std::vector<std::vector<std::uint32_t>> shapes{ values( 20, 9 ), values( 1'000, 9 ), values( 3'000, 9 ), values( 30'000, 2 ) };
+    shapes.emplace_back();
+    for ( std::uint32_t i{ 0 }; i < 9'000; ++i ) { shapes.back().push_back( i + i / 3'000 * 5'000 ); }
+    auto const other{ generate<Bitmap>( rng ) };
+    for ( auto const & keys : shapes ) {
+        for ( auto const with_runs : { false, true } ) {
+            Bitmap start;
+            start.add_many( keys );
+            if ( with_runs ) { start.optimize(); }
+            auto expected{ start };
+            expected |= other.bitmap;
+
+            auto alone{ start };
+            { Bitmap const * const operands[]{ &alone }; alone.or_many_in_place( operands ); }
+            EXPECT_TRUE( alone == start ) << keys.size();
+            EXPECT_EQ( alone.validate(), nullptr ) << keys.size();
+            { Bitmap const * operands[]{ &alone, &alone }; alone.or_many_sorted_in_place( operands ); }
+            EXPECT_TRUE( alone == start ) << keys.size();
+
+            auto first{ start };
+            { Bitmap const * const operands[]{ &first, &other.bitmap }; first.or_many_in_place( operands ); }
+            EXPECT_TRUE( first == expected ) << keys.size();
+            EXPECT_EQ( first.validate(), nullptr ) << keys.size();
+            auto last{ start };
+            { Bitmap const * const operands[]{ &other.bitmap, &last }; last.or_many_in_place( operands ); }
+            EXPECT_TRUE( last == expected ) << keys.size();
+
+            for ( auto const conversion : { lazy_union_conversion::none, lazy_union_conversion::bitset } ) {
+                auto folded{ start };
+                folded.bulk_or_intermediate( folded, conversion );
+                folded.bulk_or_finish();
+                EXPECT_TRUE( folded == start ) << keys.size();
+                EXPECT_EQ( folded.validate(), nullptr ) << keys.size();
+            }
+            auto cancelled{ start };
+            { Bitmap const * const operands[]{ &cancelled }; cancelled.xor_many_in_place( operands ); }
+            EXPECT_TRUE( cancelled.empty() ) << keys.size();
+        }
+    }
+}
+
+TEST( lazy_fold_state, a_bitmap_is_united_with_itself ) {
+    unite_with_itself<bitmap<std::uint32_t>>();
+    unite_with_itself<bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>>();
+    unite_with_itself<bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_unsynchronized_refcount>>();
+}
+
 TEST( lazy_fold_state, a_view_is_taken_of_a_finished_bitmap ) {
     bitmap<std::uint32_t> a, b;
     for ( std::uint32_t key{ 0 }; key < 40'000; key += 2 ) { a.add( key ); }

@@ -1530,6 +1530,10 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
             return;
         }
     }
+    // A union with itself adds nothing, and the arms below may write a chunk while they read the operand's.
+    if ( this == &other ) [[unlikely]] {
+        return;
+    }
     // Counts are not maintained by the fold.
     size_ = size_deferred;
     auto const & rhs{ other.chunks_ };
