@@ -627,6 +627,23 @@ TYPED_TEST(ChunkTreeTyped, AnAllocationFailureLeavesTheTableAsItWas) {
 #endif
 }
 
+// A new smallest key that splits the full first leaf brings new buckets into the kept part of a directory, and both
+// halves have their share of them: emptying the new first leaf must leave no bucket behind that still names it.
+TYPED_TEST(ChunkTreeTyped, ANewSmallestKeyThatSplitsTheFirstLeafKeepsTheDirectoryRight) {
+    constexpr std::uint64_t base{ 1'000'000 };
+    TypeParam t;
+    model m;
+    for ( std::uint64_t k{ 0 }; k < 2000; ++k ) { t.push_back( base + k, make( tag_for( base + k ) ) ); m[ base + k ] = tag_for( base + k ); }
+    for ( std::uint64_t k{ 0 }; k < 795; ++k ) { take( t, m, base + k ); }          // whole leaves: the first one left is full
+    for ( std::uint64_t k{ 0 }; k < 16; ++k ) {                                     // smaller keys, the last of them into a first leaf of its own
+        put( t, m, base - 100 - k );
+        ASSERT_EQ( t.validate(), nullptr ) << t.validate();
+    }
+    take( t, m, base - 115 );                                                       // that leaf goes
+    expect_same( t, m );
+    for ( auto const & [key, tag] : m ) { check_lower_bound( t, m, key ); }
+}
+
 TEST(ChunkTree, NodeBytesPerChunk) {
     std::printf( "[ bytes   ] sizeof( bitmap<uint64_t> ) = %zu, sizeof( bitmap<uint32_t> ) = %zu\n", sizeof( frsr::roaring::bitmap<std::uint64_t> ), sizeof( frsr::roaring::bitmap<std::uint32_t> ) );
     for ( std::uint64_t const count : { 1ULL, 4ULL, 15ULL, 1000ULL, 100'000ULL } ) {

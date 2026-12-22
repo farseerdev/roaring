@@ -304,9 +304,10 @@ auto chunk_tree<Handle, DirectoryMinEntries>::insert_staged( cursor const at, ke
     if ( dir_ == nullptr ) {
         insert_in_parent( path, reserve, 0, separator, right );
     } else {
+        // (a new smallest key first: the buckets it brings into the kept part are then divided between the two halves)
+        if ( result.index_ == 0 && prev_leaf( result.leaf_ ) == nullptr ) { note_new_minimum( result.leaf_, key ); }
         split_indexed( leaf, right );
     }
-    if ( dir_ != nullptr && result.index_ == 0 && prev_leaf( result.leaf_ ) == nullptr ) { note_new_minimum( result.leaf_, key ); }
     return result;
 }
 
