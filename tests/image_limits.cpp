@@ -258,3 +258,225 @@ TEST( WholeKeySpace, AVectorTooSmallToHoldItIsNotMade ) {
 #endif
 
 } // namespace
+
+namespace {
+
+namespace contents {
+
+using namespace frsr::roaring;
+using B32 = bitmap<std::uint32_t>;
+using B64 = bitmap<std::uint64_t>;
+using V = std::vector<std::uint32_t>;
+using Bytes = std::vector<std::byte>;
+constexpr std::uint32_t chunk{ 65'536 };
+
+// 8-byte aligned bytes of a frozen image
+struct image {
+    std::vector<std::uint64_t> words;
+    std::size_t                size{};
+    std::span<std::byte>       bytes() { return { reinterpret_cast<std::byte *>( words.data() ), size }; }
+};
+template <typename B>
+image freeze( B const & b, frozen_options const options = {}, std::uint64_t const fill = 0 ) {
+    image i;
+    i.size = b.frozen_size_bytes( options );
+    i.words.assign( ( i.size + 7 ) / 8, fill );
+    EXPECT_EQ( b.frozen_serialize( i.bytes(), options ), i.size );
+    return i;
+}
+template <typename T> void poke( image & i, std::size_t const at, T const v ) { std::memcpy( i.bytes().data() + at, &v, sizeof v ); }
+template <typename T> T    peek( image & i, std::size_t const at ) { T v; std::memcpy( &v, i.bytes().data() + at, sizeof v ); return v; }
+constexpr std::size_t header{ 24 }, entry{ 32 };
+constexpr std::size_t e_offset{ 8 }, e_bytes{ 12 }, e_count{ 16 };
+
+template <typename B = B32>
+B runs( std::initializer_list<std::pair<std::uint32_t, std::uint32_t>> const list ) {
+    B b;
+    for ( auto const [ first, last ] : list ) { b.add_closed_range( first, last ); }
+    b.optimize_keep_bitsets();
+    EXPECT_EQ( b.statistics().run_containers, 1U );
+    return b;
+}
+
+// an image of one array chunk { 1, 2, 3 }, one run chunk and one array chunk
+image three_chunks() {
+    V v{ 1, 2, 3 };
+    for ( std::uint32_t i{ 0 }; i < 100; ++i ) { v.push_back( chunk + i ); } v.insert( v.end(), { 2 * chunk + 1, 2 * chunk + 9 } );
+    B32 b{ v };
+    b.optimize_keep_bitsets();
+    EXPECT_EQ( b.statistics().run_containers, 1U );
+    auto i{ freeze( b ) };
+    EXPECT_TRUE( B32::frozen_view_from( i.bytes() ) );
+    return i;
+}
+
+// The image does not depend on what the buffer held
+TEST( ImageContents, FrozenImageOverwritesTheWholeBuffer ) {
+    V v{ 1, 2, 3 };
+    for ( std::uint32_t i{ 0 }; i < chunk; i += 2 ) { v.push_back( chunk + i ); }   // an array of odd length, then a bitset: padding
+    B32 const b{ v };
+    for ( bool const ranked : { false, true } ) {
+        auto clean{ freeze( b, { .ranked = ranked }, 0 ) };
+        auto dirty{ freeze( b, { .ranked = ranked }, ~std::uint64_t{ 0 } ) };
+        EXPECT_TRUE( std::ranges::equal( clean.bytes(), dirty.bytes() ) ) << ranked;
+    }
+}
+
+// The value-list form is refused when bytes follow it, as when some are missing
+TEST( ImageContents, ValueListWithTrailingBytesIsRefused ) {
+    B32 const b{ V{ 1, 5, 9 } };
+    B32::serialized_byte_vector bytes;
+    b.serialize_to_vm_vector( bytes );
+    ASSERT_EQ( B32::deserialize_from_vm_vector( bytes ).size(), 3U );
+    bytes.push_back( std::byte{} );
+    EXPECT_TRUE( B32::deserialize_from_vm_vector( bytes ).empty() );
+}
+
+// An image of 64-bit keys is not an image of 32-bit keys, and the other way round
+TEST( ImageContents, FrozenImageOfAnotherKeyWidthIsRefused ) {
+    auto wide{ freeze( B64{ std::vector<std::uint64_t>{ 1, 2, 70'000 } } ) };
+    ASSERT_TRUE( B64::frozen_view_from( wide.bytes() ) );
+    EXPECT_FALSE( B32::frozen_view_from( wide.bytes() ) );
+    auto narrow{ freeze( B32{ V{ 1, 2, 70'000 } } ) };
+    ASSERT_TRUE( B32::frozen_view_from( narrow.bytes() ) );
+    EXPECT_FALSE( B64::frozen_view_from( narrow.bytes() ) );
+}
+
+// The ranked version exists for 32-bit keys only
+TEST( ImageContents, RankedVersionOfA64BitImageIsRefused ) {
+    auto wide{ freeze( B64{ std::vector<std::uint64_t>{ 1, 2, 3 } } ) };
+    poke<std::uint16_t>( wide, 6, 2 );
+    EXPECT_FALSE( B64::frozen_view_from( wide.bytes() ) );
+}
+
+TEST( ImageContents, FrozenIndexWithTheSameChunkTwiceIsRefused ) {
+    auto i{ three_chunks() };
+    poke<std::uint64_t>( i, header + entry, 0 );
+    EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
+}
+
+TEST( ImageContents, FrozenPayloadThatIsNotAlignedIsRefused ) {
+    auto i{ three_chunks() };
+    auto const at{ header + entry + e_offset };
+    poke<std::uint32_t>( i, at, peek<std::uint32_t>( i, at ) - 1U );
+    EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
+}
+
+// Past the image, where the room left would come out as a huge number
+TEST( ImageContents, FrozenPayloadThatStartsPastTheImageIsRefused ) {
+    auto i{ three_chunks() };
+    poke<std::uint32_t>( i, header + 2 * entry + e_offset, static_cast<std::uint32_t>( i.size + 64 ) );
+    EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
+}
+
+// The first chunk's payload runs past the end
+TEST( ImageContents, FrozenPayloadThatEndsPastTheImageIsRefused ) {
+    auto i{ three_chunks() };
+    EXPECT_FALSE( B32::frozen_view_from( i.bytes().first( i.size - 2 ) ) );
+}
+
+// More values than the payload has bytes for: every read of the chunk would go past it
+TEST( ImageContents, FrozenPayloadCountAboveItsBytesIsRefused ) {
+    auto i{ three_chunks() };
+    poke<std::uint32_t>( i, header + 2 * entry + e_count, 60'000 );
+    EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
+}
+
+TEST( ImageContents, FrozenHeaderCountThatIsNotTheSumIsRefused ) {
+    auto i{ three_chunks() };
+    poke<std::uint64_t>( i, 16, 999 );
+    EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
+}
+
+// The same upper half twice, each with a valid 32-bit bitmap after it
+TEST( ImageContents, PortableBucketsWithTheSameKeyAreRefused ) {
+    B64 const b{ std::vector<std::uint64_t>{ 5, ( std::uint64_t{ 1 } << 32 ) + 70'000 } };
+    Bytes bytes( b.portable_size_in_bytes() );
+    ASSERT_EQ( b.portable_serialize( bytes ), bytes.size() );
+    ASSERT_TRUE( B64::portable_deserialize( bytes ) );
+    auto const second{ 8 + ( bytes.size() - 8 ) / 2 };
+    std::uint32_t high;
+    std::memcpy( &high, bytes.data() + second, 4 );
+    ASSERT_EQ( high, 1U );
+    std::memset( bytes.data() + second, 0, 4 );
+    EXPECT_FALSE( B64::portable_deserialize( bytes ) );
+}
+
+// Images whose structure is right but whose contents only validate() can refuse, each for one reason alone
+TEST( ImageContents, ValidateNamesEveryFlawAFrozenImageCanCarry ) {
+    constexpr std::size_t e_card{ 20 };
+    {   // the entry of an array says one value more than it holds, and so does the header
+        auto i{ three_chunks() };
+        poke<std::uint32_t>( i, header + e_card, 4 );
+        poke<std::uint64_t>( i, 16, peek<std::uint64_t>( i, 16 ) + 1 );
+        auto const view{ B32::frozen_view_from( i.bytes() ) };
+        if ( view ) { EXPECT_STREQ( view.materialize().validate(), "the size differs from the sum of the container cardinalities" ); }
+    }
+    {   // the second run ends before it begins, and the lengths still add up to the count
+        auto i{ freeze( runs( { { 100, 199 }, { 300, 399 } } ) ) };
+        auto const at{ peek<std::uint32_t>( i, header + e_offset ) };
+        poke<std::uint16_t>( i, at + 4, 300 );
+        poke<std::uint16_t>( i, at + 6, 290 );   // 1 - 10 values
+        poke<std::uint32_t>( i, header + e_card, 91 );
+        poke<std::uint64_t>( i, 16, 91 );
+        auto const view{ B32::frozen_view_from( i.bytes() ) };
+        ASSERT_TRUE( view );
+        EXPECT_STREQ( view.materialize().validate(), "a run ends before it begins" );
+    }
+    {   // an array above the array limit
+        V v;
+        for ( std::uint32_t k{ 0 }; k < 4000; ++k ) { v.push_back( 3 * k ); } auto small{ freeze( B32{ v } ) };
+        image i;
+        constexpr std::uint32_t n{ 5000 };
+        i.size = header + entry + 2 * n;
+        i.words.assign( ( i.size + 7 ) / 8, 0 );
+        std::memcpy( i.bytes().data(), small.bytes().data(), header + entry );
+        poke<std::uint64_t>( i, 16, n );
+        poke<std::uint32_t>( i, header + e_bytes, 2 * n );
+        poke<std::uint32_t>( i, header + e_count, n );
+        poke<std::uint32_t>( i, header + e_card, n );
+        for ( std::uint32_t k{ 0 }; k < n; ++k ) { poke<std::uint16_t>( i, header + entry + 2 * k, static_cast<std::uint16_t>( 3 * k ) ); }
+        auto const view{ B32::frozen_view_from( i.bytes() ) };
+        ASSERT_TRUE( view );
+        EXPECT_STREQ( view.materialize().validate(), "an array holds more values than the array limit" );
+    }
+}
+
+// A portable image may hold an array of 4097 values, which is legal and not canonical
+TEST( ImageContents, AnArrayAtTheBitsetThresholdIsLegalButNotCanonical ) {
+    V v;
+    for ( std::uint32_t i{ 0 }; i < 4097; ++i ) { v.push_back( 9 * i + 1 ); }
+    constexpr std::size_t n{ 4097 };
+    image i;
+    i.size = header + entry + 2 * n;
+    i.words.assign( ( i.size + 7 ) / 8, 0 );
+    auto small{ freeze( B32{ V{ v.begin(), v.end() - 1 } } ) };
+    std::memcpy( i.bytes().data(), small.bytes().data(), header + entry );
+    poke<std::uint64_t>( i, 16, n );
+    poke<std::uint32_t>( i, header + e_bytes, 2 * n );
+    poke<std::uint32_t>( i, header + e_count, n );
+    poke<std::uint32_t>( i, header + 20, n );
+    for ( std::size_t k{ 0 }; k < n; ++k ) { poke<std::uint16_t>( i, header + entry + 2 * k, static_cast<std::uint16_t>( v[ k ] ) ); }
+    auto const view{ B32::frozen_view_from( i.bytes() ) };
+    ASSERT_TRUE( view );
+    auto const b{ view.materialize() };
+    EXPECT_STREQ( b.validate(), nullptr );
+    EXPECT_STREQ( b.validate( true ), "an array holds as many values as a bitset" );
+}
+
+// Every prefix of an image, each in an allocation of exactly its size
+TEST( ImageContents, PrefixesInAllocationsOfTheirOwnSizeAreReadInBounds ) {
+    for ( bool const ranked : { false, true } ) {
+        auto i{ three_chunks() };
+        if ( ranked ) { B32 const b{ V{ 1, 2, chunk + 1, chunk + 3, 2 * chunk } }; i = freeze( b, frozen_options{ .ranked = true } ); }
+        for ( std::size_t n{ 0 }; n < i.size; ++n ) {
+            auto const p{ std::make_unique_for_overwrite<std::byte[]>( n ) };
+            std::memcpy( p.get(), i.bytes().data(), n );
+            EXPECT_FALSE( B32::frozen_view_from( std::span<std::byte const>{ p.get(), n } ) ) << n;
+        }
+    }
+}
+
+} // namespace contents
+
+} // namespace

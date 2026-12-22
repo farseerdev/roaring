@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <tuple>
 #include <utility>
@@ -365,5 +366,89 @@ TYPED_TEST( OptimizeStorage, MixedChunksSettleOnceThenStay ) {
     EXPECT_EQ( twice.bitset_containers, once.bitset_containers );
     EXPECT_EQ( contents( copy ), values );
 }
+
+} // namespace
+
+namespace {
+
+namespace forms {
+
+using namespace frsr::roaring;
+using B32 = bitmap<std::uint32_t>;
+using V = std::vector<std::uint32_t>;
+constexpr std::uint32_t chunk{ 65'536 };
+
+// every second value of [0, 65536) but none of [hole_first, hole_last], plus `extra`
+B32 bitset_without( std::uint32_t const hole_first, std::uint32_t const hole_last, V const & extra = {} ) {
+    V v;
+    for ( std::uint32_t i{ 0 }; i < chunk; i += 2 ) { if ( i < hole_first || i > hole_last ) { v.push_back( i ); } }
+    v.insert( v.end(), extra.begin(), extra.end() );
+    std::ranges::sort( v );
+    B32 b{ v };
+    EXPECT_EQ( b.statistics().bitset_containers, 1U );
+    return b;
+}
+
+V odd_values( std::uint32_t const n ) {
+    V v;
+    for ( std::uint32_t i{ 0 }; i < n; ++i ) { v.push_back( 9 * i + 1 ); }
+    return v;
+}
+
+// Runs that take exactly the bytes of the array do not replace it (as in the reference, which keeps the array at a tie)
+TEST( ContainerForms, PairsOfValuesStayAnArrayAtTheTieOfTheTwoSizes ) {
+    V pairs;
+    for ( std::uint32_t i{ 0 }; i < 100; ++i ) { pairs.insert( pairs.end(), { 10 * i, 10 * i + 1 } ); }
+    EXPECT_EQ( B32{ pairs }.statistics().array_containers, 1U );
+    B32 sorted;
+    sorted.add_sorted_many( pairs );
+    EXPECT_EQ( sorted.statistics().array_containers, 1U );
+    B32 many;
+    many.add_many_sorted( pairs );
+    EXPECT_EQ( many.statistics().array_containers, 1U );
+    many.optimize();
+    EXPECT_EQ( many.statistics().array_containers, 1U );
+}
+
+// Validate( true ) refuses a bitset an intersection left below the array limit
+TEST( ContainerForms, CanonicalKindsAreChecked ) {
+    B32 b{ bitset_without( 70'000, 70'000 ) };
+    V odd_in_the_hole;
+    for ( std::uint32_t i{ 1001 }; i < 61'535; i += 2 ) { odd_in_the_hole.push_back( i ); }
+    b &= bitset_without( 1000, 61'535, odd_in_the_hole );
+    ASSERT_EQ( b.size(), 2500U );
+    ASSERT_EQ( b.statistics().bitset_containers, 1U );   // 256 is where an intersection gives an array
+    EXPECT_STREQ( b.validate(), nullptr );
+    EXPECT_STRNE( b.validate( true ), nullptr );
+}
+
+// 4097 values are the fewest a bitset holds, however they get there
+TEST( ContainerForms, ExactlyTheFirstBitsetCardinalityIsABitset ) {
+    B32 many;
+    many.add_many_sorted( odd_values( 4097 ) );
+    EXPECT_EQ( many.statistics().bitset_containers, 1U );
+    EXPECT_STREQ( many.validate( true ), nullptr );
+    B32 fewer;
+    fewer.add_many_sorted( odd_values( 4096 ) );
+    EXPECT_EQ( fewer.statistics().array_containers, 1U );
+    EXPECT_STREQ( fewer.validate( true ), nullptr );
+    V const all{ odd_values( 6000 ) };
+    B32 folded{ all };
+    B32 const cut{ V{ all.begin(), all.begin() + 1903 } };
+    B32 const * const others[]{ &cut };
+    folded.xor_many_in_place( others );
+    EXPECT_EQ( folded.size(), 4097U );
+    EXPECT_EQ( folded.statistics().bitset_containers, 1U );
+}
+
+// A sorted batch that begins in the last chunk the bitmap holds
+TEST( ContainerForms, SortedBatchThatStartsInTheLastChunkIsMergedIntoIt ) {
+    B32 b{ V{ 1, 2, chunk + 5 } };
+    b.add_sorted_many( V{ chunk + 3, chunk + 9, 3 * chunk } );
+    EXPECT_STREQ( b.validate(), nullptr );
+    EXPECT_EQ( b.to_vector(), ( V{ 1, 2, chunk + 3, chunk + 5, chunk + 9, 3 * chunk } ) );
+}
+
+} // namespace forms
 
 } // namespace

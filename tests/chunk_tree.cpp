@@ -783,3 +783,59 @@ TEST(ChunkTree, NodeBytesPerChunk) {
 }
 
 } // namespace
+
+namespace {
+
+namespace changes {
+
+using namespace frsr::roaring;
+using B64 = bitmap<std::uint64_t>;
+constexpr std::uint32_t chunk{ 65'536 };
+
+// A context outlives a change of the table made without it. The bitmap has 64-bit keys, so its table is a tree and the
+// slot a context holds stays readable memory while another chunk moves into it.
+template <typename K> void contexts() {
+    using B = bitmap<K>;
+    K const c{ chunk };
+    B b;
+    for ( K k{ 5 }; k < 12; ++k ) { std::ignore = b.add( k * c + 1 ); std::ignore = b.add( k * c + 2 ); }
+    ASSERT_TRUE( b.remove( 11 * c + 1 ) );
+    ASSERT_TRUE( b.remove( 11 * c + 2 ) );   // room for one more chunk
+    typename B::bulk_context read, write;
+    EXPECT_FALSE( b.contains_bulk( read, 5 * c + 7 ) );
+    EXPECT_TRUE( b.add_bulk( write, 5 * c + 3 ) );
+    EXPECT_FALSE( b.contains_bulk( read, 5 * c + 7 ) );
+    ASSERT_TRUE( b.add( 7 ) );   // a new first chunk moves every other one up
+    EXPECT_FALSE( b.contains_bulk( read, 5 * c + 7 ) );
+    EXPECT_TRUE( b.contains_bulk( read, 5 * c + 1 ) );
+    EXPECT_TRUE( b.add_bulk( write, 5 * c + 4 ) );
+    EXPECT_FALSE( b.contains( 4 ) );
+    EXPECT_TRUE( b.contains( 5 * c + 4 ) );
+    EXPECT_STREQ( b.validate(), nullptr );
+}
+TEST( ChunkTableChanges, BulkContextIsRefreshedAfterTheTableMoved   ) { contexts<std::uint32_t>(); }
+TEST( ChunkTableChanges, BulkContextIsRefreshedAfterTheTableMoved64 ) { contexts<std::uint64_t>(); }
+
+// The chunk directory of a wide-key table after its smallest chunks were erased and smaller ones come back
+TEST( ChunkTableChanges, ChunkDirectoryFollowsANewSmallestKeyAfterErasesAtTheFront ) {
+    constexpr std::uint64_t chunks{ 40'000 };
+    std::vector<std::uint64_t> v;
+    for ( std::uint64_t c{ 0 }; c < chunks; ++c ) { v.push_back( ( 2 * c ) << 16 ); }
+    B64 b;
+    b.add_sorted_many( v );
+    ASSERT_STREQ( b.validate(), nullptr );
+    for ( std::uint64_t c{ 0 }; c < chunks / 4; ++c ) { ASSERT_TRUE( b.remove( v[ c ] ) ); }
+    ASSERT_STREQ( b.validate(), nullptr );
+    for ( std::uint64_t c{ chunks / 4 }; c-- != 0; ) {
+        ASSERT_TRUE( b.add( v[ c ] ) );
+        if ( c % 64 == 0 || c + 200 > chunks / 4 ) { ASSERT_STREQ( b.validate(), nullptr ) << c; }
+    }
+    // the same with one smaller key put far below the rest
+    for ( std::uint64_t c{ 0 }; c < chunks / 4; ++c ) { ASSERT_TRUE( b.remove( v[ c ] ) ); }
+    ASSERT_TRUE( b.add( v[ 100 ] ) );
+    EXPECT_STREQ( b.validate(), nullptr );
+}
+
+} // namespace changes
+
+} // namespace

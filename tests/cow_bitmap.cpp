@@ -15,8 +15,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -237,5 +239,34 @@ TYPED_TEST( CowBitmapTableWalks, CopiesAndReleasesOfTablesOfEveryLength ) {
         EXPECT_EQ( fourth->to_vector(), values );
     }
 }
+
+} // namespace
+
+namespace {
+
+namespace originals {
+
+using namespace frsr::roaring;
+using Cow = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using V = std::vector<std::uint32_t>;
+constexpr std::uint32_t chunk{ 65'536 };
+
+// An in-place operation on a copy reuses the storage of the containers it drops, but not the one the original still holds
+TEST( CowBitmap, InPlaceOperationsOnACopyDoNotWriteTheOriginal ) {
+    V v, half, dense, other;
+    for ( std::uint32_t c{ 0 }; c < 12; ++c ) {
+        for ( std::uint32_t i{ 0 }; i < 3000; ++i ) { v.push_back( c * chunk + i * 7 ); if ( i % 2 ) { half.push_back( c * chunk + i * 7 ); } }
+        for ( std::uint32_t i{ 0 }; i < 30'000; ++i ) { dense.push_back( c * chunk + i * 2 ); if ( i % 3 ) { other.push_back( c * chunk + i * 2 ); } }
+    }
+    for ( auto const & [ a, b ] : { std::pair{ v, half }, { dense, other }, { v, other }, { dense, half } } ) {
+        Cow const original{ a }, operand{ b };
+        { auto copy{ original }; copy &= operand; EXPECT_EQ( original.to_vector(), a ); }
+        { auto copy{ original }; copy -= operand; EXPECT_EQ( original.to_vector(), a ); }
+        { auto copy{ original }; copy |= operand; EXPECT_EQ( original.to_vector(), a ); }
+        { auto copy{ original }; copy ^= operand; EXPECT_EQ( original.to_vector(), a ); }
+    }
+}
+
+} // namespace originals
 
 } // namespace
