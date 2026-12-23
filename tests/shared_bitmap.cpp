@@ -381,12 +381,7 @@ TYPED_TEST( SharedBitmap, AnEditorChangesTheHandlesOwnBitmap ) {
 // holds what it held, and the handle's cardinality is the bitmap's.
 TYPED_TEST( SharedBitmap, AFailedCopyLeavesTheHandleAsItWas ) {
     using bitmap = TypeParam;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     auto const sample{ make_sample<bitmap>() };
     auto const sample_keys{ keys_of( sample ) };
     bitmap operand;
@@ -435,7 +430,6 @@ TYPED_TEST( SharedBitmap, AFailedCopyLeavesTheHandleAsItWas ) {
         EXPECT_TRUE( failed_any ) << name;
         EXPECT_TRUE( source.is_unique() ) << name;
     }
-#endif
 }
 
 // Threads copy a published handle, read through their copies, change some of them (which copies the bitmap) and drop

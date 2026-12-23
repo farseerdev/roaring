@@ -532,6 +532,9 @@ if(FRSR_ROARING_BUILD_TESTS)
     frsr_roaring_see_definitions(frsr_roaring_tests)
     # data files the reference's test suite shares with the Java and Go implementations
     target_compile_definitions(frsr_roaring_tests PRIVATE FRSR_ROARING_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/data")
+    # The policy that was asked for, for the test that it is the one in force: under the wrong one the tests that need an
+    # allocation to fail would all be skipped.
+    target_compile_definitions(frsr_roaring_tests PRIVATE FRSR_TESTS_ALLOCATION_FAILURE_TERMINATES=$<STREQUAL:${PSI_MALLOC_OVERCOMMIT_POLICY},Full>)
     frsr_roaring_cxx_standard(frsr_roaring_tests)
 
     include(GoogleTest)

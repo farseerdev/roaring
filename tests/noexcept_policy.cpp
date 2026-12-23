@@ -20,13 +20,8 @@ TEST( NoexceptPolicy, NonAllocatingOperationsNeverThrow ) {
     EXPECT_EQ( moved.size(), 3U );
 }
 
-TEST( NoexceptPolicy, TheDefaultBuildLetsAllocationFailuresThrow ) {
-    // With the default policy the operations that allocate are not noexcept and the fault-injection tests can observe
-    // std::bad_alloc.
-#if defined( PSI_MALLOC_OVERCOMMIT ) && PSI_MALLOC_OVERCOMMIT != PSI_OVERCOMMIT_Disabled
-    GTEST_SKIP() << "configured with another allocation policy";
-#endif
-    EXPECT_FALSE( frsr::roaring::noexcept_checks::terminates );
+TEST( NoexceptPolicy, IsTheOneTheBuildAskedFor ) {
+    EXPECT_EQ( frsr::roaring::noexcept_checks::terminates, FRSR_TESTS_ALLOCATION_FAILURE_TERMINATES != 0 );
 }
 
 } // namespace

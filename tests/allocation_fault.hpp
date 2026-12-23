@@ -8,6 +8,12 @@
 // archive, so replacing any of them is a link error (multiple definition); nothing is injected there:
 // FRSR_TESTS_COUNT_ALLOCATIONS is 0 and tests that need failures skip. Those tests are single-threaded, so
 // the skip loses no race coverage; the failure paths run under AddressSanitizer and the plain builds.
+//
+// A test that needs a failed allocation to throw begins with FRSR_TESTS_NEED_FAILING_ALLOCATIONS().
+
+#include <frsr/roaring/bitmap.hpp>
+
+#include <gtest/gtest.h>
 
 #include <cstdint>
 
@@ -33,6 +39,10 @@ inline thread_local std::uint32_t counter{ 0 };
 // Called by every allocation of the thread while set: lets a test pause a thread at an allocation.
 inline thread_local void ( *on_allocate )() { nullptr };
 
+// Whether a failed allocation can be asked for and caught: not under ThreadSanitizer, nor where a failed allocation
+// ends the program.
+inline constexpr bool available{ FRSR_TESTS_COUNT_ALLOCATIONS && !detail::allocation_failure_terminates };
+
 [[nodiscard]] inline bool should_fail() noexcept { return period != 0 && ++counter % period == 0; }
 
 struct armed {
@@ -42,3 +52,6 @@ struct armed {
 };
 
 } // namespace frsr::roaring::kernel_test::alloc_fault
+
+#define FRSR_TESTS_NEED_FAILING_ALLOCATIONS() \
+    if ( !::frsr::roaring::kernel_test::alloc_fault::available ) { GTEST_SKIP() << "a failed allocation cannot be asked for, or ends the program, in this build"; }

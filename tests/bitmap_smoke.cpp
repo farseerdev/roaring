@@ -2187,12 +2187,7 @@ TEST( TouchedChunks, ASixteenBitKeyHasOneChunk ) {
 
 // An allocation failure inside an add leaves the set as it was, and inside the pass leaves the bitmap valid and equal.
 TEST( TouchedChunks, AllocationFailuresLeaveTheSetAndTheBitmapIntact ) {
-    if constexpr ( detail_test::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     namespace fault = frsr::roaring::kernel_test::alloc_fault;
     using Bitmap = TouchedBitmap;
     std::uint32_t failed{ 0 };
@@ -2241,7 +2236,6 @@ TEST( TouchedChunks, AllocationFailuresLeaveTheSetAndTheBitmapIntact ) {
         EXPECT_EQ( bitmap.statistics().container_count(), 6U );
     }
     EXPECT_GT( failed, 0U );
-#endif
 }
 
 TEST(FrsrRoaringSmoke, ShrinkToFitReturnsPayloadSlackAndKeepsContents) {

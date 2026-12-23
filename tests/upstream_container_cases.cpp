@@ -143,12 +143,7 @@ TEST( UpstreamContainers, shrink_to_fit_emptied_holds_no_more_than_new_test ) {
 // shrink_to_fit_failed_realloc_test (array and run containers): a shrink whose allocation fails leaves the values as
 // they were, and the slack is still there to give back afterwards.
 TEST( UpstreamContainers, shrink_to_fit_failed_realloc_test ) {
-    if constexpr ( detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     namespace fault = frsr::roaring::kernel_test::alloc_fault;
     for ( bool const runs : { false, true } ) {
         SCOPED_TRACE( runs ? "run container" : "array container" );
@@ -172,7 +167,6 @@ TEST( UpstreamContainers, shrink_to_fit_failed_realloc_test ) {
         EXPECT_GT( bitmap.shrink_to_fit(), 0U );
         EXPECT_EQ( bitmap.to_vector(), values );
     }
-#endif
 }
 
 // ---- tests/threads_unit.cpp ----

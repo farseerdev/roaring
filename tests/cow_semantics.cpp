@@ -585,12 +585,7 @@ TEST( ValueSemanticsCow, CopyDeepClones ) {
 // An assignment that cannot get the block for its copy leaves the target as it was: it must not be left holding the
 // source's payload, which both would then free.
 TEST( ValueSemanticsCow, AFailedCopyAssignmentLeavesBothSidesAsTheyWere ) {
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     auto const live_before{ g_live_allocations.load() };
     {
         auto const source{ make_spilled_array<cow_value_semantics>() };
@@ -605,7 +600,6 @@ TEST( ValueSemanticsCow, AFailedCopyAssignmentLeavesBothSidesAsTheyWere ) {
         EXPECT_EQ( source.cardinality(), 64U );
     }
     EXPECT_EQ( g_live_allocations.load(), live_before );
-#endif
 }
 
 // ---- borrowed (mmap-master) ownership — Phase 3 ------------------------------

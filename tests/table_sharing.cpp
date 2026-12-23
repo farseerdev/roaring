@@ -490,12 +490,7 @@ TYPED_TEST( TableSharing, ASmallTableIsCopied ) {
 TYPED_TEST( TableSharing, AFailedCopyOrAssignmentChangesNothing ) {
     using bitmap = TypeParam;
     using key = typename bitmap::key_type;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     auto const large{ make_mixed<bitmap>() };
     auto const small{ [] {
         bitmap result;
@@ -543,7 +538,6 @@ TYPED_TEST( TableSharing, AFailedCopyOrAssignmentChangesNothing ) {
         EXPECT_TRUE( failed_any );
         EXPECT_TRUE( completed );
     }
-#endif
 }
 
 // An iterator on the source is not disturbed by changes of a copy.
@@ -689,12 +683,7 @@ TYPED_TEST( TableSharing, ABorrowedTableIsSharedAndTheImageStaysIntact ) {
 // A failed allocation of the table a change needs leaves both bitmaps as they were, still sharing the table.
 TYPED_TEST( TableSharing, AFailedDetachLeavesBothBitmapsAsTheyWere ) {
     using bitmap = TypeParam;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations of the table cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     if constexpr ( !shares_tables<bitmap> ) {
         GTEST_SKIP() << "a copy does not share the table";
     } else {
@@ -721,7 +710,6 @@ TYPED_TEST( TableSharing, AFailedDetachLeavesBothBitmapsAsTheyWere ) {
             EXPECT_FALSE( copy.shares_storage_with( source ) ) << name;
         }
     }
-#endif
 }
 
 // A sequence of random calls, each on a bitmap that a copy taken just before shares: the copy keeps the keys it was

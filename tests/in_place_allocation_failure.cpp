@@ -150,12 +150,7 @@ void check_failures( Bitmap const & left, Bitmap const & right, std::span<operat
 TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
     using bitmap = TypeParam;
     using key_type = typename bitmap::key_type;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     auto const right{ make_right<bitmap>() };
     auto const right_keys{ right.to_vector() };
     std::vector<key_type> const right_values( right_keys.begin(), right_keys.end() );
@@ -173,7 +168,6 @@ TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
     };
     check_failures<bitmap>( make_left<bitmap>( 0 ), right, operations );
     check_failures<bitmap>( make_left<bitmap>( 48 ), right, operations );
-#endif
 }
 
 // A chunk only the right side has, between two of the left side's, is copied into the middle of the table. A copy that
@@ -182,12 +176,7 @@ TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
 TEST( InPlaceAllocationFailureOfACopy, IntoTheMiddleOfTheTableTakesNothingFromTheRightSide ) {
     // value semantics: a copied chunk is an allocation
     using bitmap = bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     // Built anew for every attempt: three chunks leave room for a fourth in the table, so the insert moves the chunks
     // above it up instead of building a larger table (a copy of the table has no room to spare).
     auto const make_left_of_three{ [] {
@@ -220,18 +209,12 @@ TEST( InPlaceAllocationFailureOfACopy, IntoTheMiddleOfTheTableTakesNothingFromTh
     };
     check_failures_of<bitmap>( left, right, operations, make_left_of_three );
     EXPECT_EQ( keys_of( right ), right_keys );
-#endif
 }
 
 // An add that makes a new chunk and fails leaves the bitmap as it was: no empty chunk is left in the table.
 TYPED_TEST( InPlaceAllocationFailure, AnAddOfANewChunkLeavesNoEmptyChunk ) {
     using bitmap = TypeParam;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     constexpr auto key{ 12 * 65'536 + 7 };
     for ( auto const & left : { bitmap{}, make_left<bitmap>( 0 ) } ) {
         auto const left_keys{ keys_of( left ) };
@@ -262,7 +245,6 @@ TYPED_TEST( InPlaceAllocationFailure, AnAddOfANewChunkLeavesNoEmptyChunk ) {
         }
         EXPECT_TRUE( failed_any || !left.empty() );
     }
-#endif
 }
 
 // Three bitset chunks that the right side takes below the array limit (each becomes an array), a bitset chunk that stays
@@ -323,12 +305,7 @@ template <typename Bitmap>
 // side that nothing else holds (the words are cleared in place).
 TYPED_TEST( InPlaceAllocationFailure, ABitsetTakenBelowTheArrayLimitLeavesTheLeftSideValid ) {
     using bitmap = TypeParam;
-    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     auto const right_runs { make_dense_right_runs<bitmap>() };
     auto const right_array{ make_dense_right_array<bitmap>() };
     ASSERT_EQ( right_runs.statistics().run_containers, 5U );
@@ -348,7 +325,6 @@ TYPED_TEST( InPlaceAllocationFailure, ABitsetTakenBelowTheArrayLimitLeavesTheLef
         check_failures_of<bitmap>( left, right_runs, run_operations, make_unshared );
         check_failures_of<bitmap>( left, right_array, array_operations, make_unshared );
     }
-#endif
 }
 
 } // namespace

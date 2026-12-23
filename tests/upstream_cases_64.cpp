@@ -659,12 +659,7 @@ TYPED_TEST( Upstream64, test_shrink_to_fit_emptied_holds_no_more_than_new ) {
 // alone: the bitmap keeps its values and takes new keys, and the next shrink fits it for the frozen image. The kept
 // chunks carry payloads with spare capacity, so the shrink has payloads to reallocate whatever the inline storage.
 TYPED_TEST( Upstream64, test_shrink_to_fit_failed_allocation_keeps_values ) {
-    if constexpr ( detail::allocation_failure_terminates ) {
-        GTEST_SKIP() << "an allocation failure terminates in this build";
-    }
-#if !FRSR_TESTS_COUNT_ALLOCATIONS
-    GTEST_SKIP() << "allocations cannot be made to fail in this build";
-#else
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     namespace fault = frsr::roaring::kernel_test::alloc_fault;
     using Bitmap = bitmap64<TypeParam>;
     std::uint32_t failed{ 0 };
@@ -731,7 +726,6 @@ TYPED_TEST( Upstream64, test_shrink_to_fit_failed_allocation_keeps_values ) {
         }
     }
     EXPECT_GT( failed, 0U );
-#endif
 }
 
 // tests/roaring64_unit.cpp: test_add_remove_range_across_2_32. A range whose exclusive end falls on 2^32 makes no
