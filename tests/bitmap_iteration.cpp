@@ -1,4 +1,5 @@
-// The value iterator and for_each() of a bitmap, against the sorted vector of the values it holds, over every container
+// The ways to read a bitmap in order (the value iterator, for_each(), iterate()), against the
+// sorted vector of the values it holds and what to_array_into() writes, over every container
 // kind a chunk can hold (array, bitset, run) and their neighbours: single-value chunks, a full chunk, runs that end at the
 // last value of a chunk, and a bitset whose values all sit in one word. The iterator walks a container with a cursor of
 // its own, so the steps at the ends of the containers (the last value of a run, of an array, of a word) are what is checked.
@@ -10,7 +11,9 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
+#include <limits>
 #include <random>
+#include <span>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -31,6 +34,7 @@ using iteration_bitmaps = ::testing::Types<
     bitmap_of<std::uint64_t, detail::cow_value_semantics>,
     bitmap_of<std::uint64_t, detail::cow_atomic_refcount>
 >;
+
 TYPED_TEST_SUITE( BitmapIteration, iteration_bitmaps );
 
 using values_type = std::vector<std::uint64_t>;
@@ -41,6 +45,32 @@ void append_span( values_type & values, std::uint64_t const first, std::uint64_t
     for ( auto value{ first }; value <= last; ++value ) {
         values.push_back( value );
     }
+}
+
+// iterate(): every value and true when the callback never stops, and the values up to the one it stops at otherwise.
+template <typename Bitmap>
+void expect_iterate( Bitmap const & held, values_type const & values ) {
+    using key_type = typename Bitmap::key_type;
+    values_type visited;
+    EXPECT_TRUE( held.iterate( [ & ]( key_type const value ) { visited.push_back( value ); return true; } ) );
+    EXPECT_EQ( visited, values );
+    for ( auto const stop_at : { std::size_t{ 0 }, values.size() / 3, values.size() / 2, values.size() - 1 } ) {
+        if ( stop_at >= values.size() ) {
+            continue;
+        }
+        visited.clear();
+        EXPECT_FALSE( held.iterate( [ & ]( key_type const value ) { visited.push_back( value ); return visited.size() <= stop_at; } ) );
+        EXPECT_TRUE( std::ranges::equal( visited, std::span{ values }.first( stop_at + 1 ) ) ) << "stopped at " << stop_at;
+    }
+}
+
+template <typename Bitmap>
+void expect_every_form( Bitmap const & held, values_type const & values ) {
+    using key_type = typename Bitmap::key_type;
+    std::vector<key_type> array( values.size() );
+    EXPECT_EQ( held.to_array_into( array ), values.size() );
+    EXPECT_TRUE( std::ranges::equal( array, values ) );
+    expect_iterate( held, values );
 }
 
 template <typename Bitmap>
@@ -60,6 +90,7 @@ void expect_iteration( Bitmap & bitmap, values_type const & values, std::string 
         EXPECT_EQ( visited, values );
 
         EXPECT_EQ( static_cast<std::size_t>( std::distance( held.begin(), held.end() ) ), values.size() );
+        expect_every_form( held, values );
     } };
     check( bitmap, "as built" );
     bitmap.optimize();
@@ -82,6 +113,7 @@ template <typename Bitmap>
 TYPED_TEST( BitmapIteration, Empty ) {
     TypeParam const bitmap;
     EXPECT_TRUE( bitmap.begin() == bitmap.end() );
+    expect_every_form( bitmap, {} );
 }
 
 TYPED_TEST( BitmapIteration, SingleValueChunks ) {
@@ -181,5 +213,52 @@ TYPED_TEST( BitmapIteration, RandomMixOfKinds ) {
         values.erase( std::ranges::unique( values ).begin(), values.end() );
         auto bitmap{ make_bitmap<TypeParam>( values ) };
         expect_iteration( bitmap, values, "round " + std::to_string( round ) );
+    }
+}
+
+// One word that ends in a range, full words, a bitset that ends in set bits, and the last values of the key type.
+TYPED_TEST( BitmapIteration, LastValuesOfTheKeyType ) {
+    using key_type = typename TypeParam::key_type;
+    constexpr std::uint64_t last{ std::numeric_limits<key_type>::max() };
+    constexpr std::uint64_t base{ last - ( chunk_span - 1 ) };
+    values_type values{ 0 };
+    for ( std::uint64_t low{ 0 }; low < 60'000; low += 2 + low % 3 ) {
+        values.push_back( base + low );
+    }
+    for ( std::uint64_t low{ 65'300 }; low < chunk_span; ++low ) {
+        values.push_back( base + low );
+    }
+    auto bitmap{ make_bitmap<TypeParam>( values ) };
+    expect_iteration( bitmap, values, "bitset up to the largest key" );
+    values_type const few{ last - 2, last - 1, last };
+    auto small{ make_bitmap<TypeParam>( few ) };
+    expect_iteration( small, few, "array up to the largest key" );
+}
+
+// Many chunks with a few values each: the walk goes from chunk to chunk.
+TYPED_TEST( BitmapIteration, ManySmallChunks ) {
+    values_type values;
+    for ( std::uint64_t chunk{ 0 }; chunk < 1'500; ++chunk ) {
+        for ( std::uint64_t low{ chunk % 5 }; low < 5; ++low ) {
+            values.push_back( chunk * chunk_span + low * 13'000 );
+        }
+    }
+    auto bitmap{ make_bitmap<TypeParam>( values ) };
+    expect_iteration( bitmap, values, "many small chunks" );
+}
+
+TEST( BitmapIterationShortKeys, EveryForm ) {
+    std::mt19937_64 rng{ 77 };
+    for ( std::size_t const count : { 1U, 300U, 3'000U, 30'000U, 65'536U } ) {
+        values_type values;
+        if ( count == 65'536U ) {
+            append_span( values, 0, 65'535 );
+        } else {
+            for ( std::size_t i{ 0 }; i < count; ++i ) { values.push_back( rng() % 65'536 ); }
+            std::ranges::sort( values );
+            values.erase( std::ranges::unique( values ).begin(), values.end() );
+        }
+        auto bitmap{ make_bitmap<bitmap_of<std::uint16_t, detail::cow_value_semantics>>( values ) };
+        expect_iteration( bitmap, values, std::to_string( count ) );
     }
 }

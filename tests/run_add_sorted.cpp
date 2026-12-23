@@ -42,7 +42,7 @@ protected:
 
     static std::set<low_type> contents_of( handle_t const & handle ) {
         std::set<low_type> result;
-        handle.as_run().for_each( layout::chunk_type{}, layout::key_type{}, [ & ]( layout::key_type const value ) { result.insert( static_cast<low_type>( value ) ); } );
+        container_for_each( handle, layout::chunk_type{}, [ & ]( layout::key_type const value ) { result.insert( static_cast<low_type>( value ) ); } );
         return result;
     }
 

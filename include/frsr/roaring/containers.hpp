@@ -21,6 +21,7 @@
 #include <optional>
 #include <ranges>
 #include <span>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #ifndef FRSR_ROARING_HAS_PSI_VM
@@ -268,12 +269,19 @@ template <typename Layout, typename CowPolicy>
     return container.visit_inline( [ value, &position ]( auto const & current ) noexcept { return current.next_after( value, position ); } );
 }
 
-// f( value ) for every value of the container, in order, as the whole value of the container's chunk (CRoaring's
-// container_iterate, which is given the chunk's first value as `base` and adds it to each value).
+// f( value ) for every value of the container, in order, as the whole value of the container's chunk, until f returns
+// false; whether every call returned true (CRoaring's container_iterate, which is given the chunk's first value as `base`
+// and adds it to each value).
+template <typename Layout, typename CowPolicy, typename F>
+[[ nodiscard, gnu::always_inline ]] inline bool container_iterate( container_handle<Layout, CowPolicy> const & container, typename Layout::chunk_type const chunk, F && f ) {
+    auto const base{ Layout::chunk_base( chunk ) };
+    return container.visit_inline( [&]( auto const & current ) { return current.iterate( chunk, base, f ); } );
+}
+
+// f( value ) for every value of the container, in order, whatever f returns.
 template <typename Layout, typename CowPolicy, typename F>
 [[ gnu::always_inline ]] inline void container_for_each( container_handle<Layout, CowPolicy> const & container, typename Layout::chunk_type const chunk, F && f ) {
-    auto const base{ Layout::chunk_base( chunk ) };
-    container.visit_inline( [&]( auto const & current ) { current.for_each( chunk, base, std::forward<F>( f ) ); } );
+    std::ignore = container_iterate( container, chunk, [&]( typename Layout::key_type const value ) { f( value ); return true; } );
 }
 
 // Gives the container's payload slack back to the allocator, returning the bytes

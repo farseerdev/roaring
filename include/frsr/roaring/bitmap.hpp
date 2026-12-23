@@ -1208,10 +1208,13 @@ public:
 
     [[nodiscard]] static std::optional<bitmap> portable_deserialize( std::span<std::byte const> in ) requires ( std::numeric_limits<Key>::digits >= 32 );
 
+    // f( value ) for every value, in ascending order, until f returns false; whether every call returned true (so true for
+    // an empty bitmap).
+    // [croaring-ref] deps/croaring/src/roaring.c:roaring_iterate
     template <typename F>
     [[nodiscard]] bool iterate( F && f ) const {
-        for ( auto const value : *this ) {
-            if ( !f( value ) ) {
+        for ( auto at{ chunks_.begin() }; at != chunks_.end(); ++at ) {
+            if ( !detail::container_iterate( chunks_.slot( at ), chunks_.key( at ), f ) ) {
                 return false;
             }
         }

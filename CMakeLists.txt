@@ -682,6 +682,16 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
         target_compile_definitions(frsr_roaring_rank_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
     endif()
 
+    add_executable(frsr_roaring_iteration_bench
+        bench/iteration_bench.cpp
+    )
+    target_link_libraries(frsr_roaring_iteration_bench PRIVATE frsr_roaring)
+    frsr_roaring_cxx_standard(frsr_roaring_iteration_bench)
+    if(TARGET roaring)
+        target_link_libraries(frsr_roaring_iteration_bench PRIVATE roaring)
+        target_compile_definitions(frsr_roaring_iteration_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
+    endif()
+
     add_executable(frsr_roaring_view_contention_bench
         bench/view_contention_bench.cpp
     )
