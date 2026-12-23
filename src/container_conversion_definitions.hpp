@@ -61,42 +61,16 @@ inline container_handle<Layout, CowPolicy> run_handle_from_counted_words(
     std::size_t const cardinality
 ) {
     using low_type = typename Layout::low_type;
-    constexpr auto all_ones{ ~std::uint64_t{ 0 } };
     assert( run_count != 0 );
     auto result{ container_handle<Layout, CowPolicy>::make_run() };
     auto ref{ result.as_run() };
     ref.runs.resize_uninitialized( static_cast<std::uint32_t>( run_count ) );
     auto * const runs{ ref.runs.data() };
-    // The word position is a 32-bit count: on AArch64 the loops that step over empty and full words are faster so
-    // than with a 64-bit position.
-    auto const last_word{ static_cast<std::uint32_t>( words.size() - 1U ) };
-    auto const * const data{ words.data() };
     auto n{ std::size_t{ 0 } };
-    std::uint32_t word_index{ 0 };
-    auto word{ data[ 0 ] };
-    for ( ;; ) {
-        while ( word == 0 && word_index < last_word ) {
-            word = data[ ++word_index ];
-        }
-        if ( word == 0 ) {
-            break;
-        }
-        auto const begin{ word_index * 64U + static_cast<std::uint32_t>( std::countr_zero( word ) ) };
-        // The bits below the run's start set too, so the run ends at the first clear bit of what follows.
-        auto filled{ word | ( word - 1U ) };
-        while ( filled == all_ones && word_index < last_word ) {
-            filled = data[ ++word_index ];
-        }
-        if ( filled == all_ones ) {
-            runs[ n ] = { static_cast<low_type>( begin ), std::numeric_limits<low_type>::max() };
-            ++n;
-            break;
-        }
-        auto const end{ word_index * 64U + static_cast<std::uint32_t>( std::countr_zero( ~filled ) ) };
-        runs[ n ] = { static_cast<low_type>( begin ), static_cast<low_type>( end - 1U ) };
+    for_each_range_of_set_bits( words.data(), words.size(), [ & ]( std::uint32_t const first, std::uint32_t const last ) {
+        runs[ n ] = { static_cast<low_type>( first ), static_cast<low_type>( last ) };
         ++n;
-        word = filled & ( filled + 1U );
-    }
+    } );
     assert( n == run_count );
     result.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
     result.set_endpoints( runs[ 0 ].begin, runs[ n - 1U ].end );

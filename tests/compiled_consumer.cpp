@@ -57,6 +57,11 @@ void exercise() {
     EXPECT_EQ( keys_of( lhs ), as_vector( lhs_set ) );
     EXPECT_EQ( lhs.size(), lhs_set.size() );
 
+    std::vector<key_type> read;
+    lhs.for_each_range( [ & ]( key_type const first, key_type const last ) {
+        for ( auto key{ first }; ; ++key ) { read.push_back( key ); if ( key == last ) { break; } }
+    } );
+    EXPECT_EQ( read, as_vector( lhs_set ) );
     auto const check{ [ & ]( Bitmap const & result, auto const & oracle ) { EXPECT_EQ( keys_of( result ), as_vector( oracle ) ); } };
     std::set<key_type> oracle;
     std::ranges::set_union( lhs_set, rhs_set, std::inserter( oracle, oracle.end() ) );

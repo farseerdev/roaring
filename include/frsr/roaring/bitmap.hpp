@@ -931,6 +931,31 @@ public:
         }
     }
 
+    // f( first, last ) for every range of consecutive values, both ends included, in ascending order. The ranges are the
+    // longest there are: two that touch, across the border of two chunks as well, are given as one.
+    // [croaring-ref] deps/croaring/src/roaring.c:roaring_uint32_iterator_read_ranges
+    template <typename F>
+    void for_each_range( F && f ) const {
+        auto at{ chunks_.begin() };
+        if ( at == chunks_.end() ) {
+            return;
+        }
+        // The range being put together is [ first, next ), empty at the start and so ready to be joined by the first value.
+        // Only the largest key makes `next` wrap to 0, and nothing follows it.
+        auto first{ layout_type::compose( chunks_.key( at ), detail::container_first( chunks_.slot( at ) ) ) };
+        auto next { first };
+        for ( ; at != chunks_.end(); ++at ) {
+            detail::container_for_each_range( chunks_.slot( at ), chunks_.key( at ), [ & ]( key_type const from, key_type const to ) {
+                if ( from != next ) {
+                    f( first, static_cast<key_type>( next - 1U ) );
+                    first = from;
+                }
+                next = static_cast<key_type>( to + 1U );
+            } );
+        }
+        f( first, static_cast<key_type>( next - 1U ) );
+    }
+
     // Decodes into a CALLER-OWNED buffer (which must hold size() values) and returns
     // how many were written. The buffer-owning form is the primitive: a caller that
     // decodes repeatedly — a read path handing values out to its own consumer — keeps

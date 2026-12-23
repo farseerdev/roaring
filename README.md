@@ -74,6 +74,14 @@ auto common = bitmap.and_cardinality( !frsr::roaring::key_range::closed( 5, 9 ) 
 
 See [docs/interop.md](docs/interop.md).
 
+## Walking a bitmap
+
+`for_each( f )` calls `f( value )` for every value in ascending order. `iterate( f )` also stops as soon as `f` returns
+false; Clang does not vectorize a loop with that exit, so on arrays it can take 2.6-2.9 times as long as `for_each()`.
+`for_each_range( f )` calls `f( first, last )` for every longest range of consecutive values and cannot stop. It is much
+faster than joining the values of `for_each()` when they lie in runs; on arrays it is about the same, and a callback that
+only counts the ranges is up to 4 times slower there than counting over `for_each()` with Clang.
+
 ## Reading stored bitmaps
 
 `portable_deserialize` and the readers of the frozen format check that nothing outside the given bytes is read. They do

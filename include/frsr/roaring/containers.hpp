@@ -284,6 +284,65 @@ template <typename Layout, typename CowPolicy, typename F>
     std::ignore = container_iterate( container, chunk, [&]( typename Layout::key_type const value ) { f( value ); return true; } );
 }
 
+// f( first, last ) for every maximal stretch of consecutive set bits among the `count` words at `words`, in order, both ends
+// included, as bit positions counted from the first word.
+template <typename F>
+[[ gnu::always_inline ]] inline void for_each_range_of_set_bits( std::uint64_t const * const words, std::size_t const count, F && f ) {
+    constexpr auto all_ones{ ~std::uint64_t{ 0 } };
+    // The word position is a 32-bit count: on AArch64 the loops that step over empty and full words are faster so
+    // than with a 64-bit position.
+    auto const last_word{ static_cast<std::uint32_t>( count - 1U ) };
+    std::uint32_t word_index{ 0 };
+    auto word{ words[ 0 ] };
+    for ( ;; ) {
+        while ( word == 0 && word_index < last_word ) {
+            word = words[ ++word_index ];
+        }
+        if ( word == 0 ) {
+            return;
+        }
+        auto const first{ word_index * 64U + static_cast<std::uint32_t>( std::countr_zero( word ) ) };
+        // The bits below the range's start set too, so the range ends at the first clear bit of what follows.
+        auto filled{ word | ( word - 1U ) };
+        while ( filled == all_ones && word_index < last_word ) {
+            filled = words[ ++word_index ];
+        }
+        if ( filled == all_ones ) {
+            f( first, last_word * 64U + 63U );
+            return;
+        }
+        f( first, word_index * 64U + static_cast<std::uint32_t>( std::countr_zero( ~filled ) ) - 1U );
+        word = filled & ( filled + 1U );
+    }
+}
+
+// f( first, last ) for ranges of consecutive values that together hold the container's values, in order, both ends
+// included, as whole values of the container's chunk. A range may start right after the one before it: an array gives its
+// values one by one, and a run container loaded from bytes may hold runs that touch.
+template <typename Layout, typename CowPolicy, typename F>
+[[ gnu::always_inline ]] inline void container_for_each_range( container_handle<Layout, CowPolicy> const & container, typename Layout::chunk_type const chunk, F && f ) {
+    using key_type = typename Layout::key_type;
+    auto const base{ Layout::chunk_base( chunk ) };
+    switch ( container.kind() ) {
+        case container_kind::array:
+            for ( auto const value : container.as_array().values ) {
+                f( static_cast<key_type>( base + value ), static_cast<key_type>( base + value ) );
+            }
+            return;
+        case container_kind::run:
+            for ( auto const & run : container.as_run().runs ) {
+                f( static_cast<key_type>( base + run.begin ), static_cast<key_type>( base + run.end ) );
+            }
+            return;
+        case container_kind::bitset:
+            for_each_range_of_set_bits( container.as_bitset().words.begin(), Layout::word_count, [ & ]( std::uint32_t const first, std::uint32_t const last ) {
+                f( static_cast<key_type>( base + first ), static_cast<key_type>( base + last ) );
+            } );
+            return;
+    }
+    std::unreachable();
+}
+
 // Gives the container's payload slack back to the allocator, returning the bytes
 // freed. A bitset payload is exactly one word_count block, so it has no slack.
 // [croaring-ref] deps/croaring/include/roaring/containers/containers.h:container_shrink_to_fit

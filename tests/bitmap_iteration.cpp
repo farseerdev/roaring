@@ -1,4 +1,4 @@
-// The ways to read a bitmap in order (the value iterator, for_each(), iterate()), against the
+// The ways to read a bitmap in order (the value iterator, for_each(), iterate(), for_each_range()), against the
 // sorted vector of the values it holds and what to_array_into() writes, over every container
 // kind a chunk can hold (array, bitset, run) and their neighbours: single-value chunks, a full chunk, runs that end at the
 // last value of a chunk, and a bitset whose values all sit in one word. The iterator walks a container with a cursor of
@@ -9,13 +9,18 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <iterator>
 #include <limits>
 #include <random>
 #include <span>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -65,12 +70,30 @@ void expect_iterate( Bitmap const & held, values_type const & values ) {
 }
 
 template <typename Bitmap>
+void expect_ranges( Bitmap const & held, values_type const & values ) {
+    using key_type = typename Bitmap::key_type;
+    using ranges_type = std::vector<std::pair<std::uint64_t, std::uint64_t>>;
+    ranges_type expected;
+    for ( auto const value : values ) {
+        if ( !expected.empty() && expected.back().second + 1 == value ) {
+            expected.back().second = value;
+        } else {
+            expected.emplace_back( value, value );
+        }
+    }
+    ranges_type ranges;
+    held.for_each_range( [ & ]( key_type const first, key_type const last ) { ranges.emplace_back( first, last ); } );
+    EXPECT_EQ( ranges, expected );
+}
+
+template <typename Bitmap>
 void expect_every_form( Bitmap const & held, values_type const & values ) {
     using key_type = typename Bitmap::key_type;
     std::vector<key_type> array( values.size() );
     EXPECT_EQ( held.to_array_into( array ), values.size() );
     EXPECT_TRUE( std::ranges::equal( array, values ) );
     expect_iterate( held, values );
+    expect_ranges( held, values );
 }
 
 template <typename Bitmap>
@@ -261,4 +284,21 @@ TEST( BitmapIterationShortKeys, EveryForm ) {
         auto bitmap{ make_bitmap<bitmap_of<std::uint16_t, detail::cow_value_semantics>>( values ) };
         expect_iteration( bitmap, values, std::to_string( count ) );
     }
+}
+
+// The portable loader keeps runs that touch as they are; for_each_range still gives one range.
+TEST( BitmapIterationTouchingRuns, OneRange ) {
+    std::vector<std::byte> bytes( sizeof( std::uint32_t ) );
+    std::uint32_t const cookie{ 12'347 };   // one container; the byte after it says that it is a run container
+    std::memcpy( bytes.data(), &cookie, sizeof( cookie ) );
+    bytes.push_back( std::byte{ 1 } );
+    for ( std::uint16_t const field : { 0, 19, /*runs*/ 2, /*first*/ 10, /*length - 1*/ 9, 20, 9 } ) {
+        auto const raw{ std::bit_cast<std::array<std::byte, 2>>( field ) };
+        bytes.insert( bytes.end(), raw.begin(), raw.end() );
+    }
+    auto const loaded{ bitmap_of<std::uint32_t, detail::cow_value_semantics>::portable_deserialize( bytes ) };
+    ASSERT_TRUE( loaded.has_value() );
+    values_type values;
+    append_span( values, 10, 29 );
+    expect_every_form( *loaded, values );
 }
