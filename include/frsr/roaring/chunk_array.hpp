@@ -315,7 +315,7 @@ public:
         auto * dst_slots{ slots_ };
         auto * dst_keys { keys_ };
         if ( relocating ) {
-            auto const capacity{ std::max( { total, capacity_ < 1024 ? capacity_ * 2 : capacity_ + capacity_ / 4, index_type{ 4 } } ) };
+            auto const capacity{ grown_capacity( total ) };
             fresh     = allocate_block( prefix_bytes( capacity ) + bytes_for( capacity ) );
             if constexpr ( shareable ) {
                 count_from_one( fresh, capacity );
@@ -668,10 +668,18 @@ private:
         size_ -= ( last - first );
     }
 
+    // The room a full table makes to hold `required` entries: none to spare for the first one, so that the table of a
+    // bitmap of one chunk takes 34 bytes and not the 136 of four; then room for four, and from there on twice what it
+    // had, 5/4 past 1024.
     // [croaring-ref] roaring_array.c extend_array: double while small, 5/4 past 1024.
+    [[nodiscard]] index_type grown_capacity( index_type const required ) const noexcept {
+        if ( required == 1 ) {
+            return 1;
+        }
+        return std::max( { required, capacity_ < 1024 ? capacity_ * 2 : capacity_ + capacity_ / 4, index_type{ 4 } } );
+    }
     [[using gnu: cold, noinline]] void grow( index_type const required ) {
-        auto const geometric{ capacity_ < 1024 ? capacity_ * 2 : capacity_ + capacity_ / 4 };
-        relocate( std::max( { required, geometric, index_type{ 4 } } ) );
+        relocate( grown_capacity( required ) );
     }
 
     // Both arrays move to a fresh block of `capacity` entries (never below size_): handles by
