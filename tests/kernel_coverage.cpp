@@ -8,14 +8,20 @@
 #include "bitmap_definitions.hpp"
 #include "kernel_test_support.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <bitset>
+#include <cstdint>
+#include <cstdio>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <random>
 #include <set>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -250,6 +256,101 @@ TEST( KernelCoverage, Sse42DifferenceIntoExactlySlots ) {
     }
 }
 #endif // __SSE4_2__
+
+// Which of the kernels picked when the program starts this run has tested: in the log of the run.
+TEST( KernelCoverage, KernelsPickedAtStartup ) {
+#if FRSR_ROARING_X86_V4
+    std::printf( "x86-64-v4 kernels: %s; VP2INTERSECT kernels: %s\n", detail::have_x86_v4() ? "tested" : "not tested (no such CPU)",
+#   if FRSR_ROARING_VP2
+        detail::have_vp2intersect() ? "tested" : "not tested (no such CPU)" );
+#   else
+        "not built" );
+#   endif
+#else
+    std::printf( "x86-64-v4 kernels: not built\n" );
+#endif
+#if FRSR_ROARING_NEON_ARRAY_INTERSECT
+    std::printf( "NEON array intersection: tested\n" );
+#endif
+}
+
+#if FRSR_ROARING_VP2 || FRSR_ROARING_NEON_ARRAY_INTERSECT
+// Calls check( a, b, expected, description ) for pairs of arrays of lengths below and around the blocks of a kernel, from
+// values that mostly coincide to values spread wide, with the lowest and the highest value of the domain on either side.
+template <typename Check>
+void for_each_intersection_case( Check const check ) {
+    std::mt19937_64 rng{ 0x1A7E };
+    constexpr std::size_t lengths[]{ 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 48, 63, 64, 65, 100, 300 };
+    auto const draw{ [ & ]( std::size_t const count, unsigned const ends, std::size_t const spread ) {
+        std::set<std::uint16_t> values;
+        if ( ( ends & 1U ) != 0 ) { values.insert( 0U ); }
+        if ( ( ends & 2U ) != 0 && count > 1 ) { values.insert( 0xFFFFU ); }
+        while ( values.size() < count ) {
+            values.insert( static_cast<std::uint16_t>( 1U + rng() % ( count * spread ) ) );
+        }
+        return std::vector<std::uint16_t>( values.begin(), values.end() );
+    } };
+    for ( auto const sa : lengths ) {
+        for ( auto const sb : lengths ) {
+            for ( unsigned ends{ 0 }; ends < 16; ++ends ) {
+                for ( std::size_t const spread : { 1U, 3U, 40U } ) {
+                    auto const a{ draw( sa, ends & 3U, spread ) };
+                    auto const b{ draw( sb, ends >> 2U, spread ) };
+                    std::vector<std::uint16_t> expected;
+                    std::ranges::set_intersection( a, b, std::back_inserter( expected ) );
+                    SCOPED_TRACE( ::testing::Message() << "sa=" << sa << " sb=" << sb << " ends=" << ends << " spread=" << spread );
+                    check( a, b, expected );
+                }
+            }
+        }
+    }
+}
+
+// Whether `out` holds `expected` from `guard` on, and `canary` before it and from `room` values past it.
+[[nodiscard]] ::testing::AssertionResult holds_only( std::vector<std::uint16_t> const & out, std::size_t const guard, std::vector<std::uint16_t> const & expected, std::size_t const room, std::uint16_t const canary ) {
+    auto const is_canary{ [ canary ]( std::uint16_t const value ) { return value == canary; } };
+    auto const begin{ out.begin() + static_cast<std::ptrdiff_t>( guard ) };
+    if ( !std::equal( expected.begin(), expected.end(), begin ) )                                        { return ::testing::AssertionFailure() << "other values"; }
+    if ( !std::all_of( out.begin(), begin, is_canary ) )                                                 { return ::testing::AssertionFailure() << "wrote before the output"; }
+    if ( !std::all_of( begin + static_cast<std::ptrdiff_t>( room ), out.end(), is_canary ) )             { return ::testing::AssertionFailure() << "wrote past the output"; }
+    return ::testing::AssertionSuccess();
+}
+#endif
+
+#if FRSR_ROARING_VP2
+TEST( KernelCoverage, Vp2IntersectionAcrossBlockEdges ) {
+    if ( !detail::have_vp2intersect() ) {
+        GTEST_SKIP() << "no AVX-512 VP2INTERSECT";
+    }
+    for_each_intersection_case( []( auto const & a, auto const & b, auto const & expected ) {
+        constexpr std::size_t   guard{ 64 };
+        constexpr std::uint16_t canary{ 0xCAFE };
+        auto const room{ std::min( a.size(), b.size() ) + 16 };   // a store writes a whole block
+        std::vector<std::uint16_t> out( guard + room + guard, canary );
+        ASSERT_EQ( detail::x86_vp2::intersect_sorted_uint16( a.data(), a.size(), b.data(), b.size(), out.data() + guard ), expected.size() );
+        EXPECT_TRUE( holds_only( out, guard, expected, room, canary ) );
+    } );
+}
+#endif // FRSR_ROARING_VP2
+
+#if FRSR_ROARING_NEON_ARRAY_INTERSECT
+// The NEON intersection into an output, over its left operand and counted.
+TEST( KernelCoverage, NeonIntersectionAcrossBlockEdges ) {
+    for_each_intersection_case( []( auto const & a, auto const & b, auto const & expected ) {
+        constexpr std::size_t   guard{ 64 };
+        constexpr std::uint16_t canary{ 0xCAFE };
+        auto const room{ std::min( a.size(), b.size() ) + 8 };   // a store writes a whole vector
+        std::vector<std::uint16_t> out( guard + room + guard, canary );
+        ASSERT_EQ( detail::intersect_array_array_neon( a.data(), a.size(), b.data(), b.size(), out.data() + guard ), expected.size() );
+        EXPECT_TRUE( holds_only( out, guard, expected, room, canary ) );
+        std::vector<std::uint16_t> in_place( guard + a.size() + guard, canary );
+        std::ranges::copy( a, in_place.begin() + guard );
+        ASSERT_EQ( detail::intersect_array_array_inplace_neon( in_place.data() + guard, a.size(), b.data(), b.size() ), expected.size() );
+        EXPECT_TRUE( holds_only( in_place, guard, expected, a.size(), canary ) ) << "in place";
+        EXPECT_EQ( detail::intersect_cardinality_array_array_neon( a.data(), a.size(), b.data(), b.size() ), expected.size() );
+    } );
+}
+#endif // FRSR_ROARING_NEON_ARRAY_INTERSECT
 
 #if FRSR_ROARING_ENABLE_SMALL_ARRAY_UNION
 // The one-merge union of two short arrays: the same values on both sides, one side the other plus the domain's top
@@ -2154,7 +2255,6 @@ void full_array_lifecycle_case() {
 TEST( KernelCoverage, FullArrayLifecycleValue ) { full_array_lifecycle_case<Bitmap32>(); }
 TEST( KernelCoverage, FullArrayLifecycleCow ) { full_array_lifecycle_case<CowBitmap32>(); }
 
-
 // A result of few values is an array when the build's limit for the AND covers it, a bitset otherwise: the materializing AND
 // (`a & b`) and the in-place AND (`a &= b`) have a limit each, and both leave the values the same.
 TEST( KernelCoverage, SparseBitsetAndResultKindFollowsTheLimit ) {
@@ -2186,5 +2286,90 @@ TEST( KernelCoverage, SparseBitsetAndResultKindFollowsTheLimit ) {
         EXPECT_TRUE( matches( step, Values32{ expected.begin(), expected.end() } ) );
     }
 }
+
+} // namespace
+
+namespace {
+
+namespace edges {
+
+using namespace frsr::roaring;
+using B32 = bitmap<std::uint32_t>;
+using V = std::vector<std::uint32_t>;
+constexpr std::uint32_t chunk{ 65'536 };
+
+template <typename B = B32>
+B runs( std::initializer_list<std::pair<std::uint32_t, std::uint32_t>> const list ) {
+    B b;
+    for ( auto const [ first, last ] : list ) { b.add_closed_range( first, last ); }
+    b.optimize_keep_bitsets();
+    EXPECT_EQ( b.statistics().run_containers, 1U );
+    return b;
+}
+
+// every second value of [0, 65536) but none of [hole_first, hole_last], plus `extra`
+B32 bitset_without( std::uint32_t const hole_first, std::uint32_t const hole_last, V const & extra = {} ) {
+    V v;
+    for ( std::uint32_t i{ 0 }; i < chunk; i += 2 ) { if ( i < hole_first || i > hole_last ) { v.push_back( i ); } }
+    v.insert( v.end(), extra.begin(), extra.end() );
+    std::ranges::sort( v );
+    B32 b{ v };
+    EXPECT_EQ( b.statistics().bitset_containers, 1U );
+    return b;
+}
+
+// The last three values of a small array are searched for in a large one two and one at a time
+TEST( KernelEdges, SkewedIntersectionWhoseSecondLastValueIsAbsentAndLastIsTheNextPresentOne ) {
+    V large;
+    for ( std::uint32_t i{ 0 }; i < 4000; ++i ) { large.push_back( 10 * i ); }
+    for ( std::uint32_t const k1 : { 15U, 5005U, 20'001U, 39'985U } ) {
+        V const small{ 0, k1, ( k1 / 10 + 1 ) * 10 };
+        EXPECT_EQ( ( B32{ small } & B32{ large } ).to_vector(), ( V{ 0, small[ 2 ] } ) ) << k1;
+        EXPECT_EQ( ( B32{ large } & B32{ small } ).to_vector(), ( V{ 0, small[ 2 ] } ) ) << k1;
+        EXPECT_EQ( B32{ small }.and_cardinality( B32{ large } ), 2U ) << k1;
+    }
+}
+
+// Run containers that share exactly one value, the end of one and the start of the other
+TEST( KernelEdges, RunsThatTouchInOneValueIntersect ) {
+    auto const left{ runs( { { 100, 200 }, { 1000, 1100 } } ) };
+    auto const at_end{ runs( { { 200, 300 }, { 5000, 5100 } } ) };
+    auto const at_begin{ runs( { { 10, 100 }, { 7000, 7100 } } ) };
+    EXPECT_TRUE( left.intersects( at_end ) );
+    EXPECT_TRUE( at_end.intersects( left ) );
+    EXPECT_TRUE( left.intersects( at_begin ) );
+    EXPECT_TRUE( at_begin.intersects( left ) );
+    EXPECT_FALSE( left.intersects( runs( { { 201, 999 }, { 1101, 1200 } } ) ) );
+}
+
+// A run and a bitset that share the run's first or last word but no value of the run
+TEST( KernelEdges, RunNextToSetBitsOfTheSameWordDoesNotIntersectTheBitset ) {
+    auto const run{ runs( { { 1000, 1300 } } ) };   // words 15 (bit 40) to 20 (bit 20)
+    auto const before{ bitset_without( 1000, 1343 ) };   // bits of word 15 below the run
+    auto const after { bitset_without(  960, 1300 ) };   // bits of word 20 above the run
+    EXPECT_FALSE( run.intersects( before ) );
+    EXPECT_FALSE( before.intersects( run ) );
+    EXPECT_FALSE( run.intersects( after  ) );
+    EXPECT_FALSE( after .intersects( run ) );
+    EXPECT_TRUE( run.intersects( bitset_without( 960, 1343, { 1000 } ) ) );
+    EXPECT_TRUE( bitset_without( 960, 1343, { 1300 } ).intersects( run ) );
+}
+
+// The symmetric difference of touching runs is one run, not two (seen in the serialized size)
+TEST( KernelEdges, SymmetricDifferenceJoinsTouchingRuns ) {
+    B32 const joined{ runs( { { 100, 499 }, { 1000, 1499 } } ) };
+    auto const a{ runs( { { 100, 299 }, { 1200, 1499 } } ) };
+    auto const b{ runs( { { 300, 499 }, { 1000, 1199 } } ) };
+    EXPECT_EQ( ( a ^ b ).portable_size_in_bytes(), joined.portable_size_in_bytes() );
+    auto in_place{ a };
+    in_place ^= b;
+    EXPECT_EQ( in_place.portable_size_in_bytes(), joined.portable_size_in_bytes() );
+    auto flipped{ a };
+    flipped.flip_closed_range( 300, 499 );
+    flipped.flip_closed_range( 1000, 1199 );
+    EXPECT_EQ( flipped.portable_size_in_bytes(), joined.portable_size_in_bytes() );
+}
+
+} // namespace edges
 
 } // namespace
