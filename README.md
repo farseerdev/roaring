@@ -231,7 +231,7 @@ the program. A program built with other settings fails to link instead of runnin
 - Namespace: `frsr::roaring`
 - Naming: `snake_case`
 - CMake target: `frsr_roaring` with alias `frsr::roaring`
-- License: MIT
+- License: MIT (`LICENSE`); CRoaring's notice for the parts ported from it is in `THIRD_PARTY_NOTICES.md`
 - Primary development environment: embedded as `deps/roaring` inside `farseerdev/rama`
 
 ## Source reference markers
