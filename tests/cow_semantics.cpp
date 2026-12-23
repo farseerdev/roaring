@@ -2,9 +2,11 @@
 // (Models 2 and 3) plus the Model-1 value-semantics baseline.
 //
 // The primary correctness gate is allocation accounting: this TU replaces the
-// global operator new/delete with counting versions, so sharing (copy without
-// allocation), the write barrier (exactly one clone allocation), and last-owner
-// release (live-allocation balance) are asserted directly rather than inferred.
+// global operator new/delete with counting versions (and, with mimalloc linked in,
+// installs the same accounting in the hooks of allocation_hooks.hpp), so sharing
+// (copy without allocation), the write barrier (exactly one clone allocation), and
+// last-owner release (live-allocation balance) are asserted directly rather than
+// inferred.
 //
 // Under ThreadSanitizer the counting harness is disabled: TSan's runtime ships
 // its own global replacement operators (duplicate-symbol link error otherwise),
@@ -78,36 +80,85 @@ std::array<void *, 64> g_uncounted{};
     return found;
 }
 
-[[nodiscard]] void * counted_allocate( std::size_t const size ) {
+// What every allocation goes through, whichever allocator serves it: false means this one is to fail.
+[[nodiscard]] bool allocation_allowed() {
     if ( auto const hook{ frsr::roaring::kernel_test::alloc_fault::on_allocate } ) {
         hook();
     }
-    if ( frsr::roaring::kernel_test::alloc_fault::should_fail() ) {
-        throw std::bad_alloc{};
-    }
-    auto * const p{ std::malloc( size ? size : 1 ) };
-    if ( !p ) {
-        throw std::bad_alloc{};
-    }
+    return !frsr::roaring::kernel_test::alloc_fault::should_fail();
+}
+
+void count_allocation( void * const p ) noexcept {
     // A block the C++ runtime freed behind the operators leaves its entry here, and the address is handed out again:
     // a stale entry must not make the new block's free look uncounted.
     static_cast<void>( uncounted_block( p, false ) );
     if ( t_uncounted_depth != 0 && uncounted_block( p, true ) ) {
-        return p;
+        return;
     }
     g_total_allocations.fetch_add( 1, std::memory_order_relaxed );
     g_live_allocations .fetch_add( 1, std::memory_order_relaxed );
+}
+
+void count_free( void * const p ) noexcept {
+    if ( !uncounted_block( p, false ) ) {
+        g_live_allocations.fetch_sub( 1, std::memory_order_relaxed );
+    }
+}
+
+[[nodiscard]] void * counted_allocate( std::size_t const size ) {
+    auto * const p{ allocation_allowed() ? std::malloc( size ? size : 1 ) : nullptr };
+    if ( !p ) {
+        throw std::bad_alloc{};
+    }
+    count_allocation( p );
     return p;
 }
 
 void counted_free( void * const p ) noexcept {
     if ( p ) {
-        if ( !uncounted_block( p, false ) ) {
-            g_live_allocations.fetch_sub( 1, std::memory_order_relaxed );
-        }
+        count_free( p );
         std::free( p );
     }
 }
+
+[[nodiscard]] void * counted_allocate( std::size_t const size, std::align_val_t const alignment ) {
+    auto const align{ static_cast<std::size_t>( alignment ) };
+    auto const bytes{ ( ( size ? size : 1 ) + align - 1 ) & ~( align - 1 ) }; // aligned_alloc wants a multiple
+    void * p{ nullptr };
+    if ( allocation_allowed() ) {
+#   ifdef _WIN32
+        p = ::_aligned_malloc( bytes, align );
+#   else
+        p = std::aligned_alloc( align, bytes );
+#   endif
+    }
+    if ( !p ) {
+        throw std::bad_alloc{};
+    }
+    count_allocation( p );
+    return p;
+}
+
+void counted_free( void * const p, std::align_val_t ) noexcept {
+    if ( p ) {
+        count_free( p );
+#   ifdef _WIN32
+        ::_aligned_free( p );
+#   else
+        std::free( p );
+#   endif
+    }
+}
+
+#   if FRSR_ROARING_TEST_ALLOCATION_HOOKS && ( FRSR_ROARING_HAS_MIMALLOC || PSI_VM_HAS_MIMALLOC )
+[[maybe_unused]] bool const g_hooks_installed{ [] noexcept {
+    namespace hooks = frsr::roaring::kernel_test::allocation_hooks;
+    hooks::allowed   = &allocation_allowed;
+    hooks::allocated = []( void * const p ) { count_allocation( p ); };
+    hooks::freed     = &count_free;
+    return true;
+}() };
+#   endif
 #endif // FRSR_TESTS_COUNT_ALLOCATIONS
 
 } // anonymous namespace
@@ -137,6 +188,29 @@ void * operator new[]( std::size_t const size, std::nothrow_t const & ) noexcept
 }
 void operator delete  ( void * const p, std::nothrow_t const & ) noexcept { counted_free( p ); }
 void operator delete[]( void * const p, std::nothrow_t const & ) noexcept { counted_free( p ); }
+// The aligned forms: a bitset's words that carry no refcount are allocated with them.
+void * operator new  ( std::size_t const size, std::align_val_t const alignment ) { return counted_allocate( size, alignment ); }
+void * operator new[]( std::size_t const size, std::align_val_t const alignment ) { return counted_allocate( size, alignment ); }
+void operator delete  ( void * const p, std::align_val_t const alignment ) noexcept { counted_free( p, alignment ); }
+void operator delete[]( void * const p, std::align_val_t const alignment ) noexcept { counted_free( p, alignment ); }
+void operator delete  ( void * const p, std::size_t, std::align_val_t const alignment ) noexcept { counted_free( p, alignment ); }
+void operator delete[]( void * const p, std::size_t, std::align_val_t const alignment ) noexcept { counted_free( p, alignment ); }
+void * operator new  ( std::size_t const size, std::align_val_t const alignment, std::nothrow_t const & ) noexcept {
+    try {
+        return counted_allocate( size, alignment );
+    } catch ( ... ) {
+        return nullptr;
+    }
+}
+void * operator new[]( std::size_t const size, std::align_val_t const alignment, std::nothrow_t const & ) noexcept {
+    try {
+        return counted_allocate( size, alignment );
+    } catch ( ... ) {
+        return nullptr;
+    }
+}
+void operator delete  ( void * const p, std::align_val_t const alignment, std::nothrow_t const & ) noexcept { counted_free( p, alignment ); }
+void operator delete[]( void * const p, std::align_val_t const alignment, std::nothrow_t const & ) noexcept { counted_free( p, alignment ); }
 #endif // FRSR_TESTS_COUNT_ALLOCATIONS
 
 namespace {
@@ -485,6 +559,9 @@ TEST( ValueSemanticsCow, CopyDeepClones ) {
 // An assignment that cannot get the block for its copy leaves the target as it was: it must not be left holding the
 // source's payload, which both would then free.
 TEST( ValueSemanticsCow, AFailedCopyAssignmentLeavesBothSidesAsTheyWere ) {
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
 #if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else

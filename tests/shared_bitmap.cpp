@@ -86,7 +86,7 @@ TYPED_TEST( SharedBitmap, AnEmptyHandleHoldsNothing ) {
     EXPECT_FALSE( handle.remove( 7 ) );
     EXPECT_FALSE( handle.shares_storage_with( fr::shared_bitmap<bitmap>{} ) );
     auto const sample{ make_sample<bitmap>() };
-#if !FRSR_ROARING_HAS_MIMALLOC && FRSR_TESTS_COUNT_ALLOCATIONS
+#if FRSR_TESTS_COUNT_ALLOCATIONS
     {
         // nothing here allocates: every allocation would fail
         alloc_fault::armed const armed{ 1 };
@@ -381,7 +381,10 @@ TYPED_TEST( SharedBitmap, AnEditorChangesTheHandlesOwnBitmap ) {
 // holds what it held, and the handle's cardinality is the bitmap's.
 TYPED_TEST( SharedBitmap, AFailedCopyLeavesTheHandleAsItWas ) {
     using bitmap = TypeParam;
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
     auto const sample{ make_sample<bitmap>() };

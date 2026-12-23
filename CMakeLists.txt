@@ -449,6 +449,22 @@ function(frsr_roaring_see_definitions target)
     target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/src)
 endfunction()
 
+# A test build: the library and the programs linked to it call mimalloc through hooks the tests install, so that
+# allocations can be counted and made to fail when mimalloc is linked in (tests/allocation_hooks.hpp; without
+# mimalloc it changes nothing). Off by default when benchmarks are built too: they link the same library and would
+# measure the hooks.
+set(_frsr_hooks_default OFF)
+if(FRSR_ROARING_BUILD_TESTS AND NOT FRSR_ROARING_BUILD_BENCHMARKS)
+    set(_frsr_hooks_default ON)
+endif()
+option(FRSR_ROARING_TEST_ALLOCATION_HOOKS "Route the mimalloc calls through hooks of the tests (a test build)" ${_frsr_hooks_default})
+if(FRSR_ROARING_TEST_ALLOCATION_HOOKS)
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_TEST_ALLOCATION_HOOKS=1)
+    target_compile_options(frsr_roaring ${_frsr_scope}
+        "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/FI${PROJECT_SOURCE_DIR}/tests/allocation_hooks.hpp,SHELL:-include ${PROJECT_SOURCE_DIR}/tests/allocation_hooks.hpp>"
+    )
+endif()
+
 if(FRSR_ROARING_BUILD_TESTS)
     enable_testing()
 

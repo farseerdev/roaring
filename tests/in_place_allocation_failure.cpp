@@ -150,7 +150,10 @@ void check_failures( Bitmap const & left, Bitmap const & right, std::span<operat
 TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
     using bitmap = TypeParam;
     using key_type = typename bitmap::key_type;
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
     auto const right{ make_right<bitmap>() };
@@ -179,6 +182,9 @@ TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
 TEST( InPlaceAllocationFailureOfACopy, IntoTheMiddleOfTheTableTakesNothingFromTheRightSide ) {
     // value semantics: a copied chunk is an allocation
     using bitmap = bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>;
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
 #if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
@@ -220,7 +226,10 @@ TEST( InPlaceAllocationFailureOfACopy, IntoTheMiddleOfTheTableTakesNothingFromTh
 // An add that makes a new chunk and fails leaves the bitmap as it was: no empty chunk is left in the table.
 TYPED_TEST( InPlaceAllocationFailure, AnAddOfANewChunkLeavesNoEmptyChunk ) {
     using bitmap = TypeParam;
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
     constexpr auto key{ 12 * 65'536 + 7 };
@@ -314,7 +323,10 @@ template <typename Bitmap>
 // side that nothing else holds (the words are cleared in place).
 TYPED_TEST( InPlaceAllocationFailure, ABitsetTakenBelowTheArrayLimitLeavesTheLeftSideValid ) {
     using bitmap = TypeParam;
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
     auto const right_runs { make_dense_right_runs<bitmap>() };

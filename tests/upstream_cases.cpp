@@ -145,7 +145,7 @@ private:
 // allocations fail.
 template <typename F>
 decltype( auto ) without_allocating( F && f ) {
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     return f();
 #else
     frsr::roaring::kernel_test::alloc_fault::armed const armed{ 1 };

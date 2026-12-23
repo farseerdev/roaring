@@ -607,7 +607,10 @@ TEST( SymmetricDifference, AgainstKeysAndBitStrings ) {
 // A set operation that runs out of memory leaves the bitmaps valid: an operand is never changed, and the left side
 // of an in-place exclusive-or is a legal bitmap (its contents are only defined when the call returned).
 TEST( SymmetricDifference, AnAllocationFailureLeavesValidBitmaps ) {
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
     std::mt19937_64 rng{ 31 };

@@ -146,7 +146,7 @@ TEST( UpstreamContainers, shrink_to_fit_failed_realloc_test ) {
     if constexpr ( detail::allocation_failure_terminates ) {
         GTEST_SKIP() << "an allocation failure terminates in this build";
     }
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations cannot be made to fail in this build";
 #else
     namespace fault = frsr::roaring::kernel_test::alloc_fault;

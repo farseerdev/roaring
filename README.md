@@ -260,6 +260,11 @@ ctest --test-dir build --output-on-failure
 The configurations are `Debug`, `Release` and `DevRelease` (Release with assertions on and debug information).
 On Windows use clang-cl (`-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`); `cl.exe` is not supported.
 
+To run the tests with mimalloc linked in, add `-DFRSR_ROARING_HAS_MIMALLOC=1` and mimalloc's include directory to
+`CMAKE_CXX_FLAGS`, its library to the link, and configure with `-DFRSR_ROARING_TEST_ALLOCATION_HOOKS=ON` (the default when
+benchmarks are not built). The hooks route the library's mimalloc calls through the tests, which count allocations and
+make them fail; `.github/workflows/ci.yml` has the lanes.
+
 What the top-level build sets, for the library, the tests, the benchmarks and the CRoaring comparison target alike:
 
 - the linker: lld with Clang, the default linker with GCC; unused sections are dropped and identical functions merged;

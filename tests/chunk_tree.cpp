@@ -542,7 +542,10 @@ TYPED_TEST(ChunkTreeTyped, ConcurrentReadersOfADirectoryTable) {
 // through adoption, growth, giving the directory up, shrinking and the bulk builds.
 TYPED_TEST(ChunkTreeTyped, AnAllocationFailureLeavesTheTableAsItWas) {
     using tree = TypeParam;
-#if FRSR_ROARING_HAS_MIMALLOC || !FRSR_TESTS_COUNT_ALLOCATIONS
+    if constexpr ( frsr::roaring::detail::allocation_failure_terminates ) {
+        GTEST_SKIP() << "an allocation failure terminates in this build";
+    }
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
     GTEST_SKIP() << "allocations of the table cannot be made to fail in this build";
 #else
     for ( std::uint32_t const period : { 2U, 3U, 5U, 11U, 41U } ) {
