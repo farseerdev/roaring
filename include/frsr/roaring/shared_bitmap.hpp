@@ -91,7 +91,7 @@ public:
 
     // Whether `value` was added (it was not held).
     [[nodiscard]] bool add( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
-        if ( !is_unique() && block_->value.contains( value ) ) {
+        if ( !is_unique() && block_->value.contains( value FRSR_ROARING_ASCENDING_ARGUMENT ) ) {
             return false;
         }
         bool added{ false };
@@ -101,7 +101,7 @@ public:
 
     // Whether `value` was removed (it was held).
     [[nodiscard]] bool remove( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
-        if ( block_ == nullptr || ( !is_unique() && !block_->value.contains( value ) ) ) {
+        if ( block_ == nullptr || ( !is_unique() && !block_->value.contains( value FRSR_ROARING_ASCENDING_ARGUMENT ) ) ) {
             return false;
         }
         bool removed{ false };

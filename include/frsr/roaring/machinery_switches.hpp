@@ -4,9 +4,9 @@
 //
 // A build with every switch off runs the plain forms the reference runs (the scalar merges, a plain allocator call
 // for a word block, the decoder loops of bitset_util.c); a switch on adds one piece of machinery back. Each is a
-// macro that defaults to 1 (on), set otherwise with -DFRSR_ROARING_ENABLE_<NAME>=0 or with the CMake cache variable of
-// the same name; -DFRSR_ROARING_PLAIN=ON (CMake) turns every one off at once, and a switch that is given a value as
-// well keeps it.
+// macro that defaults to 1 (on; BRANCHLESS_RUN_LOOKUP defaults to 0), set otherwise with -DFRSR_ROARING_ENABLE_<NAME>=0
+// (=1) or with the CMake cache variable of the same name; -DFRSR_ROARING_PLAIN=ON (CMake) turns every one off at once,
+// and a switch that is given a value as well keeps it.
 //
 // A switch changes the code of the compiled bitmaps, so a program has to be built with the values of the library it
 // links (library_configuration.hpp makes any other combination fail to link).
@@ -32,6 +32,10 @@
 //   U64_DECODERS               the AVX-512 decoders of a bitset into 64-bit values (the reference decodes 64-bit bitmaps through a
 //                              32-bit scratch)
 //   RUNS_FROM_SORTED           the AVX-512 conversion of sorted 16-bit values into runs
+//   BRANCHLESS_RUN_LOOKUP      off by default: contains(), contains_bulk() and the frozen view's contains() without an order
+//                              argument take their keys to be in random order and search a run container without a branch on a
+//                              compare (lookup_order.hpp; a lookup can name its order in any build). The lookups the library makes
+//                              itself, those of set operations included, do not change
 
 #include <cstdint>
 
@@ -77,6 +81,9 @@
 #ifndef FRSR_ROARING_ENABLE_RUNS_FROM_SORTED
 #   define FRSR_ROARING_ENABLE_RUNS_FROM_SORTED 1
 #endif
+#ifndef FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP
+#   define FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP 0
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -96,7 +103,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_VPTEST_WORD_TESTS != 0 ? 1U : 0U ) << 10U ) |
         ( ( FRSR_ROARING_ENABLE_EQUAL_STRETCH_FOLLOW != 0 ? 1U : 0U ) << 11U ) |
         ( ( FRSR_ROARING_ENABLE_U64_DECODERS != 0 ? 1U : 0U ) << 12U ) |
-        ( ( FRSR_ROARING_ENABLE_RUNS_FROM_SORTED != 0 ? 1U : 0U ) << 13U )
+        ( ( FRSR_ROARING_ENABLE_RUNS_FROM_SORTED != 0 ? 1U : 0U ) << 13U ) |
+        ( ( FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP != 0 ? 1U : 0U ) << 15U )
     };
 };
 

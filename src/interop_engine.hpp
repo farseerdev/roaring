@@ -279,7 +279,7 @@ auto interop_engine<Bitmap>::covers( handle_type const & slot, handle_type const
             return true;
         case container_kind::array:
             for ( auto const value : piece.as_array().values ) {
-                if ( !container_contains<layout_type, cow_policy>( slot, value ) ) { return false; }
+                if ( !container_contains<layout_type, cow_policy>( slot, value FRSR_ROARING_ASCENDING_ARGUMENT ) ) { return false; }
             }
             return true;
         case container_kind::bitset:

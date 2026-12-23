@@ -1662,21 +1662,10 @@ public:
 
     explicit run_cref( container_handle<Layout, CowPolicy> const & handle ) noexcept : runs{ handle }, handle_{ &handle } {}
 
+    // The library's own lookups name no order: their values ascend.
+    template <lookup_order order = lookup_order::ascending>
     [[nodiscard]] [[gnu::hot]] [[gnu::always_inline]] bool contains( low_type const value ) const noexcept {
-        // interleaved_binary_search returns the run index when value exactly equals a run's
-        // begin, else -(insertion_point + 1). A run covers the closed interval [begin, end],
-        // so on an inexact match we must still test the run immediately before the insertion
-        // point (the last run with begin < value) against its end.
-        // [croaring-ref] deps/croaring/src/containers/run.c:run_container_contains
-        auto index{ ::frsr::roaring::interleaved_binary_search( runs.data(), static_cast<int32_t>( runs.size() ), value ) };
-        if ( index >= 0 ) {
-            return true;
-        }
-        index = -index - 2;
-        if ( index < 0 ) {
-            return false;
-        }
-        return value <= runs[ static_cast<std::uint32_t>( index ) ].end;
+        return run_list_contains<order>( runs.data(), static_cast<std::int32_t>( runs.size() ), value );
     }
 
     [[nodiscard]] std::size_t size() const noexcept { return handle_->cardinality(); }

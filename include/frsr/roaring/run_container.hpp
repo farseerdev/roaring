@@ -1,7 +1,9 @@
 #pragma once
 
 #include <frsr/roaring/container_layout.hpp>
+#include <frsr/roaring/lookup_order.hpp>
 #include <frsr/roaring/run.hpp>
+#include <frsr/roaring/sorted_search.hpp>
 
 #include <algorithm>
 #include <concepts>
@@ -38,6 +40,52 @@ template <std::unsigned_integral LowType>
     LowType const ikey
 );
 
+namespace detail {
+
+// Whether one of the `count` runs covers `value`, found without a branch on a compare: the search of lookup_order::random. The list
+// is cut to a quarter by three compares that do not wait for each other. Not inlined, as array_container_contains is not: the loop
+// at every call site would cost code size and give the lookups in the other containers registers to save.
+template <std::unsigned_integral LowType>
+[[ nodiscard, gnu::noinline ]] inline bool run_list_contains_branchless( run<LowType> const * runs, std::uint32_t count, LowType const value ) noexcept {
+    if ( count == 0 ) { return false; }
+    // The last run that begins at or before the value stays in the list; when there is none, the first run does.
+    while ( count >= 4 ) {
+        auto const quarter{ count / 4 };
+        auto const lower{ select_unpredictable( runs[     quarter ].begin <= value, runs +     quarter, runs               ) };
+        auto const upper{ select_unpredictable( runs[ 3 * quarter ].begin <= value, runs + 3 * quarter, runs + 2 * quarter ) };
+        runs = select_unpredictable( runs[ 2 * quarter ].begin <= value, upper, lower );
+        count -= 3 * quarter;
+    }
+    // One to three runs are left. `middle` is 0 or 1 and `last - middle` too, so each step is the compare's bit or nothing. (Sums and
+    // not two selects: GCC makes a branch of the last select.)
+    auto const middle{ count / 2 };
+    auto const last  { count - 1 };
+    runs += ( middle & std::uint32_t{ runs[ middle ].begin <= value } ) + ( ( last - middle ) & std::uint32_t{ runs[ last ].begin <= value } );
+    return ( runs->begin <= value ) & ( value <= runs->end );
+}
+
+// Whether one of the `count` runs covers `value`.
+template <lookup_order order, std::unsigned_integral LowType>
+[[ nodiscard, gnu::always_inline ]] inline bool run_list_contains( run<LowType> const * const runs, std::int32_t const count, LowType const value ) noexcept {
+    if constexpr ( order == lookup_order::random ) { return run_list_contains_branchless( runs, static_cast<std::uint32_t>( count ), value ); }
+    // interleaved_binary_search returns the run index when value exactly equals a run's
+    // begin, else -(insertion_point + 1). A run covers the closed interval [begin, end],
+    // so on an inexact match we must still test the run immediately before the insertion
+    // point (the last run with begin < value) against its end.
+    // [croaring-ref] deps/croaring/src/containers/run.c:run_container_contains
+    auto index{ interleaved_binary_search( runs, count, value ) };
+    if ( index >= 0 ) {
+        return true;
+    }
+    index = -index - 2;
+    if ( index < 0 ) {
+        return false;
+    }
+    return value <= runs[ static_cast<std::uint32_t>( index ) ].end;
+}
+
+} // namespace detail
+
 template <std::unsigned_integral Key>
 struct run_container {
     using layout_type = container_layout<Key>;
@@ -51,20 +99,7 @@ struct run_container {
     >;
 
     [[nodiscard]] [[gnu::hot]] [[gnu::always_inline]] bool contains( low_type const value ) const noexcept {
-        // interleaved_binary_search returns the run index when value exactly equals a run's
-        // begin, else -(insertion_point + 1). A run covers the closed interval [begin, end],
-        // so on an inexact match we must still test the run immediately before the insertion
-        // point (the last run with begin < value) against its end.
-        // [croaring-ref] deps/croaring/src/containers/run.c:run_container_contains
-        auto index{ interleaved_binary_search( runs.data(), static_cast<int32_t>( runs.size() ), value ) };
-        if ( index >= 0 ) {
-            return true;
-        }
-        index = -index - 2;
-        if ( index < 0 ) {
-            return false;
-        }
-        return value <= runs[ static_cast<std::uint32_t>( index ) ].end;
+        return detail::run_list_contains<lookup_order::ascending>( runs.data(), static_cast<std::int32_t>( runs.size() ), value );
     }
 
     [[nodiscard]] bool add( low_type const value ) {

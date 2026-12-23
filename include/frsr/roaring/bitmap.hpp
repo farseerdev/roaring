@@ -581,6 +581,20 @@ public:
 
     [[nodiscard]] bool contains_bulk( bulk_context & ctx, key_type const value ) const noexcept;
 
+    // The two lookups for a caller that knows the order of its keys (lookup_order.hpp): pass lookup_order::random for keys in
+    // random order. (Templates, so that the compiled instantiations hold no code for them.)
+    template <typename Self>
+    [[ nodiscard, gnu::always_inline ]] bool contains( this Self const & self, key_type const value, lookup_order const order ) noexcept {
+        auto const at{ self.chunks_.find( layout_type::chunk_key( value ) ) };
+        return at != self.chunks_.end() && detail::container_contains( self.chunks_.slot( at ), layout_type::low_key( value ), order );
+    }
+    template <typename Self>
+    [[ nodiscard, gnu::always_inline ]] bool contains_bulk( this Self const & self, bulk_context & ctx, key_type const value, lookup_order const order ) noexcept {
+        return order == lookup_order::random
+            ? self.template contains_bulk_as<lookup_order::random   >( ctx, value )
+            : self.template contains_bulk_as<lookup_order::ascending>( ctx, value );
+    }
+
     [[nodiscard]] bool add( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
         return add_impl( value, nullptr );
@@ -596,7 +610,7 @@ public:
     [[nodiscard]] bool remove( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
         FRSR_ROARING_WRITE_SCOPE;
         if constexpr ( table_sharing ) {
-            if ( unchanged_while_shared( [ this, value ] { return !contains( value ); } ) ) {
+            if ( unchanged_while_shared( [ this, value ] { return !contains( value FRSR_ROARING_ASCENDING_ARGUMENT ); } ) ) {
                 return false;
             }
         }
@@ -2051,6 +2065,36 @@ private:
         return false;
     }
 
+    // contains_bulk( ctx, value ) with the search of a run container fixed at compile time, another chunk than the one before
+    // included. The compiled function spells the same steps out: made from this template it is not the same object code.
+    template <lookup_order order>
+    [[nodiscard]] [[gnu::always_inline]] bool contains_bulk_as( bulk_context & ctx, key_type const value ) const noexcept {
+        auto const chunk{ layout_type::chunk_key( value ) };
+        auto const low  { layout_type::low_key( value ) };
+        if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() ) [[likely]] {
+            if ( ctx.chunk == chunk ) {
+                return order == default_lookup_order ? detail::container_contains( *ctx.slot, low ) : detail::container_contains( *ctx.slot, low, order );
+            }
+            if ( try_adjacent_chunk( chunk, ctx.at ) ) {
+                ctx.chunk           = chunk;
+                ctx.slot            = &chunks_.slot( ctx.at );
+                ctx.payload_private = false;
+                return order == default_lookup_order ? detail::container_contains( *ctx.slot, low ) : detail::container_contains( *ctx.slot, low, order );
+            }
+        }
+        auto const at{ lower_bound_outlined( chunk ) };
+        if ( at == chunks_.end() || chunks_.key( at ) != chunk ) {
+            ctx.reset();
+            return false;
+        }
+        ctx.chunk           = chunk;
+        ctx.at              = at;
+        ctx.slot            = &chunks_.slot( at );
+        ctx.generation      = chunks_.generation();
+        ctx.payload_private = false;
+        return order == default_lookup_order ? detail::container_contains( *ctx.slot, low ) : detail::container_contains( *ctx.slot, low, order );
+    }
+
     // Fast container creation from an owned array handle: skips run detection for hot
     // binary-op paths. Run conversion (if desired) is deferred to optimize_for_storage()
     // / bulk_or_finish().
@@ -2371,7 +2415,7 @@ private:
 #else
             bool const known_own{ ctx != nullptr && ctx->slot != nullptr && ctx->payload_private && ctx->generation == chunks_.generation() };
 #endif
-            if ( !known_own && unchanged_while_shared( [ this, value ] { return contains( value ); }, chunks_.size() + 1 ) ) {
+            if ( !known_own && unchanged_while_shared( [ this, value ] { return contains( value FRSR_ROARING_ASCENDING_ARGUMENT ); }, chunks_.size() + 1 ) ) {
                 return false;
             }
         }
@@ -2486,10 +2530,10 @@ private:
     // Whether every key of `values` is held, and whether any is: the questions a batch of keys asks of a shared table, which
     // stop at the first key that answers them.
     [[nodiscard]] bool holds_all( std::span<key_type const> const values ) const noexcept requires( table_sharing ) {
-        return std::ranges::all_of( values, [ this ]( key_type const value ) { return contains( value ); } );
+        return std::ranges::all_of( values, [ this ]( key_type const value ) { return contains( value FRSR_ROARING_ASCENDING_ARGUMENT ); } );
     }
     [[nodiscard]] bool holds_any( std::span<key_type const> const values ) const noexcept requires( table_sharing ) {
-        return std::ranges::any_of( values, [ this ]( key_type const value ) { return contains( value ); } );
+        return std::ranges::any_of( values, [ this ]( key_type const value ) { return contains( value FRSR_ROARING_ASCENDING_ARGUMENT ); } );
     }
 
     // For a call that changes the bitmap whatever it is given: the chunk table is made this bitmap's own.

@@ -310,8 +310,8 @@ TYPED_TEST( RefcountedCow, MergeIntoSharedRunAllocatesOnce ) {
         EXPECT_NE( payload_of( copy ), payload_of( original ) );
         EXPECT_EQ( original.cardinality(), 80U );
         EXPECT_EQ( copy    .cardinality(), 120U );
-        EXPECT_FALSE( std::as_const( original ).as_run().contains( low_type{ 3 } ) );
-        EXPECT_TRUE ( std::as_const( copy     ).as_run().contains( low_type{ 3 } ) );
+        EXPECT_FALSE( std::as_const( original ).as_run().template contains<frsr::roaring::lookup_order::ascending>( low_type{ 3 } ) );
+        EXPECT_TRUE ( std::as_const( copy     ).as_run().template contains<frsr::roaring::lookup_order::ascending>( low_type{ 3 } ) );
     }
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
 }
@@ -382,8 +382,8 @@ TYPED_TEST( RefcountedCow, AnUninitializedContainerIsOneExactAllocation ) {
             runs.set_cardinality( 2U * count );
             runs.set_endpoints( pairs[ 0 ].begin, pairs[ count - 1 ].end );
             EXPECT_EQ( runs.cardinality(), 2U * count );
-            EXPECT_TRUE( std::as_const( runs ).as_run().contains( static_cast<low_type>( 4U * ( count - 1U ) + 1U ) ) ) << count;
-            EXPECT_FALSE( std::as_const( runs ).as_run().contains( static_cast<low_type>( 4U * ( count - 1U ) + 2U ) ) ) << count;
+            EXPECT_TRUE( std::as_const( runs ).as_run().template contains<frsr::roaring::lookup_order::ascending>( static_cast<low_type>( 4U * ( count - 1U ) + 1U ) ) ) << count;
+            EXPECT_FALSE( std::as_const( runs ).as_run().template contains<frsr::roaring::lookup_order::ascending>( static_cast<low_type>( 4U * ( count - 1U ) + 2U ) ) ) << count;
         }
     }
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
@@ -811,7 +811,7 @@ TEST( AtomicCowThreaded, CopyMergeDestroyRace ) {
         }
 
         EXPECT_EQ( original.cardinality(), 80U );
-        EXPECT_FALSE( std::as_const( original ).as_run().contains( low_type{ 2 } ) );
+        EXPECT_FALSE( std::as_const( original ).as_run().template contains<frsr::roaring::lookup_order::ascending>( low_type{ 2 } ) );
     }
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
 }

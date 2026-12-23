@@ -643,7 +643,7 @@ struct interop_engine {
     [[nodiscard]] static heap_vector<key_type> contained_keys( Bitmap const & self, Range const & keys ) {
         heap_vector<key_type> hits;
         for ( auto const element : keys ) {
-            if ( in_domain( element ) && self.contains( static_cast<key_type>( element ) ) ) { hits.push_back( static_cast<key_type>( element ) ); }
+            if ( in_domain( element ) && self.contains( static_cast<key_type>( element ) FRSR_ROARING_ASCENDING_ARGUMENT ) ) { hits.push_back( static_cast<key_type>( element ) ); }
         }
         std::ranges::sort( hits );
         return hits;
@@ -662,7 +662,7 @@ struct interop_engine {
     [[nodiscard]] static bool intersects_probe( Bitmap const & self, Range const & keys ) {
         if ( self.empty() ) { return false; }
         for ( auto const element : keys ) {
-            if ( in_domain( element ) && self.contains( static_cast<key_type>( element ) ) ) { return true; }
+            if ( in_domain( element ) && self.contains( static_cast<key_type>( element ) FRSR_ROARING_ASCENDING_ARGUMENT ) ) { return true; }
         }
         return false;
     }
@@ -677,7 +677,7 @@ struct interop_engine {
     template <typename Range>
     [[nodiscard]] static bool superset_probe( Bitmap const & self, Range const & keys ) {
         for ( auto const element : keys ) {
-            if ( !in_domain( element ) || !self.contains( static_cast<key_type>( element ) ) ) { return false; }
+            if ( !in_domain( element ) || !self.contains( static_cast<key_type>( element ) FRSR_ROARING_ASCENDING_ARGUMENT ) ) { return false; }
         }
         return true;
     }

@@ -107,10 +107,22 @@ template <typename Layout, typename CowPolicy>
 ) noexcept {
     switch ( container.kind() ) {
         case container_kind::array : return array_container_contains( container, value );
-        case container_kind::run   : return container.as_run().contains( value );
+        case container_kind::run   : return container.as_run().template contains<default_lookup_order>( value );
         case container_kind::bitset: return container.as_bitset().contains( value );
     }
     std::unreachable();
+}
+
+// The same for a caller that names the order of its lookups: only a run container is searched differently.
+template <typename Layout, typename CowPolicy>
+[[ nodiscard, gnu::always_inline ]] inline bool container_contains(
+    container_handle<Layout, CowPolicy> const & container,
+    typename Layout::low_type const value,
+    lookup_order const order
+) noexcept {
+    if ( container.kind() != container_kind::run ) { return container_contains( container, value ); }
+    auto const run_list{ container.as_run() };
+    return order == lookup_order::random ? run_list.template contains<lookup_order::random>( value ) : run_list.template contains<lookup_order::ascending>( value );
 }
 
 template <typename Layout, typename CowPolicy>

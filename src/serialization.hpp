@@ -616,21 +616,7 @@ bool bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view::run_
     int32_t const count,
     low_type const value
 ) noexcept {
-    // A run covers the closed interval [begin, end]. interleaved_binary_search
-    // returns the run index on an exact begin match, else -(insertion_point + 1);
-    // on an inexact match the value may still fall inside the run immediately
-    // before the insertion point, so test that run's end. Mirrors
-    // run_container::contains (the frozen path previously matched begins only,
-    // missing every interior and end value of a run).
-    auto index{ interleaved_binary_search( runs, count, value ) };
-    if ( index >= 0 ) {
-        return true;
-    }
-    index = -index - 2;
-    if ( index < 0 ) {
-        return false;
-    }
-    return value <= runs[ static_cast<std::uint32_t>( index ) ].end;
+    return detail::run_list_contains<default_lookup_order>( runs, count, value );
 }
 
 // ---- standard Roaring portable format ---------------------------------------

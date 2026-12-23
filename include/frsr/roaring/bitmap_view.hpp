@@ -56,6 +56,10 @@ public:
 
     struct vtable {
         bool      (*contains )( void const *, value_type ) noexcept;
+#if FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP
+        // The lookup of ascending values, which the comparison below makes; without the switch `contains` is that lookup.
+        bool      (*contains_ascending)( void const *, value_type ) noexcept;
+#endif
         size_type (*size     )( void const * ) noexcept;
         size_type (*byte_size)( void const * ) noexcept;
         value_type(*front    )( void const * ) noexcept;
@@ -74,6 +78,13 @@ public:
             if ( value > std::numeric_limits<key_type>::max() ) { return false; }
             return static_cast<Bitmap const *>( obj )->contains( static_cast<key_type>( value ) );
         },
+#if FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP
+        .contains_ascending = []( void const * const obj, value_type const value ) noexcept {
+            using key_type = typename Bitmap::key_type;
+            if ( value > std::numeric_limits<key_type>::max() ) { return false; }
+            return static_cast<Bitmap const *>( obj )->contains( static_cast<key_type>( value ), lookup_order::ascending );
+        },
+#endif
         .size      = []( void const * const obj ) noexcept { return static_cast<Bitmap const *>( obj )->size     (); },
         .byte_size = []( void const * const obj ) noexcept { return static_cast<Bitmap const *>( obj )->byte_size(); },
         .front     = []( void const * const obj ) noexcept { return value_type{ static_cast<Bitmap const *>( obj )->front() }; },
@@ -138,7 +149,13 @@ public:
         // one is a subset of the other.
         return
             lhs.size() == rhs.size() &&
-            lhs.iterate( [&]( value_type const value ) { return rhs.contains( value ); } );
+            lhs.iterate( [&]( value_type const value ) {
+#if FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP
+                return rhs.vt_->contains_ascending( rhs.obj_, value );
+#else
+                return rhs.contains( value );
+#endif
+            } );
     }
 
 private:

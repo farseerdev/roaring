@@ -195,7 +195,8 @@ not compile.
 
 Some code in the library has no counterpart in the reference (CRoaring): vector kernels it does not have, a per-thread
 ring of freed word blocks, allocator-specific placement. Each is behind a compile-time switch,
-`FRSR_ROARING_ENABLE_<NAME>` (a macro, and a CMake cache variable of the same name), that defaults to on.
+`FRSR_ROARING_ENABLE_<NAME>` (a macro, and a CMake cache variable of the same name), that defaults to on, but for
+`FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP` ([below](#lookups-in-random-order)), which defaults to off.
 `-DFRSR_ROARING_PLAIN=ON` turns them all off; a switch given a value next to it keeps that value. Two more pieces of
 machinery have macros of their own and CMake switches here (`FRSR_ROARING_ENABLE_NODE_SCAN`: off defines
 `FRSR_ROARING_PORTABLE_NODE_SCAN`, the portable chunk-key scans; `FRSR_ROARING_ENABLE_COUNT_PREFETCH`: off defines
@@ -203,6 +204,56 @@ machinery have macros of their own and CMake switches here (`FRSR_ROARING_ENABLE
 the switches and what each one is. They change the compiled bitmaps, so a program has to be built with the values of
 the library it links (a mismatch fails to link). `tests/machinery_switches_matrix.sh` builds and tests the plain build
 and each switch alone on top of it.
+
+### Lookups in random order
+
+`contains( key )` searches a run container with a binary search that branches on every compare. For keys that come in
+ascending order, or close to the previous one, the processor guesses those branches and the search is fast. For keys in
+random order about every second guess is wrong, and the wrong guesses are most of the time of a lookup. A caller that knows
+its keys come in random order can say so:
+
+```cpp
+using frsr::roaring::lookup_order;
+
+bitmap.contains( key, lookup_order::random );
+bitmap.contains_bulk( context, key, lookup_order::random );
+```
+
+A run container is then searched without a branch on a compare, so without wrong guesses. The answer is the same, and
+lookups in array and bitset containers do not change. Pass the order as a constant: the compiler then makes the choice,
+and the code of lookups without an order argument is what it would be without the option.
+
+To change the lookups without an order argument (`contains( key )`, `contains_bulk( context, key )` and the frozen
+view's `contains( key )`), build the library and the program with
+`-DFRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP=ON`. A caller can still name `lookup_order::ascending`. The frozen view has
+no lookup that takes an order; it follows this switch only. The lookups the library makes itself, those of set
+operations included, search as without the switch.
+
+Nanoseconds for one `contains` of a 32-bit key on Zen 5, without an order / with `lookup_order::random`. "Independent"
+lookups can overlap; each "dependent" one waits for the answer of the one before. All keys are in one chunk, about half
+of them are present (Clang 23, `bench/run_lookup_bench.cpp`):
+
+| keys | runs in the container | independent | dependent |
+|---|---|---|---|
+| random | 3 | 6.0 / 2.5 | 6.0 / 4.0 |
+| random | 36 | 21.5 / 4.9 | 21.4 / 8.3 |
+| random | 484 | 37.4 / 9.4 | 37.4 / 14.9 |
+| ascending | 3 | 2.3 / 2.5 | 2.1 / 3.9 |
+| ascending | 36 | 3.5 / 4.9 | 3.7 / 8.3 |
+| ascending | 484 | 5.4 / 9.4 | 5.7 / 14.9 |
+
+One chunk is the case with the largest gain. With random keys spread over 64 chunks, dependent lookups in containers of
+3 runs and more gain less: they are 1.1 to 2 times as fast.
+
+`lookup_order::random` loses, on Zen 5, where:
+
+- the keys are in ascending order: a lookup can take about three times as long. Over 64 chunks it is faster in every case
+  measured only from about 2000 runs a container; at about 500 runs some lookups gain and some lose.
+- a run container holds a single run and the caller branches on the answer (`if ( bitmap.contains( key ) )`), all keys in
+  one chunk: a lookup takes up to a fifth longer. Over many chunks, a dependent lookup in containers of a single run
+  gains nothing.
+
+Arrays and bitsets are searched the same way with either order.
 
 ## Compiled library
 
