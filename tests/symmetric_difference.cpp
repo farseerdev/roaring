@@ -6,6 +6,7 @@
 #include "kernel_test_support.hpp"
 #include "allocation_fault.hpp"
 
+#include <array>
 #include <new>
 #include <numeric>
 
@@ -664,6 +665,49 @@ TEST( SymmetricDifference, AnAllocationFailureLeavesValidBitmaps ) {
         ASSERT_EQ( folded.validate(), nullptr ) << folded.validate();
     }
     EXPECT_GT( failed, 0U );
+}
+
+// A fold that inserts copies of the other operand's containers between its own, with each of its allocations failing in
+// turn: neither operand shares anything with the other afterwards, and both can be dropped.
+template <typename Bitmap>
+void failed_insertions_case() {
+    Bitmap left;
+    Bitmap right;
+    for ( std::uint32_t chunk{ 0 }; chunk < 7; ++chunk ) {
+        auto & into{ chunk % 2 == 0 ? left : right };
+        auto const step{ chunk % 3 == 0 ? 5U : 100U }; // a bitset or an array
+        for ( std::uint32_t low{ 0 }; low < 65'536; low += step ) { std::ignore = into.add( ( chunk << 16 ) + low ); }
+    }
+    auto const right_before{ right.to_vector() };
+    std::uint32_t failed{ 0 };
+    for ( auto const & fold : { +[]( Bitmap & into, Bitmap const & from ) { into |= from; },
+                                +[]( Bitmap & into, Bitmap const & from ) { into ^= from; },
+                                +[]( Bitmap & into, Bitmap const & from ) { into.xor_many_in_place( std::array{ &from } ); } } ) {
+        bool complete{ false };
+        for ( std::uint32_t nth{ 1 }; !complete && nth < 64; ++nth ) {
+            auto       into{ left };
+            Bitmap     from; // built anew: no container of it was ever copied
+            from.add_many( right_before );
+            try {
+                alloc_fault::counter = 0;
+                alloc_fault::armed const armed{ nth };
+                fold( into, from );
+                complete = true;
+            } catch ( std::bad_alloc const & ) {
+                ++failed;
+            }
+            ASSERT_EQ( into.validate(), nullptr ) << into.validate();
+            ASSERT_EQ( from.to_vector(), right_before );
+        }
+        EXPECT_TRUE( complete );
+    }
+    EXPECT_GT( failed, 0U );
+}
+
+TEST( SymmetricDifference, AFailedInsertionLeavesBothOperandsWhole ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    failed_insertions_case<Bitmap32>();
+    failed_insertions_case<CowBitmap32>();
 }
 
 } // namespace

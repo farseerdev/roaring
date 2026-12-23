@@ -575,6 +575,20 @@ TYPED_TEST( RefcountedCow, AssignmentOverASharingPairStaysBalanced ) {
     FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
 }
 
+TEST( ValueSemanticsCow, AFailedAssignmentChangesNothing ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    auto const original{ make_spilled_array<cow_value_semantics>() };
+    auto destination{ make_spilled_array<cow_value_semantics>( 100 ) };
+    {
+        frsr::roaring::kernel_test::alloc_fault::armed const fail_every{ 1 };
+        EXPECT_THROW( destination = original, std::bad_alloc );
+    }
+    EXPECT_EQ( destination.cardinality(), 100U );
+    EXPECT_FALSE( destination.shares_payload_with( original ) );
+    destination = original;
+    EXPECT_EQ( destination.cardinality(), original.cardinality() );
+}
+
 TEST( ValueSemanticsCow, CopyDeepClones ) {
     auto const original{ make_spilled_array<cow_value_semantics>() };
     EXPECT_EQ( original.owner(), storage_ownership::unique );
