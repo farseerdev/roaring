@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstring>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -359,6 +360,52 @@ public:
         void reset() noexcept { slot = nullptr; payload_private = false; }
     };
 
+    // The context of a sequence of contains_bulk() calls on a bitmap that does not change meanwhile. Beside the chunk it
+    // keeps the last answer and the range of keys that have the same answer: the run the last key was in, or the gap
+    // between two runs, two array values or two chunks. A call inside that range costs a subtraction and a compare and
+    // reads nothing of the bitmap. A bitset gives no range: while the chunk is one, the context keeps its words and a
+    // call tests a bit.
+    //
+    // It pays when most keys lie in the range of the key before them, or in one bitset: a walk over ascending keys through
+    // long runs and wide gaps. A key inside the range takes 0.1 to 0.3 of the time it takes with a bulk_context,
+    // a key in the bitset 0.4 to 0.85 of it. A key outside the range takes longer than with a bulk_context, because the
+    // range is looked for along with the answer: up to 1.8 times as long (2.3 times over runs shorter than the step from
+    // key to key), and 2 to 4 times for keys in random order in a chunk of one run (x86-64,
+    // bench/bulk_membership_bench.cpp). Ascending keys lose as well when each has a range of its own, as the values of an
+    // array have. For such keys use a bulk_context, or contains() for random ones.
+    //
+    // It is valid as an iterator is: until the bitmap is destroyed or a member that can change it is called, even one
+    // that finds nothing to change (and optimize_run_shaped( .., touched ), although it is const). The exceptions are a
+    // move and a swap: the context then belongs to the bitmap that holds the keys afterwards. It is not valid for a copy
+    // of the bitmap. A default-constructed context (or one it is assigned from) starts anew, on any bitmap.
+    //
+    // Nothing notices a context that is used when it is not valid: the call may give an old answer, and it may read
+    // memory that has been freed. A build with FRSR_ROARING_CHECK_BULK_CONTEXTS (Debug and DevRelease by default) ends
+    // the program at that call instead. A bulk_context, which notices a restructured chunk table, is the one for a
+    // sequence that also writes.
+    struct const_bulk_context {
+        key_type            first{};           // `answer` holds for [first, first + length); length 0: no range is kept
+        key_type            length{};
+        std::uint64_t const * words{ nullptr }; // of the container of `chunk` if it is a bitset, else nullptr
+        handle_type const * slot{ nullptr };   // the container of `chunk`, at `at` in the table; nullptr: none is held
+        chunk_cursor        at{};
+        chunk_type          chunk{};
+        bool                answer{ false };
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+        std::uint64_t       version{ 0 };      // of the chunk table when the context was last used
+#endif
+
+        // Takes the range [from, to] of keys with the answer. All keys of the type are one more than `length` can count: the
+        // last of them is then left out, and asks again.
+        bool keep( key_type const from, key_type const to, bool const present ) noexcept {
+            auto const beyond_first{ static_cast<key_type>( to - from ) };
+            first  = from;
+            length = static_cast<key_type>( beyond_first + ( beyond_first != std::numeric_limits<key_type>::max() ) );
+            answer = present;
+            return present;
+        }
+    };
+
     // Reads the bitmap it was taken from: a call of any non-const member of that bitmap, a move or a swap of it, and
     // optimize_run_shaped( n, touched ) end the life of all its iterators. To remove keys while visiting them, collect them
     // and call remove_many().
@@ -593,6 +640,24 @@ public:
         return order == lookup_order::random
             ? self.template contains_bulk_as<lookup_order::random   >( ctx, value )
             : self.template contains_bulk_as<lookup_order::ascending>( ctx, value );
+    }
+
+    [[nodiscard]] [[gnu::always_inline]] bool contains_bulk( const_bulk_context & ctx, key_type const value ) const noexcept {
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+        if ( ( ctx.length != 0 || ctx.slot != nullptr ) && ctx.version != chunks_.version() ) [[unlikely]] {
+            assert( !"a const_bulk_context was used after its bitmap changed, or on another bitmap" );
+            std::abort();   // where assertions are off
+        }
+        ctx.version = chunks_.version();
+#endif
+#if FRSR_ROARING_ENABLE_BULK_ANSWER_RANGE
+        if ( static_cast<key_type>( value - ctx.first ) < ctx.length ) [[likely]] { return ctx.answer; }
+        if ( ctx.words != nullptr && ctx.chunk == layout_type::chunk_key( value ) ) {
+            auto const low{ layout_type::low_key( value ) };
+            return ( ( ctx.words[ low / 64U ] >> ( low % 64U ) ) & 1U ) != 0;
+        }
+#endif
+        return contains_outside_range( ctx, value );
     }
 
     [[nodiscard]] bool add( key_type const value ) noexcept( detail::allocation_failure_terminates ) {
@@ -2037,6 +2102,9 @@ private:
         std::byte const * & cursor, std::byte const * end, chunk_type high_bits, bitmap & result, std::size_t & total
     );
 
+
+    // contains_bulk() for a key outside the range (and the bitset) its context holds.
+    [[nodiscard]] [[gnu::noinline]] bool contains_outside_range( const_bulk_context & ctx, key_type value ) const noexcept;
 
     // lower_bound() out of line, for call sites whose fast path is something else
     // (a bulk context hit): keeps the search loop out of their hot code.

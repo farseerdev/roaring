@@ -46,10 +46,11 @@ jobs:
         arch: [ x64 ]
         # asan+ubsan: AddressSanitizer and UndefinedBehaviorSanitizer, assertions on. no-avx512: without the kernels that
         # are picked when the program starts, so that the ones for other CPUs are tested whatever the runner has.
-        # terminating: the allocation policy under which a failed allocation ends the program.
+        # terminating: the allocation policy under which a failed allocation ends the program. bulk-contexts: the use of a
+        # const_bulk_context is checked (FRSR_ROARING_CHECK_BULK_CONTEXTS).
         checks: [ none ]
         include:
-          - { compiler: clang-22, sbo: off, mode: no-lto,   sharing: off }
+          - { compiler: clang-22, sbo: off, mode: no-lto,   sharing: off, checks: bulk-contexts }
           - { compiler: gcc-15,   sbo: off, mode: no-lto,   sharing: off }
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: on }
           # plain: every machinery switch off (FRSR_ROARING_PLAIN, include/frsr/roaring/machinery_switches.hpp)
@@ -179,6 +180,7 @@ jobs:
             asan+ubsan)  flags="$flags -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"; build_type=Debug ;;
             no-avx512)   flags="$flags -DFRSR_ROARING_X86_V4=0" ;;
             terminating) mode_args="$mode_args -DPSI_MALLOC_OVERCOMMIT_POLICY=Full" ;;
+            bulk-contexts) mode_args="$mode_args -DFRSR_ROARING_CHECK_BULK_CONTEXTS=ON" ;;
           esac
           [ "${{ matrix.plain }}" = on ] && mode_args="$mode_args -DFRSR_ROARING_PLAIN=ON"
           case "${{ matrix.sharing }}" in

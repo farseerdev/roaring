@@ -36,6 +36,8 @@
 //                              argument take their keys to be in random order and search a run container without a branch on a
 //                              compare (lookup_order.hpp; a lookup can name its order in any build). The lookups the library makes
 //                              itself, those of set operations included, do not change
+//   BULK_ANSWER_RANGE          contains_bulk with a const_bulk_context keeping the range of keys its last answer holds for.
+//                              Off, the type and the block search it shares with contains() stay; a call keeps the chunk only
 
 #include <cstdint>
 
@@ -84,6 +86,9 @@
 #ifndef FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP
 #   define FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP 0
 #endif
+#ifndef FRSR_ROARING_ENABLE_BULK_ANSWER_RANGE
+#   define FRSR_ROARING_ENABLE_BULK_ANSWER_RANGE 1
+#endif
 
 namespace frsr::roaring::detail {
 
@@ -104,7 +109,8 @@ struct machinery_switches {
         ( ( FRSR_ROARING_ENABLE_EQUAL_STRETCH_FOLLOW != 0 ? 1U : 0U ) << 11U ) |
         ( ( FRSR_ROARING_ENABLE_U64_DECODERS != 0 ? 1U : 0U ) << 12U ) |
         ( ( FRSR_ROARING_ENABLE_RUNS_FROM_SORTED != 0 ? 1U : 0U ) << 13U ) |
-        ( ( FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP != 0 ? 1U : 0U ) << 15U )
+        ( ( FRSR_ROARING_ENABLE_BRANCHLESS_RUN_LOOKUP != 0 ? 1U : 0U ) << 15U ) |
+        ( ( FRSR_ROARING_ENABLE_BULK_ANSWER_RANGE != 0 ? 1U : 0U ) << 16U )
     };
 };
 

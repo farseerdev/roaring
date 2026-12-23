@@ -52,6 +52,25 @@ struct write_scope {};
 
 namespace frsr::roaring::detail {
 
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+// The number of a state of a chunk table, which no other state of any table in the process has: a const_bulk_context
+// remembers it and so finds out that it is used after a change or on another bitmap. A move takes the number along with
+// the entries. 0 is the number of every table that holds nothing and was never written.
+class table_version {
+public:
+    table_version() noexcept = default;
+    table_version( table_version && other ) noexcept : value_{ std::exchange( other.value_, 0 ) } {}
+    table_version & operator=( table_version && other ) noexcept { value_ = std::exchange( other.value_, 0 ); return *this; }
+
+    void advance() noexcept { value_ = next.fetch_add( 1, std::memory_order_relaxed ); }
+    [[nodiscard]] std::uint64_t value() const noexcept { return value_; }
+
+private:
+    static inline std::atomic<std::uint64_t> next{ 1 };
+    std::uint64_t value_{ 0 };
+};
+#endif
+
 // The chunk table of a bitmap: its chunk keys in ascending order, each with the container handle of
 // the chunk. What holds them depends on the width of the chunk key. A 16-bit chunk key (any key type
 // up to 32 bits) bounds the table at 65536 entries, which a sorted array serves best: contiguous,
@@ -133,6 +152,7 @@ public:
             if ( must_unshare() ) {
                 live_.detach( static_cast<std::uint32_t>( min_capacity ) );
                 ++generation_;
+                note_change();
 #if FRSR_ROARING_TEST_SHARE_EVERY_TABLE
                 unique_call_ = share_every_table::call;
 #endif
@@ -144,9 +164,7 @@ public:
 
     // The entry at `at` for writing, which the table must allow (make_unique).
     [[nodiscard]] handle_type & writable_slot( cursor const at ) noexcept {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         return live_.slot( at );
     }
 
@@ -155,6 +173,17 @@ public:
     // caller holding a pointer to a slot can tell in one compare whether it is
     // still the slot it took. Appends that do not relocate leave it alone.
     [[nodiscard]] std::uint32_t generation() const noexcept { return generation_; }
+
+    // Called at every change of the live table or of a container in it (note_write does it), and by a caller that
+    // changes a container through a pointer it kept.
+    void note_change() noexcept {
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+        version_.advance();
+#endif
+    }
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+    [[nodiscard]] std::uint64_t version() const noexcept { return version_.value(); }
+#endif
 
     [[nodiscard]] cursor begin() const noexcept { return live_.begin(); }
     [[nodiscard]] cursor end  () const noexcept { return live_.end(); }
@@ -167,9 +196,7 @@ public:
     [[nodiscard]] chunk_type key( cursor const at ) const noexcept { return static_cast<chunk_type>( live_.key( at ) ); }
     // The non-const forms are for writing: the table must allow it (make_unique).
     [[nodiscard]] handle_type       & slot( cursor const at )       noexcept {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         return live_.slot( at );
     }
     [[nodiscard]] handle_type const & slot( cursor const at ) const noexcept { return live_.slot( at ); }
@@ -186,9 +213,7 @@ public:
 
     // The handles in key order.
     [[nodiscard]] auto slots()       noexcept {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         return live_.slots();
     }
     [[nodiscard]] auto slots() const noexcept { return std::as_const( live_ ).slots(); }
@@ -207,9 +232,7 @@ public:
     // next combine, so this is a footprint/throughput trade the CALLER asked for
     // — never call it from a set operation. The table must allow writing (make_unique).
     void shrink_to_fit() {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         retired_.release();
         retired_array_next_ = retired_bitset_next_ = 0;
         live_.shrink_to_fit();
@@ -218,9 +241,7 @@ public:
 
     // Makes room for `capacity` entries ahead of an append run. A tree grows by node and has no use for it.
     void reserve( std::size_t const capacity ) {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         if constexpr ( !wide ) {
             if ( live_.reserve( capacity ) ) { ++generation_; }
         } else {
@@ -232,6 +253,7 @@ public:
     // transient state: copies start with none. A copy shares the chunk table where table_sharing holds.
     chunk_store() = default;
     chunk_store( chunk_store const & other ) {
+        note_change();
         if constexpr ( table_sharing ) {
             if ( other.live_.can_share() ) {
                 live_.share_from( other.live_ );
@@ -251,6 +273,9 @@ public:
 #if FRSR_ROARING_TEST_SHARE_EVERY_TABLE
         unique_call_         = other.unique_call_;
 #endif
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+        version_             = std::move( other.version_ );
+#endif
         ++generation_;
         return *this;
     }
@@ -269,6 +294,7 @@ public:
         retired_.destroy_all();
         retired_array_next_ = retired_bitset_next_ = 0;
         ++generation_;
+        note_change();
     }
 
     // Scratch payload reuse (CRoaring persistent-dst analog, see
@@ -315,6 +341,7 @@ private:
         }
         retired_array_next_ = retired_bitset_next_ = 0;
         ++generation_;
+        note_change();
     }
 
 public:
@@ -372,9 +399,7 @@ public:
     // non-relocating push_back). The opened slot is not part of the table until committed: a caller
     // that abandons it must leave it owning no payload.
     [[nodiscard]] handle_type * open_back() {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         bool moved;
         auto * const slot{ live_.open_back( moved ) };
         if ( moved ) [[unlikely]] { ++generation_; }
@@ -382,9 +407,7 @@ public:
     }
 
     void commit_back( chunk_type const key ) {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         live_.commit_back( key );
     }
 
@@ -428,40 +451,30 @@ public:
 
         // The entry at `from`, which the walk has finished with, is kept.
         void keep( cursor const from ) {
-            if constexpr ( table_sharing ) {
-                store_->note_write();
-            }
+            store_->note_write();
             inner_.keep( from );
         }
 
         // The entries from `from` up to `to`, which the walk has not looked at, are kept.
         void keep_until( cursor const from, cursor const to ) {
-            if constexpr ( table_sharing ) {
-                store_->note_write();
-            }
+            store_->note_write();
             inner_.keep_until( from, to );
         }
 
         // The entries from `from` on, which the walk has not looked at, are kept.
         void keep_rest( cursor const from ) {
-            if constexpr ( table_sharing ) {
-                store_->note_write();
-            }
+            store_->note_write();
             inner_.keep_rest( from );
         }
 
         // The walk's current entry is replaced by (key, container).
         void put( chunk_type const key, handle_type && container ) {
-            if constexpr ( table_sharing ) {
-                store_->note_write();
-            }
+            store_->note_write();
             inner_.put( key, std::move( container ) );
         }
 
         void finish() noexcept {
-            if constexpr ( table_sharing ) {
-                store_->note_write();
-            }
+            store_->note_write();
             inner_.finish();
             ++store_->generation_;
         }
@@ -481,6 +494,8 @@ public:
         live_.swap( other.live_ );
         ++generation_;
         ++other.generation_;
+        note_change();
+        other.note_change();
     }
 
     void swap( chunk_store & other ) noexcept {
@@ -491,24 +506,23 @@ public:
 #if FRSR_ROARING_TEST_SHARE_EVERY_TABLE
         std::swap( unique_call_, other.unique_call_ );
 #endif
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+        std::swap( version_, other.version_ );
+#endif
         ++generation_;
         ++other.generation_;
     }
 
     template <typename Handle>
     void push_back( chunk_type const key, Handle && handle ) {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         if ( live_.push_back( key, std::forward<Handle>( handle ) ) ) [[unlikely]] { ++generation_; }   // this append relocated
     }
 
     // Inserts before `at` (the lower_bound of `key`) and returns the position of the new entry.
     template <typename Handle>
     cursor insert( cursor const at, chunk_type const key, Handle && handle ) {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         auto const inserted{ live_.insert( at, key, std::forward<Handle>( handle ) ) };
         ++generation_;
         return inserted;
@@ -520,18 +534,14 @@ public:
     // inserts each.
     template <typename Wanted>
     void insert_absent_from( chunk_store const & other, std::size_t const count, Wanted const & wanted ) {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         live_.insert_absent_from( other.live_, static_cast<std::uint32_t>( count ), wanted );
         ++generation_;
     }
 
     // Removes the entry at `at` and returns the position of the entry that followed it.
     cursor erase( cursor const at ) {
-        if constexpr ( table_sharing ) {
-            note_write();
-        }
+        note_write();
         auto const following{ live_.erase( at ) };
         ++generation_;
         return following;
@@ -550,6 +560,7 @@ private:
         }
 #endif
         assert( !must_unshare() && "the chunk table is shared: make_unique() first" );
+        note_change();
     }
 
     live_table live_;
@@ -563,6 +574,9 @@ private:
 #if FRSR_ROARING_TEST_SHARE_EVERY_TABLE
     // The mutating call (write_scope) in which the table was last made this store's own.
     std::uint64_t unique_call_        { 0 };
+#endif
+#if FRSR_ROARING_CHECK_BULK_CONTEXTS
+    table_version version_;
 #endif
 };
 

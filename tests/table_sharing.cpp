@@ -1268,7 +1268,7 @@ TEST( TableSharingThreads, ADetachRacesTheReleaseOfTheOtherHolder ) {
 // What a bitmap of value semantics pays for the sharing: nothing in its layout.
 #if !FRSR_ROARING_TEST_SHARE_EVERY_TABLE
 static_assert( sizeof( fr::bitmap<std::uint32_t> ) == sizeof( fr::bitmap<std::uint32_t, fr::default_container_set<std::uint32_t>, cow_atomic_refcount> ) );
-static_assert( sizeof( fr::bitmap<std::uint32_t> ) == 72 );
+static_assert( sizeof( fr::bitmap<std::uint32_t> ) == 72 + ( FRSR_ROARING_CHECK_BULK_CONTEXTS ? sizeof( std::uint64_t ) : 0 ) );
 #endif
 
 } // namespace

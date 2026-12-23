@@ -220,6 +220,16 @@ if(FRSR_ROARING_TEST_SHARE_EVERY_TABLE)
     target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_TEST_SHARE_EVERY_TABLE=1)
 endif()
 
+# contains_bulk() with a const_bulk_context ends the program when the bitmap has changed since the context was filled,
+# or is not the one it was filled from. Bitmaps and contexts are one number larger for it, so it is a usage requirement
+# of the library. Empty: on in the configurations that keep assertions, off in Release.
+set(FRSR_ROARING_CHECK_BULK_CONTEXTS "" CACHE STRING "Check that a const_bulk_context is used on an unchanged bitmap (ON, OFF; empty: Debug and DevRelease only)")
+if(FRSR_ROARING_CHECK_BULK_CONTEXTS STREQUAL "")
+    target_compile_definitions(frsr_roaring ${_frsr_scope} $<$<CONFIG:Debug,DevRelease>:FRSR_ROARING_CHECK_BULK_CONTEXTS=1>)
+elseif(FRSR_ROARING_CHECK_BULK_CONTEXTS)
+    target_compile_definitions(frsr_roaring ${_frsr_scope} FRSR_ROARING_CHECK_BULK_CONTEXTS=1)
+endif()
+
 # Whether the payloads come from mimalloc (README, "Compiled library"). Empty: as psi::vm says to the targets that link it.
 set(FRSR_ROARING_HAS_MIMALLOC "" CACHE STRING "Allocate the container payloads with mimalloc: 1, 0, or empty to follow psi::vm")
 if(NOT "${FRSR_ROARING_HAS_MIMALLOC}" STREQUAL "")
@@ -246,7 +256,7 @@ endforeach()
 # FRSR_ROARING_ENABLE_<NAME> each. Empty follows FRSR_ROARING_PLAIN (and is OFF for the switches that are off by
 # default); ON / OFF decides. They change the compiled bitmaps, so they are a usage requirement of the library.
 option(FRSR_ROARING_PLAIN "Turn every machinery switch the reference has no counterpart of off (a switch given a value keeps it)" OFF)
-set(_frsr_machinery_switches VP2INTERSECT SMALL_ARRAY_UNION BARREN_STRETCH_SKIP SPARSE_DECODE_STAGING NEON_ARRAY_INTERSECT SPARE_WORD_BLOCKS MIMALLOC_BLOCK_COLOURING PAYLOAD_HEAP PDEP_SELECT GALLOP_VECTOR_BLOCK VPTEST_WORD_TESTS EQUAL_STRETCH_FOLLOW U64_DECODERS RUNS_FROM_SORTED BRANCHLESS_RUN_LOOKUP)
+set(_frsr_machinery_switches VP2INTERSECT SMALL_ARRAY_UNION BARREN_STRETCH_SKIP SPARSE_DECODE_STAGING NEON_ARRAY_INTERSECT SPARE_WORD_BLOCKS MIMALLOC_BLOCK_COLOURING PAYLOAD_HEAP PDEP_SELECT GALLOP_VECTOR_BLOCK VPTEST_WORD_TESTS EQUAL_STRETCH_FOLLOW U64_DECODERS RUNS_FROM_SORTED BRANCHLESS_RUN_LOOKUP BULK_ANSWER_RANGE)
 set(_frsr_machinery_switches_off_by_default BRANCHLESS_RUN_LOOKUP)
 # The value of FRSR_ROARING_ENABLE_<name> (1 or 0): what it is set to, else what FRSR_ROARING_PLAIN says.
 function(frsr_roaring_switch_value name result)
@@ -689,6 +699,16 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
         )
         target_link_libraries(frsr_roaring_symmetric_difference_bench PRIVATE frsr_roaring roaring)
         frsr_roaring_cxx_standard(frsr_roaring_symmetric_difference_bench)
+    endif()
+
+    add_executable(frsr_roaring_bulk_membership_bench
+        bench/bulk_membership_bench.cpp
+    )
+    target_link_libraries(frsr_roaring_bulk_membership_bench PRIVATE frsr_roaring)
+    frsr_roaring_cxx_standard(frsr_roaring_bulk_membership_bench)
+    if(TARGET roaring)
+        target_link_libraries(frsr_roaring_bulk_membership_bench PRIVATE roaring)
+        target_compile_definitions(frsr_roaring_bulk_membership_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
     endif()
 
     add_executable(frsr_roaring_chunk_table_bench

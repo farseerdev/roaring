@@ -125,6 +125,47 @@ template <typename Layout, typename CowPolicy>
     return order == lookup_order::random ? run_list.template contains<lookup_order::random>( value ) : run_list.template contains<lookup_order::ascending>( value );
 }
 
+// Whether a container holds a value, and the closed range of low keys around the value that have the same answer.
+template <typename Low>
+struct membership_range {
+    Low  first;
+    Low  last;
+    bool present;
+};
+
+// container_contains() for an array or a run container, with the range: the run the value is in, or the gap between the
+// two runs (or array values) next to it. A value an array holds is a range of its own. A bitset has no neighbours at hand.
+template <typename Layout, typename CowPolicy>
+[[nodiscard]] inline membership_range<typename Layout::low_type> container_membership_range(
+    container_handle<Layout, CowPolicy> const & container,
+    typename Layout::low_type const value
+) noexcept {
+    using low_type = typename Layout::low_type;
+    low_type constexpr max{ Layout::low_mask };
+    if ( container.kind() == container_kind::run ) {
+        auto const runs{ container.as_run().runs };
+        auto const count{ static_cast<std::int32_t>( runs.size() ) };
+        auto const found{ interleaved_binary_search( runs.data(), count, value ) };
+        auto const next { found >= 0 ? found + 1 : -found - 1 };   // the first run that begins above the value
+        if ( next != 0 && value <= runs[ next - 1 ].end ) { return { runs[ next - 1 ].begin, runs[ next - 1 ].end, true }; }
+        return {
+            next == 0     ? low_type{ 0 } : static_cast<low_type>( runs[ next - 1 ].end + 1 ),
+            next == count ? max           : static_cast<low_type>( runs[ next ].begin - 1 ),
+            false
+        };
+    }
+    assert( container.kind() == container_kind::array );
+    auto const values{ container.as_array().values };
+    auto const count { static_cast<std::uint32_t>( values.size() ) };
+    auto const at    { sorted_array_lower_bound( values.data(), count, value ) };
+    if ( at != count && values[ at ] == value ) { return { value, value, true }; }
+    return {
+        at == 0     ? low_type{ 0 } : static_cast<low_type>( values[ at - 1 ] + 1 ),
+        at == count ? max           : static_cast<low_type>( values[ at ] - 1 ),
+        false
+    };
+}
+
 template <typename Layout, typename CowPolicy>
 [[nodiscard]] inline bool container_add(
     container_handle<Layout, CowPolicy> & container,

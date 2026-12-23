@@ -1263,6 +1263,33 @@ private:
 
 // ---- shared payload algorithms -----------------------------------------------
 
+// The first of the whole blocks of 16 values of a sorted array whose last value is not below `value` (num_blocks: there is
+// none). At least one block. The search of sorted_array_contains and sorted_array_lower_bound.
+template <typename E>
+[[nodiscard]] [[gnu::always_inline]] inline std::int32_t first_block_reaching( E const * const carr, std::int32_t const num_blocks, E const value ) noexcept {
+    const int32_t gap = 16;
+    int32_t base = 0;
+    int32_t n = num_blocks;
+    while ( n > 3 ) {
+        auto const quarter{ n >> 2 };
+        auto const k1{ carr[ ( base + quarter + 1 ) * gap - 1 ] };
+        auto const k2{ carr[ ( base + 2 * quarter + 1 ) * gap - 1 ] };
+        auto const k3{ carr[ ( base + 3 * quarter + 1 ) * gap - 1 ] };
+        auto const c1{ k1 < value };
+        auto const c2{ k2 < value };
+        auto const c3{ k3 < value };
+        base += ( c1 + c2 + c3 ) * quarter;
+        n -= 3 * quarter;
+    }
+    while ( n > 1 ) {
+        auto const half{ n >> 1 };
+        base = ( carr[ ( base + half + 1 ) * gap - 1 ] < value ) ? base + half : base;
+        n -= half;
+    }
+
+    return ( carr[ ( base + 1 ) * gap - 1 ] < value ) ? base + 1 : base;
+}
+
 // SIMD block + branchless binary-search membership test over a sorted array.
 // Algorithm by Daniel Lemire, "You can beat the binary search"
 // (https://lemire.me/blog/2026/04/27/you-can-beat-the-binary-search/);
@@ -1286,26 +1313,7 @@ template <typename E>
     }
 
     auto const num_blocks{ cardinality / gap };
-    int32_t base = 0;
-    int32_t n = num_blocks;
-    while ( n > 3 ) {
-        auto const quarter{ n >> 2 };
-        auto const k1{ carr[ ( base + quarter + 1 ) * gap - 1 ] };
-        auto const k2{ carr[ ( base + 2 * quarter + 1 ) * gap - 1 ] };
-        auto const k3{ carr[ ( base + 3 * quarter + 1 ) * gap - 1 ] };
-        auto const c1{ k1 < value };
-        auto const c2{ k2 < value };
-        auto const c3{ k3 < value };
-        base += ( c1 + c2 + c3 ) * quarter;
-        n -= 3 * quarter;
-    }
-    while ( n > 1 ) {
-        auto const half{ n >> 1 };
-        base = ( carr[ ( base + half + 1 ) * gap - 1 ] < value ) ? base + half : base;
-        n -= half;
-    }
-
-    auto const lo{ ( carr[ ( base + 1 ) * gap - 1 ] < value ) ? base + 1 : base };
+    auto const lo{ first_block_reaching( carr, num_blocks, value ) };
     if ( lo < num_blocks ) {
         auto const * blk{ carr + static_cast<std::ptrdiff_t>( lo * gap ) };
         // The whole point of the block search is to end on a BRANCHLESS 16-element
@@ -1353,6 +1361,36 @@ template <typename E>
         }
     }
     return false;
+}
+
+// The index of the first value of a sorted array that is not below `value` (size: there is none).
+template <typename E>
+[[nodiscard]] [[gnu::always_inline]] inline std::uint32_t sorted_array_lower_bound( E const * const values, std::uint32_t const size, E const value ) noexcept {
+    std::uint32_t constexpr gap{ 16 };
+    auto const blocks{ static_cast<std::int32_t>( size / gap ) };
+    auto const block { blocks != 0 ? first_block_reaching( values, blocks, value ) : 0 };
+    auto       at    { static_cast<std::uint32_t>( block ) * gap };
+    if ( block != blocks ) {
+        auto const * const in_block{ values + at };
+#if ( defined(_M_X64) || defined(__x86_64__) )
+        if constexpr ( sizeof( E ) == 2 ) {
+            // A bit for each value that is not below the needle: the saturating needle - value is 0 for those.
+            __m128i const needle { _mm_set1_epi16( static_cast<short>( value ) ) };
+            __m128i const v0     { _mm_loadu_si128( reinterpret_cast<__m128i const *>( in_block     ) ) };
+            __m128i const v1     { _mm_loadu_si128( reinterpret_cast<__m128i const *>( in_block + 8 ) ) };
+            __m128i const reached{ _mm_packs_epi16(
+                _mm_cmpeq_epi16( _mm_subs_epu16( needle, v0 ), _mm_setzero_si128() ),
+                _mm_cmpeq_epi16( _mm_subs_epu16( needle, v1 ), _mm_setzero_si128() )
+            ) };
+            return at + static_cast<std::uint32_t>( std::countr_zero( static_cast<std::uint32_t>( _mm_movemask_epi8( reached ) ) ) );
+        }
+#endif
+        std::uint16_t below{ 0 };
+        for ( std::uint32_t i{ 0 }; i < gap; ++i ) { below += in_block[ i ] < value; }
+        return at + below;
+    }
+    while ( at < size && values[ at ] < value ) { ++at; }
+    return at;
 }
 
 // ---- array refs ---------------------------------------------------------------

@@ -1502,7 +1502,7 @@ auto FRSR_ROARING_BITMAP::combine( bitmap const & other, bitmap * const out ) ->
 
             // The materializing form reads this bitmap only (a const one, reached through intersect_into), whose table may
             // be shared: it is read through the const table, and none of the arms that write it runs.
-            auto       & left_container { InPlace || !table_sharing ? chunks_.slot( left ) : const_cast<handle_type &>( std::as_const( chunks_ ).slot( left ) ) };
+            auto       & left_container { InPlace ? chunks_.slot( left ) : const_cast<handle_type &>( std::as_const( chunks_ ).slot( left ) ) };
             walk.pair( left, left_key, left_container, other.chunks_.slot( right ) );
             ++left;
         }
@@ -2637,7 +2637,7 @@ void FRSR_ROARING_BITMAP::optimize_run_shaped( std::size_t const min_mean_run_le
             continue;
         }
         // Replacing the handle moves nothing in the table: the cursor stays valid.
-        run_encode_if_run_shaped( const_cast<handle_type &>( chunks_.slot( at ) ), min_mean_run_length );
+        run_encode_if_run_shaped( const_cast<chunk_store_type &>( chunks_ ).writable_slot( at ), min_mean_run_length );
     }
 }
 
@@ -3237,11 +3237,51 @@ auto FRSR_ROARING_BITMAP::contains_bulk( bulk_context & ctx, key_type const valu
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
+auto FRSR_ROARING_BITMAP::contains_outside_range( const_bulk_context & ctx, key_type const value ) const noexcept -> bool {
+    auto const chunk{ layout_type::chunk_key( value ) };
+    auto const low  { layout_type::low_key( value ) };
+    if ( ctx.slot == nullptr || ctx.chunk != chunk ) {
+        auto const adjacent{ ctx.slot != nullptr && try_adjacent_chunk( chunk, ctx.at ) };
+        auto const at      { adjacent ? ctx.at : lower_bound_outlined( chunk ) };
+        if ( !adjacent && ( at == chunks_.end() || chunks_.key( at ) != chunk ) ) {
+            ctx.slot  = nullptr;
+            ctx.words = nullptr;
+#if FRSR_ROARING_ENABLE_BULK_ANSWER_RANGE
+            return ctx.keep(
+                at == chunks_.begin() ? key_type{ 0 }                         : static_cast<key_type>( layout_type::compose( chunks_.key( chunks_.prev( at ) ), layout_type::low_mask ) + 1 ),
+                at == chunks_.end  () ? std::numeric_limits<key_type>::max() : static_cast<key_type>( layout_type::chunk_base( chunks_.key( at ) ) - 1 ),
+                false
+            );
+#else
+            return false;
+#endif
+        }
+        ctx.chunk = chunk;
+        ctx.at    = at;
+        ctx.slot  = &chunks_.slot( at );
+        ctx.words = nullptr;
+        if ( ctx.slot->kind() == detail::container_kind::bitset ) {
+            // The range of another container the context may still hold stays true.
+            auto const bitset{ ctx.slot->as_bitset() };
+            ctx.words = bitset.words.begin();
+            return bitset.contains( low );
+        }
+    }
+#if FRSR_ROARING_ENABLE_BULK_ANSWER_RANGE
+    auto const range{ detail::container_membership_range( *ctx.slot, low ) };
+    return ctx.keep( layout_type::compose( chunk, range.first ), layout_type::compose( chunk, range.last ), range.present );
+#else
+    return detail::container_contains( *ctx.slot, low );
+#endif
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::add_bulk( bulk_context & ctx, key_type const value ) noexcept( detail::allocation_failure_terminates ) -> bool {
     FRSR_ROARING_WRITE_SCOPE;
     auto const chunk{ layout_type::chunk_key( value ) };
     if ( ctx.slot != nullptr && ctx.generation == chunks_.generation() && ctx.chunk == chunk && ( !table_sharing || context_writes( ctx ) ) ) [[likely]] {
         assert( !chunks_.must_unshare() && "a copy was taken while a context on the bitmap was alive" );
+        chunks_.note_change();   // the container is reached through the context, not through the table
         // The context was filled from this (non-const) bitmap, whose slots are not const.
         auto       & slot{ const_cast<handle_type &>( *ctx.slot ) };
         auto const   low { layout_type::low_key( value ) };

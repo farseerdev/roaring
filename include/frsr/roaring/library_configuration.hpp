@@ -2,10 +2,11 @@
 
 // The options that change the code of a bitmap member (the small-buffer containers, the combine statistics, the
 // allocation failure policy, psi::vm containers, file-mapped serialization, the allocator of the payloads, the table
-// sharing knobs, the machinery switches and the values of tuning.hpp and of the test builds that have macros) are
-// visible to the library only when it is compiled. A program that sets any of them differently from the
-// library it links would run instantiations laid out and behaving otherwise than it expects; the program therefore
-// refers to a symbol that only a library built with the same settings defines, and fails to link against any other.
+// sharing knobs, the machinery switches, the values of tuning.hpp and of the test builds that have macros, and the
+// check of the bulk contexts) are visible to the library only when it is compiled. A program that sets any of them
+// differently from the library it links would run instantiations laid out and behaving otherwise than it expects; the
+// program therefore refers to a symbol that only a library built with the same settings defines, and fails to link
+// against any other.
 
 #include <frsr/roaring/allocation_policy.hpp>
 #include <frsr/roaring/container_handle.hpp>   // FRSR_ROARING_HAS_MIMALLOC, FRSR_ROARING_PAYLOAD_ALLOC_STATS
@@ -17,10 +18,13 @@
 #ifndef FRSR_ROARING_COMBINE_STATS
 #   define FRSR_ROARING_COMBINE_STATS 0
 #endif
+#ifndef FRSR_ROARING_CHECK_BULK_CONTEXTS
+#   define FRSR_ROARING_CHECK_BULK_CONTEXTS 0
+#endif
 
 namespace frsr::roaring::detail {
 
-template <bool SmallBuffers, bool CombineStats, bool AllocationFailureTerminates, bool PsiVm, bool VmSerialization, std::uint64_t TableSharing, std::uint32_t Machinery, std::uint64_t PayloadsAndTuning>
+template <bool SmallBuffers, bool CombineStats, bool AllocationFailureTerminates, bool PsiVm, bool VmSerialization, std::uint64_t TableSharing, std::uint32_t Machinery, std::uint64_t PayloadsAndTuning, bool CheckBulkContexts>
 struct library_configuration {
     static int const witness;
 };
@@ -57,7 +61,7 @@ inline constexpr std::uint64_t configured_payloads_and_tuning{
     !FRSR_ROARING_NO_SBO, FRSR_ROARING_COMBINE_STATS != 0, ::frsr::roaring::detail::allocation_failure_terminates, \
     ::frsr::roaring::detail::configured_psi_vm, ::frsr::roaring::detail::configured_vm_serialization, \
     ::frsr::roaring::detail::table_sharing_policy::signature, ::frsr::roaring::detail::machinery_switches::signature, \
-    ::frsr::roaring::detail::configured_payloads_and_tuning
+    ::frsr::roaring::detail::configured_payloads_and_tuning, FRSR_ROARING_CHECK_BULK_CONTEXTS != 0
 
 using this_library_configuration = library_configuration<FRSR_ROARING_LIBRARY_CONFIGURATION_ARGUMENTS>;
 
