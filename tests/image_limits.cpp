@@ -119,6 +119,35 @@ TEST( FrozenImageLimits, ARunForEveryValueOfTheChunkIsRefused ) {
     EXPECT_TRUE( static_cast<bool>( image_of_runs<Bitmap>( runs ).view() ) );
 }
 
+// Runs that touch should have been one run: no operation leaves them, so that no operation has to expect them. The first,
+// a middle and the last run of a list, up to the last value of the chunk.
+template <typename Bitmap>
+class RunsOfAnImage : public ::testing::Test {};
+using image_key_widths = ::testing::Types<bitmap_of<std::uint16_t>, bitmap_of<std::uint32_t>, bitmap_of<std::uint64_t>>;
+TYPED_TEST_SUITE( RunsOfAnImage, image_key_widths );
+
+TYPED_TEST( RunsOfAnImage, ValidateRefusesTwoThatTouch ) {
+    using run_type = run<std::uint16_t>;
+    std::vector<run_type> const separate{ { 10, 20 }, { 30, 40 }, { 50, 60 }, { 70, 80 }, { 65'000, 65'535 } };
+    auto const problem_of{ []( std::vector<run_type> const & runs ) {
+        auto const image{ image_of_runs<TypeParam>( runs ) };
+        TypeParam borrowed;
+        image.view().borrow_into( borrowed );
+        EXPECT_EQ( borrowed.size(), image.header().value_count );
+        return borrowed.validate();
+    } };
+    EXPECT_STREQ( problem_of( separate ), nullptr );
+    for ( std::size_t at{ 1 }; at < separate.size(); ++at ) {
+        auto runs{ separate };
+        runs[ at - 1 ].end = static_cast<std::uint16_t>( runs[ at ].begin - 1 );
+        EXPECT_STREQ( problem_of( runs ), "two runs touch and should be one" ) << at;
+        --runs[ at - 1 ].end;
+        EXPECT_STREQ( problem_of( runs ), nullptr ) << at;
+    }
+    EXPECT_STREQ( problem_of( { { 10, 65'534 }, { 65'535, 65'535 } } ), "two runs touch and should be one" );
+    EXPECT_STREQ( problem_of( { { 10, 65'533 }, { 65'535, 65'535 } } ), nullptr );
+}
+
 // The offsets in an image are 32 bits wide. The bitmap here has more bitsets than fit it, all of them one block that an
 // image with one payload for every chunk lends them.
 TEST( FrozenImageLimits, AnImageTooLargeForItsOffsetsIsNotWritten ) {

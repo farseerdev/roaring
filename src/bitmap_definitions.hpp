@@ -185,6 +185,7 @@ char const * FRSR_ROARING_BITMAP::validate( bool const canonical_kinds ) const n
                 for ( auto const & run : slot.as_run().runs ) {
                     if ( run.end < run.begin ) { return "a run ends before it begins"; }
                     if ( !first_run && !( previous_end < run.begin ) ) { return "runs overlap or are out of order"; }
+                    if ( !first_run && run.begin - previous_end == 1 ) { return "two runs touch and should be one"; }
                     first_run    = false;
                     previous_end = run.end;
                     counted     += static_cast<size_type>( run.end - run.begin ) + 1U;

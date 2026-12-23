@@ -522,6 +522,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/bitmap_moves.cpp
         tests/bitmap_bounds.cpp
         tests/image_limits.cpp
+        tests/runs_stay_coalesced.cpp
         tests/bitmap_iteration.cpp
         tests/in_place_allocation_failure.cpp
         tests/table_sharing.cpp

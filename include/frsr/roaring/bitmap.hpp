@@ -1101,8 +1101,8 @@ public:
     // its runs hold. It returns nullopt on any violation; bytes after the encoded bitmap are
     // ignored.
     //
-    // It does not look at the values themselves: an array that is not strictly ascending, runs
-    // that overlap or are out of order load as they are, touching runs are kept apart, and the
+    // It does not look at the values themselves: an array that is not strictly ascending, and runs
+    // that overlap, touch or are out of order load as they are, and the
     // cardinality a bitset declares is taken as written, not counted against its bits. All of that
     // is validate()'s. As with the reference, a bitmap loaded from bytes that did not come from a
     // trusted writer MUST be validated before it is used for anything. A bitmap that fails

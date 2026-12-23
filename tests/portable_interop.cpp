@@ -640,88 +640,42 @@ TEST( FrsrRoaringPortable, RunsHoldingMoreValuesThanAChunkAreRefused ) {
     }
 }
 
-// A bitmap that holds touching runs (the reference loads them as they come) against the same values built the ordinary
-// way: equal, the same through optimize, and the same through every set operation with an array, a run and a bitset.
-void expect_touching_runs_behave( Bitmap32 const & loaded, std::vector<std::uint64_t> const & values, std::string const & what ) {
-    std::vector<std::uint32_t> keys( values.begin(), values.end() );
-    Bitmap32 const native{ std::span<std::uint32_t const>{ keys } };
-    EXPECT_TRUE( loaded == native ) << what;
-    EXPECT_TRUE( native == loaded ) << what;
-    EXPECT_EQ( loaded.size(), native.size() ) << what;
-    EXPECT_EQ( loaded.back(), native.back() ) << what;
-    std::vector<std::uint32_t> array_keys, run_keys, bitset_keys;
-    for ( std::uint32_t v{ 3 }; v < 600; v += 7 ) { array_keys.push_back( v ); }
-    for ( std::uint32_t v{ 20 }; v < 30; ++v ) { run_keys.push_back( v ); }
-    for ( std::uint32_t v{ 0 }; v < 20000; v += 2 ) { bitset_keys.push_back( v ); }
-    for ( auto const * const operand_keys : { &array_keys, &run_keys, &bitset_keys } ) {
-        Bitmap32 operand{ std::span<std::uint32_t const>{ *operand_keys } };
-        if ( operand_keys == &run_keys ) { operand.optimize(); }
-        auto const same{ [ & ]( auto && operation ) {
-            auto mine{ loaded };
-            auto theirs{ native };
-            operation( mine, operand );
-            operation( theirs, operand );
-            EXPECT_TRUE( mine == theirs ) << what;
-            EXPECT_EQ( mine.validate(), nullptr ) << what;
-            mine.optimize();
-            EXPECT_TRUE( mine == theirs ) << what;
-            EXPECT_EQ( mine.validate(), nullptr ) << what;
-        } };
-        same( []( Bitmap32 & l, Bitmap32 const & r ) { l &= r; } );
-        same( []( Bitmap32 & l, Bitmap32 const & r ) { l |= r; } );
-        same( []( Bitmap32 & l, Bitmap32 const & r ) { l -= r; } );
-        same( []( Bitmap32 & l, Bitmap32 const & r ) { l ^= r; } );
-        same( []( Bitmap32 & l, Bitmap32 const & r ) { Bitmap32 flipped{ r }; flipped -= l; l = flipped; } );
-        same( []( Bitmap32 & l, Bitmap32 const & r ) { Bitmap32 joined{ r }; joined |= l; l = joined; } );
-    }
-    auto optimized{ loaded };
-    optimized.optimize();
-    EXPECT_TRUE( optimized == native ) << what;
-    EXPECT_EQ( optimized.validate(), nullptr ) << what;
-}
-
-TEST( FrsrRoaringPortable, RunsThatTouchAreKeptAsTheyAreAtAnyPosition ) {
+// Runs that touch load, and are written out, as they are; the reference's validation and validate() refuse them, and both
+// accept runs with a gap of one value between them.
+TEST( FrsrRoaringPortable, RunsThatTouchLoadAndValidateRefusesThemAtAnyPosition ) {
+    auto const expect_verdict{ []( std::vector<wire_run> const & runs, bool const touching, std::string const & what ) {
+        auto const bytes{ one_run_chunk( runs ) };
+        auto const loaded{ Bitmap32::portable_deserialize( bytes ) };
+        ASSERT_TRUE( loaded.has_value() ) << what;
+        EXPECT_EQ( loaded->statistics().run_containers, 1U ) << what;
+        EXPECT_EQ( loaded->portable_size_in_bytes(), bytes.size() ) << what;
+        EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << what;
+        EXPECT_STREQ( loaded->validate(), touching ? "two runs touch and should be one" : nullptr ) << what;
+        auto const reference{ Reference32::deserialize( bytes ) };
+        ASSERT_TRUE( reference ) << what;
+        char const * reason{ nullptr };
+        EXPECT_EQ( roaring_bitmap_internal_validate( reference.get(), &reason ), !touching ) << what;
+        EXPECT_STREQ( reason, touching ? "run start equal to last end, should have combined" : nullptr ) << what;
+    } };
     for ( auto const count : run_list_lengths ) {
-        auto const valid{ separate_runs( count ) };
-        // Each run in turn is stretched back to start on the value after the end of the one before it, so the two touch.
-        for ( std::size_t at{ 1 }; at < count; ++at ) {
-            auto runs{ valid };
-            auto const end_before{ std::uint32_t{ runs[ at - 1 ].begin } + runs[ at - 1 ].length_less_one };
-            auto const old_end{ std::uint32_t{ runs[ at ].begin } + runs[ at ].length_less_one };
-            runs[ at ].begin = static_cast<std::uint16_t>( end_before + 1U );
-            runs[ at ].length_less_one = static_cast<std::uint16_t>( old_end - runs[ at ].begin );
-            auto const loaded{ Bitmap32::portable_deserialize( one_run_chunk( runs ) ) };
-            ASSERT_TRUE( loaded.has_value() ) << "run " << at << " of " << count;
-            EXPECT_EQ( loaded->statistics().run_containers, 1U );
-            EXPECT_EQ( loaded->validate(), nullptr );
-            EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << "run " << at << " of " << count;
-            // The runs are kept apart, as the reference keeps them: written out again they take as many bytes as they came in.
-            auto const bytes{ one_run_chunk( runs ) };
-            EXPECT_EQ( loaded->portable_size_in_bytes(), bytes.size() );
-            auto const reference{ Reference32::deserialize( bytes ) };
-            ASSERT_TRUE( reference ) << "run " << at << " of " << count;
-            EXPECT_EQ( Reference32::values( reference ), frsr_values<Reference32>( *loaded ) );
-            if ( at == 1 || at == count / 2 || at + 1 == count ) {
-                expect_touching_runs_behave( *loaded, values_of_runs( runs ), "run " + std::to_string( at ) + " of " + std::to_string( count ) );
+        for ( bool const to_the_end : { false, true } ) {   // the last run ends at 65535
+            auto valid{ separate_runs( count ) };
+            if ( to_the_end ) { valid.back().length_less_one = static_cast<std::uint16_t>( 65'535U - valid.back().begin ); }
+            // Each run in turn begins right after the one before it, then one value later.
+            for ( std::size_t at{ 1 }; at < count; ++at ) {
+                auto const end_before{ std::uint32_t{ valid[ at - 1 ].begin } + valid[ at - 1 ].length_less_one };
+                auto const end{ std::uint32_t{ valid[ at ].begin } + valid[ at ].length_less_one };
+                for ( std::uint32_t const gap : { 0U, 1U } ) {
+                    auto runs{ valid };
+                    runs[ at ].begin = static_cast<std::uint16_t>( end_before + 1U + gap );
+                    runs[ at ].length_less_one = static_cast<std::uint16_t>( end - runs[ at ].begin );
+                    expect_verdict( runs, gap == 0, "run " + std::to_string( at ) + " of " + std::to_string( count ) + ( to_the_end ? " to the end" : "" ) + ", gap " + std::to_string( gap ) );
+                }
             }
         }
     }
-}
-
-TEST( FrsrRoaringPortable, ARunListOfTouchingRunsStaysAsGiven ) {
-    for ( auto const count : run_list_lengths ) {
-        std::vector<wire_run> runs;
-        for ( std::size_t i{ 0 }; i < count; ++i ) {
-            runs.push_back( { static_cast<std::uint16_t>( 10 + 4 * i ), 3 } );
-        }
-        auto const loaded{ Bitmap32::portable_deserialize( one_run_chunk( runs ) ) };
-        ASSERT_TRUE( loaded.has_value() ) << count;
-        EXPECT_EQ( frsr_values<Reference32>( *loaded ), values_of_runs( runs ) ) << count;
-        EXPECT_EQ( loaded->size(), 4 * count ) << count;
-        EXPECT_EQ( loaded->statistics().run_containers, 1U ) << count;
-        EXPECT_EQ( loaded->portable_size_in_bytes(), one_run_chunk( runs ).size() ) << count;
-        expect_touching_runs_behave( *loaded, values_of_runs( runs ), "touching runs, " + std::to_string( count ) );
-    }
+    expect_verdict( { { 10, 65'524 }, { 65'535, 0 } }, true , "the last value touches" );
+    expect_verdict( { { 10, 65'523 }, { 65'535, 0 } }, false, "the last value after a gap" );
 }
 
 // A damaged buffer is mostly refused. What loads is read and written out under a sanitiser (see exercise_unvalidated),
