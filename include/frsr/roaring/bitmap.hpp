@@ -1125,11 +1125,7 @@ public:
         return true;
     }
 
-    // Not noexcept: ordering the chunks of a wide-key bitmap allocates, and this is
-    // where a deferred sort comes due. end() stays noexcept - it reads nothing.
-    [[nodiscard]] const_iterator begin() const {
-        // Values come out in order, so the chunks must be in order first: a wide
-        // chunk key defers the sort until a path needs it, and this is such a path.
+    [[nodiscard]] const_iterator begin() const noexcept {
         if ( empty() ) {
             return end();
         }

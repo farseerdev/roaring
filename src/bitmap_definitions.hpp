@@ -304,6 +304,8 @@ void FRSR_ROARING_BITMAP::remove_many_sorted( std::span<key_type const> const so
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::add_sorted_many( std::span<key_type const> const sorted_values, std::uint16_t const bitset_threshold ) {
     FRSR_ROARING_WRITE_SCOPE;
+    assert( std::ranges::is_sorted( sorted_values ) );
+    assert( bitset_threshold <= array_to_bitset_threshold );
     if ( sorted_values.empty() ) {
         return;
     }

@@ -36,6 +36,7 @@ struct checks {
     static_assert( std::is_nothrow_destructible_v<Bitmap> );
     static_assert( noexcept( std::declval<Bitmap const &>().contains( std::declval<key_type>() ) ) );
     static_assert( noexcept( std::declval<Bitmap const &>().size() ) );
+    static_assert( noexcept( std::declval<Bitmap const &>().begin() ) );
     static_assert( noexcept( std::declval<Bitmap const &>().intersects( std::declval<Bitmap const &>() ) ) );
 
     // operations that may allocate: noexcept exactly when allocation failure terminates
