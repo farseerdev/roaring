@@ -2169,11 +2169,12 @@ private:
     [[gnu::noinline]] static void demote_bitset( handle_type & container, chunk_store_type & store );
 
     // Same-key bitset×bitset materialized combine, bypassing the 2-D std::visit in
-    // combine_containers (whose bitset×bitset arm just forwards to combine_bitset_bitset
+    // combine_containers (whose bitset×bitset arm just forwards to combine_bitset_bitset_into
     // with no array-downgrade, so this is identical minus the dispatch). The dense
     // count=100k scenarios are bitset×bitset, so this is the hot materialized arm —
     // the materialized analog of the in-place fast path in union_merge/operator&=/-=.
-    [[nodiscard]] static handle_type combine_bitset_bitset_for_policy(
+    // Out of line: a call is nothing next to 8 KB of words, and the arms for short arrays share the caller's registers.
+    [[nodiscard, gnu::noinline]] static handle_type combine_bitset_bitset_for_policy(
         detail::bitset_cref<layout_type, CowPolicy> const lhs,
         detail::bitset_cref<layout_type, CowPolicy> const rhs,
         detail::set_operation const op,

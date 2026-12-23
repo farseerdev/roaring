@@ -482,6 +482,29 @@ TEST( ValueSemanticsCow, CopyDeepClones ) {
     EXPECT_NE( payload_of( copy ), payload_of( original ) );
 }
 
+// An assignment that cannot get the block for its copy leaves the target as it was: it must not be left holding the
+// source's payload, which both would then free.
+TEST( ValueSemanticsCow, AFailedCopyAssignmentLeavesBothSidesAsTheyWere ) {
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
+    GTEST_SKIP() << "allocations cannot be made to fail in this build";
+#else
+    auto const live_before{ g_live_allocations.load() };
+    {
+        auto const source{ make_spilled_array<cow_value_semantics>() };
+        auto target{ make_spilled_array<cow_value_semantics>( 32 ) };
+        auto const * const payload_before{ payload_of( target ) };
+        {
+            frsr::roaring::kernel_test::alloc_fault::armed const armed{ 1 };
+            EXPECT_THROW( target = source, std::bad_alloc );
+        }
+        EXPECT_EQ( payload_of( target ), payload_before );
+        EXPECT_EQ( target.cardinality(), 32U );
+        EXPECT_EQ( source.cardinality(), 64U );
+    }
+    EXPECT_EQ( g_live_allocations.load(), live_before );
+#endif
+}
+
 // ---- borrowed (mmap-master) ownership — Phase 3 ------------------------------
 //
 // A borrowed handle aliases caller-owned read-only bytes. Under EVERY policy:

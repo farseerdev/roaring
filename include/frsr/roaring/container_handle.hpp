@@ -219,10 +219,12 @@ public:
     // through memory.
     container_handle( container_handle && other ) noexcept { adopt_fields_from( other ); }
 
+    // The copy is made before anything of this handle is let go of: if its allocation fails, this handle is as it was.
     container_handle & operator=( container_handle const & other ) {
         if ( this != &other ) [[likely]] {
+            container_handle copy{ other };
             release_payload();
-            clone_from( other );
+            adopt_fields_from( copy );
         }
         return *this;
     }

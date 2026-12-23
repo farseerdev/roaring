@@ -1734,7 +1734,8 @@ void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocati
     if constexpr ( table_sharing ) {
         unshare();
     }
-    size_ = 0;
+    // the count is stored once it is complete: a failure below leaves the size as it was
+    size_type total{ 0 };
     for ( auto & slot : chunks_.slots() ) {
         if ( slot.holds_bitset() ) {
             settle_bitset_cardinality( slot );
@@ -1748,21 +1749,27 @@ void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocati
         } else if ( slot.holds_run() ) {
             slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
         }
-        size_ += detail::container_size( slot );
+        total += detail::container_size( slot );
     }
+    size_ = total;
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::or_many_in_place( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates ) {
     FRSR_ROARING_WRITE_SCOPE;
     auto left{ others.size() };
-    for ( auto const other : others ) {
-        --left;
-        if ( other != nullptr ) {
-            bulk_or_inplace( *other, lazy_union_conversion::none, left );
+    try {
+        for ( auto const other : others ) {
+            --left;
+            if ( other != nullptr ) {
+                bulk_or_inplace( *other, lazy_union_conversion::none, left );
+            }
         }
+        bulk_or_repair_after_lazy();
+    } catch ( ... ) {
+        settle_counts();   // what has been united stays, counted
+        throw;
     }
-    bulk_or_repair_after_lazy();
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
@@ -2080,11 +2087,11 @@ void FRSR_ROARING_BITMAP::xor_many_in_place( std::span<bitmap const * const> con
                 bulk_xor_intermediate( *other );
             }
         }
+        bulk_xor_repair_after_lazy();
     } catch ( ... ) {
         clear();   // the folded containers are not counted and some may have cancelled: valid, contents unspecified
         throw;
     }
-    bulk_xor_repair_after_lazy();
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
@@ -2315,7 +2322,10 @@ auto FRSR_ROARING_BITMAP::and_chunk( std::span<handle_type const * const> const 
                     break;
                 }
                 case detail::container_kind::run:
-                    scratch.bitset_alt = detail::intersect_run_bitset<layout_type, CowPolicy>( other.as_run(), std::as_const( *acc ).as_bitset(), std::move( scratch.bitset_alt ) );
+                    if ( !scratch.bitset_alt.holds_bitset() ) {
+                        scratch.bitset_alt = handle_type::make_bitset_uninitialized();
+                    }
+                    detail::intersect_run_bitset_into<layout_type, CowPolicy>( other.as_run(), std::as_const( *acc ).as_bitset(), scratch.bitset_alt );
                     std::swap( scratch.bitset_acc, scratch.bitset_alt );
                     acc = &scratch.bitset_acc;
                     break;
@@ -2352,7 +2362,10 @@ auto FRSR_ROARING_BITMAP::and_many_run_step( handle_type const & run, handle_typ
             return &scratch.array_acc;
         }
         case detail::container_kind::bitset:
-            scratch.bitset_alt = detail::intersect_run_bitset<layout_type, CowPolicy>( run.as_run(), other.as_bitset(), std::move( scratch.bitset_alt ) );
+            if ( !scratch.bitset_alt.holds_bitset() ) {
+                scratch.bitset_alt = handle_type::make_bitset_uninitialized();
+            }
+            detail::intersect_run_bitset_into<layout_type, CowPolicy>( run.as_run(), other.as_bitset(), scratch.bitset_alt );
             std::swap( scratch.bitset_acc, scratch.bitset_alt );
             return &scratch.bitset_acc;
     }
@@ -2767,7 +2780,8 @@ auto FRSR_ROARING_BITMAP::combine_containers_for_policy( handle_type const & lhs
 
 FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::combine_bitset_bitset_for_policy( detail::bitset_cref<layout_type, CowPolicy> const lhs, detail::bitset_cref<layout_type, CowPolicy> const rhs, detail::set_operation const op, handle_type && reuse ) -> handle_type {
-    auto container{ detail::combine_bitset_bitset<layout_type, CowPolicy>( lhs, rhs, op, std::move( reuse ) ) };
+    auto container{ detail::block_for_bitset_result<layout_type, CowPolicy>( std::move( reuse ) ) };
+    detail::combine_bitset_bitset_into<layout_type, CowPolicy>( lhs, rhs, op, container );
     if constexpr ( uses_default_container_set ) {
         return container;
     } else {
@@ -2777,7 +2791,8 @@ auto FRSR_ROARING_BITMAP::combine_bitset_bitset_for_policy( detail::bitset_cref<
 
 FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::intersect_run_bitset_for_policy( detail::run_cref<layout_type, CowPolicy> const runs, detail::bitset_cref<layout_type, CowPolicy> const bitset, handle_type && reuse ) -> handle_type {
-    auto container{ detail::intersect_run_bitset<layout_type, CowPolicy>( runs, bitset, std::move( reuse ) ) };
+    auto container{ detail::block_for_bitset_result<layout_type, CowPolicy>( std::move( reuse ) ) };
+    detail::intersect_run_bitset_into<layout_type, CowPolicy>( runs, bitset, container );
     if constexpr ( uses_default_container_set ) {
         return container;
     } else {
@@ -3115,12 +3130,8 @@ auto FRSR_ROARING_BITMAP::intersect_run_bitset_by_coverage( handle_type const & 
             // short-circuit): clone the bitset payload and clear only the gaps, with the cardinality maintained by
             // subtraction. The masked fill costs per covered word, this form per gap word plus one 8 KB copy; measured
             // on 64 runs the two tie at half coverage and this form wins 40 % at three quarters.
-            auto container{ detail::intersect_run_bitset_dense_runs<layout_type, CowPolicy>(
-                run_side.as_run(),
-                bitset_side.as_bitset(),
-                detail::container_size( bitset_side ),
-                store.take_retired( detail::container_kind::bitset )
-            ) };
+            auto container{ detail::block_for_bitset_result<layout_type, CowPolicy>( store.take_retired( detail::container_kind::bitset ) ) };
+            detail::intersect_run_bitset_dense_runs_into<layout_type, CowPolicy>( run_side.as_run(), bitset_side.as_bitset(), detail::container_size( bitset_side ), container );
             if constexpr ( uses_default_container_set ) {
                 return container;
             } else {
@@ -3145,7 +3156,7 @@ auto FRSR_ROARING_BITMAP::intersect_run_bitset_by_coverage( handle_type const & 
             auto container{ detail::intersect_run_bitset_clone_and_recount<layout_type, CowPolicy>(
                 run_side.as_run(),
                 bitset_side.as_bitset(),
-                store.take_retired( detail::container_kind::bitset )
+                detail::block_for_bitset_result<layout_type, CowPolicy>( store.take_retired( detail::container_kind::bitset ) )
             ) };
             if constexpr ( uses_default_container_set ) {
                 return container;

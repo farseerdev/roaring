@@ -48,7 +48,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
 
         // Hoist the and-vs-andnot choice out of the innermost per-word loop (run_op is
         // bit_and or bit_andnot here — bit_or already returned above), matching the
-        // sibling combine_bitset_bitset kernel's "hoist the operation out of the loop"
+        // sibling combine_bitset_bitset_into kernel's "hoist the operation out of the loop"
         // principle instead of re-branching on every word of every run.
         word_array<Layout> words{};
         auto const combine_run{ [ & ]( ::frsr::roaring::run<typename Layout::low_type> const & current, auto const combine_word ) {
@@ -161,7 +161,9 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
             }
             return make_bitset_container_from_words<Layout, CowPolicy>( combine_run_bitset_words( right, left, op ) );
         } else if constexpr ( std::same_as<left_type, bitset_cref<Layout, CowPolicy>> && std::same_as<right_type, bitset_cref<Layout, CowPolicy>> ) {
-            return combine_bitset_bitset<Layout, CowPolicy>( left, right, op );
+            auto result{ container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
+            combine_bitset_bitset_into<Layout, CowPolicy>( left, right, op, result );
+            return result;
         } else if constexpr ( std::same_as<left_type, run_cref<Layout, CowPolicy>> && std::same_as<right_type, run_cref<Layout, CowPolicy>> ) {
             if ( op == set_operation::bit_and ) {
                 return make_container_from_runs<Layout, CowPolicy>( intersect_run_run<Layout, CowPolicy>( left, right ), bitset_threshold );
@@ -405,8 +407,9 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
             return xor_run_run<Layout, CowPolicy>( left, right, bitset_threshold );
         } else {
             static_assert( left_bitset && right_bitset );
-            return settle_xor_bitset<Layout, CowPolicy>(
-                combine_bitset_bitset<Layout, CowPolicy>( left, right, set_operation::bit_xor ), bitset_threshold );
+            auto result{ container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
+            combine_bitset_bitset_into<Layout, CowPolicy>( left, right, set_operation::bit_xor, result );
+            return settle_xor_bitset<Layout, CowPolicy>( std::move( result ), bitset_threshold );
         }
     }, lhs, rhs );
 }

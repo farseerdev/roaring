@@ -173,6 +173,50 @@ TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
 #endif
 }
 
+// A chunk only the right side has, between two of the left side's, is copied into the middle of the table. A copy that
+// fails there must not leave a slot with the bytes of the right side's handle: the left side would then hold keys of
+// neither side, or free the right side's payload.
+TEST( InPlaceAllocationFailureOfACopy, IntoTheMiddleOfTheTableTakesNothingFromTheRightSide ) {
+    // value semantics: a copied chunk is an allocation
+    using bitmap = bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>;
+#if !FRSR_TESTS_COUNT_ALLOCATIONS
+    GTEST_SKIP() << "allocations cannot be made to fail in this build";
+#else
+    // Built anew for every attempt: three chunks leave room for a fourth in the table, so the insert moves the chunks
+    // above it up instead of building a larger table (a copy of the table has no room to spare).
+    auto const make_left_of_three{ [] {
+        bitmap left;
+        for ( std::uint32_t i{ 0 }; i < 64; ++i ) {
+            std::ignore = left.add(              i * 3 );
+            std::ignore = left.add( 2 * 65'536 + i * 3 );
+        }
+        for ( std::uint32_t i{ 0 }; i < 1'500; ++i ) {
+            std::ignore = left.add( 4 * 65'536 + i * 2 );
+        }
+        return left;
+    } };
+    auto const left{ make_left_of_three() };
+    bitmap right;
+    for ( std::uint32_t i{ 0 }; i < 64; ++i ) {
+        std::ignore = right.add( 65'536 + i * 5 );
+    }
+    // a chunk of both whose union, folded as a bitset, is an array again when the fold is finished (an allocation too)
+    for ( std::uint32_t i{ 0 }; i < 1'500; ++i ) {
+        std::ignore = right.add( 4 * 65'536 + i * 2 + 1 );
+    }
+    auto const right_keys{ keys_of( right ) };
+    bitmap const * const others[]{ &right };
+    std::vector<operation<bitmap>> const operations{
+        { "|=",               bound::superset_of_left, [ & ]( bitmap & b ) { b |= right; } },
+        { "^=",               bound::none,             [ & ]( bitmap & b ) { b ^= right; } },
+        { "or_many_in_place", bound::none,             [ & ]( bitmap & b ) { b.or_many_in_place( others ); } },
+        { "xor_many_in_place", bound::none,            [ & ]( bitmap & b ) { b.xor_many_in_place( others ); } },
+    };
+    check_failures_of<bitmap>( left, right, operations, make_left_of_three );
+    EXPECT_EQ( keys_of( right ), right_keys );
+#endif
+}
+
 // An add that makes a new chunk and fails leaves the bitmap as it was: no empty chunk is left in the table.
 TYPED_TEST( InPlaceAllocationFailure, AnAddOfANewChunkLeavesNoEmptyChunk ) {
     using bitmap = TypeParam;

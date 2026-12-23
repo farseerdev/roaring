@@ -287,8 +287,15 @@ public:
             insert_growing( at.index_, key, std::forward<H>( handle ) );
             return at;
         }
-        open_gap( at.index_ );
-        new ( slots_ + at.index_ ) handle_type{ std::forward<H>( handle ) };
+        if constexpr ( std::is_nothrow_constructible_v<handle_type, H &&> ) {
+            open_gap( at.index_ );
+            new ( slots_ + at.index_ ) handle_type{ std::forward<H>( handle ) };
+        } else {
+            // a copy that fails must find the table as it was: it is made before anything moves
+            handle_type value{ std::forward<H>( handle ) };
+            open_gap( at.index_ );
+            new ( slots_ + at.index_ ) handle_type{ std::move( value ) };
+        }
         keys_[ at.index_ ] = key;
         ++size_;
         return at;

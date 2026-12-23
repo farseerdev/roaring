@@ -1011,20 +1011,27 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
+// The block a kernel below writes its bitset into: the retired one `reuse` (chunk_store::take_retired) if it holds one,
+// which saves allocating 8 KB, else a new one. Its words are not set. This is the only step of such an operation that can
+// fail, so the caller takes it before the kernel, which allocates nothing and is noexcept. The kernels leave an empty
+// container in `result` when no value is left.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_variant<Layout, CowPolicy> combine_bitset_bitset(
+[[nodiscard]] inline container_handle<Layout, CowPolicy> block_for_bitset_result( container_handle<Layout, CowPolicy> && reuse ) {
+    return reuse.holds_bitset()
+        ? std::move( reuse )
+        : container_handle<Layout, CowPolicy>::make_bitset_uninitialized();
+}
+
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+inline void combine_bitset_bitset_into(
     bitset_cref<Layout, CowPolicy> const lhs,
     bitset_cref<Layout, CowPolicy> const rhs,
     set_operation const op,
-    container_handle<Layout, CowPolicy> && reuse = {}
+    container_handle<Layout, CowPolicy> & result
 ) noexcept {
-    // Every word of the result is written below, so skip the zero-init. A
-    // retired scratch bitset (chunk_store::take_retired) is adopted instead of
-    // allocating a fresh 8 KB block — the scratch-reuse hot path.
-    auto result{ reuse.holds_bitset()
-        ? std::move( reuse )
-        : container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
-    auto result_bitset{ result.as_bitset() };
+    // every word of the result is written below
+    assert( result.holds_bitset() );
+    auto result_bitset{ as_bitset_already_private( result ) };
     auto const & a{ lhs.words.as_array() };
     auto const & b{ rhs.words.as_array() };
     auto       & out{ result_bitset.words.as_array() };
@@ -1036,10 +1043,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     // [croaring-ref] deps/croaring/src/containers/bitset.c:bitset_container_{or,and,andnot}
     auto const cardinality{ combine_words_into_popcount( out.data(), a.data(), b.data(), n, op ) };
     if ( cardinality == 0 ) {
-        return container_handle<Layout, CowPolicy>{};
+        result = container_handle<Layout, CowPolicy>{};
+        return;
     }
     result.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
-    return result;
 }
 
 // The fill of intersect_run_bitset for many short runs, into words that are already zero: every
@@ -1077,7 +1084,7 @@ template <typename Layout, typename Runs, typename Words>
 }
 
 // run∩bitset written directly into a (retired or fresh) bitset handle — the
-// dedicated combine-spine arm's analog of combine_bitset_bitset's reuse
+// dedicated combine-spine arm's analog of combine_bitset_bitset_into's reuse
 // contract. The generic path builds a zero-initialized stack word_array, ORs
 // masked source words into it per run, then pays make_bitset_container_from_words
 // (fresh 8 KB alloc + copy + separate popcount pass + visit dispatch upstream);
@@ -1093,15 +1100,13 @@ template <typename Layout, typename Runs, typename Words>
 // [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:
 // run_bitset_container_intersection (dense-run branch)
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> intersect_run_bitset(
+inline void intersect_run_bitset_into(
     run_cref<Layout, CowPolicy> const runs,
     bitset_cref<Layout, CowPolicy> const bitset,
-    container_handle<Layout, CowPolicy> && reuse = {}
+    container_handle<Layout, CowPolicy> & result
 ) noexcept {
-    auto result{ reuse.holds_bitset()
-        ? std::move( reuse )
-        : container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
-    auto result_bitset{ result.as_bitset() };
+    assert( result.holds_bitset() );
+    auto result_bitset{ as_bitset_already_private( result ) };
     auto const & src{ bitset.words.as_array() };
     auto       & out{ result_bitset.words.as_array() };
     // Zero only the inter-run gaps instead of a full upfront 8 KB fill: runs are
@@ -1117,10 +1122,11 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         out.fill( 0 );
         auto const cardinality{ fill_run_bitset_words_of_many_runs<Layout>( runs.runs, src, out ) };
         if ( cardinality == 0 ) {
-            return container_handle<Layout, CowPolicy>{};
+            result = container_handle<Layout, CowPolicy>{};
+            return;
         }
         result.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
-        return result;
+        return;
     }
     std::size_t cardinality{ 0 };
     std::size_t next_unwritten{ 0 }; // first word index not yet written
@@ -1167,10 +1173,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
         std::fill( &out[ next_unwritten ], out.data() + out.size(), std::uint64_t{ 0 } );
     }
     if ( cardinality == 0 ) {
-        return container_handle<Layout, CowPolicy>{};
+        result = container_handle<Layout, CowPolicy>{};
+        return;
     }
     result.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
-    return result;
 }
 
 // Clone-and-recount run∩bitset: copy the bitset payload wholesale, clear the bits
@@ -1182,16 +1188,17 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 // [croaring-ref] deps/croaring/src/containers/mixed_intersection.c:
 // run_bitset_container_intersection (clone + bitset_reset_range per gap +
 // bitset_container_compute_cardinality)
+// It takes the block it writes into and returns it: written through a reference to the caller's container, it ran
+// about 3% slower with GCC.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> intersect_run_bitset_clone_and_recount(
     run_cref<Layout, CowPolicy> const runs,
     bitset_cref<Layout, CowPolicy> const bitset,
-    container_handle<Layout, CowPolicy> && reuse = {}
+    container_handle<Layout, CowPolicy> && block
 ) noexcept {
-    auto result{ reuse.holds_bitset()
-        ? std::move( reuse )
-        : container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
-    auto result_bitset{ result.as_bitset() };
+    assert( block.holds_bitset() );
+    auto result{ std::move( block ) };
+    auto result_bitset{ as_bitset_already_private( result ) };
     auto const & src{ bitset.words.as_array() };
     auto       & out{ result_bitset.words.as_array() };
     std::copy( src.data(), src.data() + src.size(), out.data() );
@@ -1241,16 +1248,14 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
 // run_bitset_container_intersection (clone + bitset_reset_range per gap, then a
 // full recount — the cardinality delta here replaces that recount)
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> intersect_run_bitset_dense_runs(
+inline void intersect_run_bitset_dense_runs_into(
     run_cref<Layout, CowPolicy> const runs,
     bitset_cref<Layout, CowPolicy> const bitset,
     std::size_t const bitset_cardinality,
-    container_handle<Layout, CowPolicy> && reuse = {}
+    container_handle<Layout, CowPolicy> & result
 ) noexcept {
-    auto result{ reuse.holds_bitset()
-        ? std::move( reuse )
-        : container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
-    auto result_bitset{ result.as_bitset() };
+    assert( result.holds_bitset() );
+    auto result_bitset{ as_bitset_already_private( result ) };
     auto const & src{ bitset.words.as_array() };
     auto       & out{ result_bitset.words.as_array() };
     std::copy( src.data(), src.data() + src.size(), out.data() );
@@ -1291,10 +1296,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     }
     auto const cardinality{ bitset_cardinality - removed };
     if ( cardinality == 0 ) {
-        return container_handle<Layout, CowPolicy>{};
+        result = container_handle<Layout, CowPolicy>{};
+        return;
     }
     result.set_cardinality( static_cast<std::uint32_t>( cardinality ) );
-    return result;
 }
 
 // Sparse run∩bitset extracted directly into an array handle: only the words the
@@ -1834,9 +1839,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     bitset_cref<Layout, CowPolicy> const source,
     container_handle<Layout, CowPolicy> && reuse = {}
 ) {
-    auto result{ reuse.holds_bitset()
-        ? std::move( reuse )
-        : container_handle<Layout, CowPolicy>::make_bitset_uninitialized() };
+    auto result{ block_for_bitset_result<Layout, CowPolicy>( std::move( reuse ) ) };
     std::memcpy( result.payload_data_raw(), source.words.begin(), sizeof( word_array<Layout> ) );
     result.set_cardinality( static_cast<std::uint32_t>( source.size() ) );
     result.mark_endpoints_stale();
