@@ -245,8 +245,8 @@ inline combine_stats_t & combine_stats() noexcept { static combine_stats_t s; re
 //
 // Concurrency. Any number of threads may read one bitmap at the same time as long
 // as none of them modifies it, for every key width - the guarantee the reference
-// implementation's bitmaps give. A const member function stores nothing to the
-// bitmap: point queries (contains, and contains_bulk with a context private to the
+// implementation's bitmaps give. A const member function, except optimize_run_shaped( n, touched )
+// (see there), stores nothing to the bitmap: point queries (contains, and contains_bulk with a context private to the
 // calling thread), cardinality, iteration, conversion to a vector, and
 // the set operations that read this bitmap as an operand (the result is a new
 // bitmap owned by the caller). Copying a const bitmap is such a read, and so is a
@@ -338,7 +338,10 @@ public:
     // copy's data. Callers already have to guarantee this - a copy taken during
     // any in-place write sequence would observe a half-applied one anyway - and
     // in practice it falls out of the lock discipline: writers hold the
-    // exclusive lock, readers copy under a shared one.
+    // exclusive lock, readers copy under a shared one. Under a refcounted policy the
+    // bitmap may not be an operand of a set operation then either: a chunk that only
+    // one operand holds is shared with the result, as a copy shares it. view_of( bitmap )
+    // is read without that and may be an operand; reset() ends the sequence.
     //
     // A context belongs to the bitmap it was filled from. It holds the resolved slot
     // itself, as the reference caches its container, together with the chunk table's
@@ -356,6 +359,9 @@ public:
         void reset() noexcept { slot = nullptr; payload_private = false; }
     };
 
+    // Reads the bitmap it was taken from: a call of any non-const member of that bitmap, a move or a swap of it, and
+    // optimize_run_shaped( n, touched ) end the life of all its iterators. To remove keys while visiting them, collect them
+    // and call remove_many().
     class const_iterator {
     public:
         using value_type = key_type;
@@ -522,6 +528,10 @@ public:
     // a bitmap of up to eight chunks. Constant time for the flat (16-bit key) table; a wide-key bitmap
     // has no random access to its chunks and answers with data_byte_size().
     [[nodiscard]] size_type estimated_data_byte_size() const noexcept;
+    // Has to be called, and to return nullptr, before any other use of a bitmap loaded from bytes of unknown origin, in any
+    // of the formats: the loaders check bounds only. Runs that touch are among what it refuses, as the reference does: no
+    // operation leaves them, and none expects them.
+    //
     // Checks the structural invariants the set operations and the portable format rely on, and returns a
     // short description of the first one that does not hold, or nullptr when they all do. The portable
     // format tells an array from a bitset by cardinality alone, so an array above the array limit is not a
@@ -531,7 +541,7 @@ public:
     // result of a set operation settles in is then a function of its cardinality, not of the operation's
     // path. Linear in the bitmap's size: a debugging and testing aid, never a hot-path check, and the
     // check of a bitmap that portable_deserialize() loaded from bytes of unknown origin, which
-    // leaves the order, overlap and count checks to it (the reference's roaring_bitmap_internal_validate).
+    // leaves the checks of the values and their counts to it (the reference's roaring_bitmap_internal_validate).
     [[nodiscard]] char const * validate( bool const canonical_kinds = false ) const noexcept;
 
     [[nodiscard]] container_statistics statistics() const noexcept;
@@ -820,6 +830,8 @@ public:
         remove_many_sorted( sorted_values );
     }
 
+    // Adds ascending keys (a key may be repeated). The chunks past the last one held are appended, each built in its final
+    // form at once: a bitset from `bitset_threshold` keys on, which is at most the default.
     void add_sorted_many(
         std::span<key_type const> const sorted_values,
         std::uint16_t const bitset_threshold = static_cast<std::uint16_t>( array_to_bitset_threshold )
@@ -834,8 +846,6 @@ public:
     // f( value ) for every value, in ascending order.
     template <typename F>
     void for_each( F && f ) const {
-        // Values come out in order, so the chunks must be in order first: a wide
-        // chunk key defers the sort until a path needs it, and this is such a path.
         for ( auto at{ chunks_.begin() }; at != chunks_.end(); ++at ) {
             auto const chunk_key{ chunks_.key( at ) };
             detail::container_for_each( chunks_.slot( at ), chunk_key, f );
@@ -917,6 +927,7 @@ public:
 
         [[nodiscard]] bool contains( key_type const value ) const noexcept;
 
+        // A bitmap with storage of its own. An image of unknown origin: see frozen_view_from().
         [[nodiscard]] bitmap materialize() const;
 
         // f( key ) for every value >= `first`, in key order.
@@ -975,7 +986,9 @@ public:
         // CoW-scratchpad seed). No payload copy — only the two SoA chunk arrays
         // are built. The viewed buffer must outlive `out` and every bitmap
         // copied from it; mutating `out` CoW-clones the touched containers into
-        // private storage and never writes the viewed bytes.
+        // private storage and never writes the viewed bytes. (Under value semantics the
+        // allocation of such a clone ends the program when it fails.) An image of unknown
+        // origin: see frozen_view_from().
         void borrow_into( bitmap & out ) const;
 
     private:
@@ -1077,7 +1090,8 @@ public:
 
     [[nodiscard]] static frozen_view frozen_view_from_vm_vector( serialized_byte_vector const & in );
 
-    // The validating reader over caller-owned bytes (a flat buffer, a mapped file): null if the image is malformed.
+    // The validating reader over caller-owned bytes (a flat buffer, a mapped file): null if the image is malformed. It
+    // checks the bounds, not the payloads: a bitmap loaded from bytes of unknown origin is checked with validate().
     // `image.data()` must be 8-byte aligned, and the bytes must outlive the view.
     [[nodiscard]] static frozen_view frozen_view_from( std::span<std::byte const> image );
 

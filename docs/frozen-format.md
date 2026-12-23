@@ -94,6 +94,15 @@ payload, are not read at open (that would touch the whole image). What is guaran
 those contents are; a rank block or cardinality that does not describe its payload gives a wrong answer, never a read
 outside the image.
 
+The keys are not read at open either: an array that is not ascending, runs that are out of order, overlap or touch (one
+begins where the one before it ends plus one: they should be one run), and a count that is not that of the payload are
+accepted. `validate()` refuses all of these. A bitmap taken from an image of unknown origin (`borrow_into`, `materialize`,
+`persistent_bitmap::open`) has to be checked with it before anything else is asked of the bitmap. A view that is used as
+it is can be checked by borrowing it into a bitmap and validating that.
+
+Offsets are 32 bits wide, so an image is less than 4 GiB: `frozen_serialize` returns 0 for a bitmap that would need more,
+and `serialize_frozen_to_vm_vector` throws `std::bad_alloc` (or ends the program, as a failed allocation does).
+
 `byte_size()` of the view is the end of the last payload (and, in v2, its rank block), for either version, not the size
 of the span the image was opened on.
 

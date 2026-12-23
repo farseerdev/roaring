@@ -369,8 +369,6 @@ void FRSR_ROARING_BITMAP::flip_closed_range( key_type const begin_value, key_typ
 
 FRSR_ROARING_BITMAP_TEMPLATE
 std::size_t FRSR_ROARING_BITMAP::to_array_into( std::span<key_type> const out ) const {
-    // Values come out in order, so the chunks must be in order first: a wide
-    // chunk key defers the sort until a path needs it, and this is such a path.
     assert( out.size() >= size_ );
     auto * out_cursor{ out.data() };
     auto * const end{ out.data() + out.size() };
@@ -397,7 +395,6 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
         scratch = *this;
         return;
     }
-
 
     scratch.clear_keep_capacity_in_place();
     scratch.chunks_.reserve( chunks_.size() + other.chunks_.size() );

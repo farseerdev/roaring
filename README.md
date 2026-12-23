@@ -74,16 +74,25 @@ auto common = bitmap.and_cardinality( !frsr::roaring::key_range::closed( 5, 9 ) 
 
 See [docs/interop.md](docs/interop.md).
 
+## Reading stored bitmaps
+
+`portable_deserialize` and the readers of the frozen format check that nothing outside the given bytes is read. They do
+not look at the values. A bitmap read from bytes of unknown origin has to pass `validate()` before anything else is
+asked of it: that refuses values and runs that are out of order, runs that overlap, runs that touch and should have been
+one, and counts that are not those of the values. See [docs/frozen-format.md](docs/frozen-format.md).
+
 ## Exceptions
 
 An operation that can allocate (`add`, `add_many`, the set operations and their `_with` forms, `optimize`, copying)
 is declared `noexcept( detail::allocation_failure_terminates )`: in a build where a failed allocation is an exception
 (the default) it is not `noexcept` and throws `std::bad_alloc`; in a build where an allocation cannot fail, or must end
 the program, it is `noexcept`, which lets the caller's own operations be `noexcept` at no cost and takes the
-unwinding paths out of the generated code. The policy is the allocator's, spelled `PSI_NOEXCEPT_EXCEPT_BADALLOC` when
+unwinding paths out of the generated code. (The exception: a bitmap of value semantics that borrows its containers, from
+a frozen image or by `borrowed_copy`, copies a container before the first change of it, and ends the program when that
+copy cannot be allocated.) The policy is the allocator's, spelled `PSI_NOEXCEPT_EXCEPT_BADALLOC` when
 psi::vm is in use (`noexcept` or empty); a build without it can define `FRSR_ROARING_NOEXCEPT_EXCEPT_BADALLOC` to
-`noexcept` or to nothing. The operations against a range of keys, which walk the caller's range, stay non-`noexcept`
-unless the range is contiguous storage of keys.
+`noexcept` or to nothing. `add_many` and `remove_many` of a range of keys walk the caller's range and stay
+non-`noexcept` unless the range is contiguous storage of keys; for the `_with` forms see [docs/interop.md](docs/interop.md).
 
 What never allocates is always `noexcept`: `clear`, `swap`, moves, the destructor, the queries (`contains`,
 `size`, `intersects`, `validate`, ...) and the interop queries against a `key_range`, bit words or a bit-set of up to
@@ -92,8 +101,10 @@ What never allocates is always `noexcept`: `clear`, `swap`, moves, the destructo
 When an allocation does throw, a bitmap stays valid. A materializing set operation never touches its operands. An
 in-place set operation that fails part way (`|=`, `&=`, `-=`, `or_with`, `and_with`, `andnot_with`) leaves its left
 side with the operation applied to part of it: a union still holds every key it held, an intersection or a difference
-holds no key it did not hold. An in-place `^=`, `xor_with` or `xor_many_in_place` leaves its left side valid with
-unspecified contents.
+holds no key it did not hold. `or_many_in_place` and the operations that add or remove a list of keys or a range do the
+same. An in-place `^=`, `xor_with` or `xor_many_in_place`, and a flip of a range, leave the bitmap valid with
+unspecified contents. An operation that only changes the form of the containers (`optimize` and its variants) leaves
+the keys as they were.
 
 ## Copies
 

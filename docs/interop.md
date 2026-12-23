@@ -73,7 +73,7 @@ ever stored in a bitmap: what an operation keeps is built in fresh storage.
   bitmaps does (`a &= view` is `a &= bitmap`). Against every other operand an intersection makes it an array too, as the
   reference does.
 
-All const operations are pure reads and are safe to run concurrently on one bitmap. The queries are `noexcept`
+All const operations here are pure reads and are safe to run concurrently on one bitmap. The queries are `noexcept`
 against a `key_range`, a `bit_words` and a `std::bitset` of up to 131072 bits, which they read without
 allocating; against a range of keys or a larger bit-set they may allocate (to sort a copy, or to copy the bits
 out) and are not.
@@ -180,7 +180,8 @@ aliases of those of `b` (the way a bitmap served from a mapped file borrows its 
 `b`, where copying a bitmap under a counting policy writes a count (one on the chunk table for keys of up to 32 bits,
 one per container for wider keys), and it copies no payload. The first
 update of a container of the copy clones that container into private storage, so the copy is as mutable as any bitmap
-and `b` is never changed through it.
+and `b` is never changed through it. Under value semantics that update ends the program when the memory for the clone
+cannot be allocated, where under a counting policy it throws.
 
 Because it does refer to `b`, so does everything that takes a container of the copy by copying its handle, which a
 borrowed container keeps borrowed under every policy: `bitmap{ copy }`, an assignment from the copy, the receiver of

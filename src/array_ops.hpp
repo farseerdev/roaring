@@ -160,15 +160,6 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     return count;
 }
 
-// In-place variant of the SSE4.2 intersection: the result is compacted into the
-// front of `a` itself, so no separate (over-allocated) result buffer is needed —
-// this is the zero-allocation kernel behind the in-place AND fold, where the
-// materializing kernel's +1-vector result buffer forced a payload reallocation
-// per pair whenever the recycled payload's capacity was exact. The overwrite
-// hazard (a full-vector store landing on lanes of `a` not yet consumed) is
-// handled CRoaring-style: matches are staged in a 2-vector on-stack buffer and
-// flushed to a[count] only when the read cursor has advanced past the flush
-// window. [croaring-ref] deps/croaring/src/array_util.c:intersect_vector16_inplace
 // SSE4.2 sorted-array difference a \ b — a port of CRoaring's difference_vector16 in the
 // shape of the intersection kernel above. PCMPISTRM ("equal any", 8 uint16 vs 8 uint16)
 // marks the lanes of the current A block that occur in the current B block; the marks
@@ -264,6 +255,10 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     return count;
 }
 
+// The SSE4.2 intersection with the result written over the front of `a`: no buffer for the result is needed. A full
+// vector stored to a[count] could land on values of `a` that are still to be read, so the matches go to a buffer of two
+// vectors first and are written to a[count] once the reading has moved past them.
+// [croaring-ref] deps/croaring/src/array_util.c:intersect_vector16_inplace
 [[ gnu::hot ]] inline std::size_t intersect_array_array_inplace_sse42(
     std::uint16_t       * const a, std::size_t const sa,
     std::uint16_t const * const b, std::size_t const sb
@@ -1535,7 +1530,7 @@ inline constexpr std::size_t vector_tail_gallop_reach{ 128 };
 // AVX-512 one-pass union of two sorted uint16 arrays: a Batcher bitonic merge of
 // 32-lane blocks (one reverse permute + 5 compare-exchange stages per half), each
 // merged low half deduplicated against its predecessor with a compare + register
-// compress and stored as a FULL vector — so `out` needs sa + sb + 32 slots. The
+// compress and stored as a FULL vector. `out` has sa + sb slots: the last full store ends within them (see below). The
 // register-compress + plain store is deliberate: the compress-to-memory form is
 // microcoded and slow on Zen 4 class parts, which the shipped workload runs on.
 //

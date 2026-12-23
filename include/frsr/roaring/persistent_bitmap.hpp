@@ -32,7 +32,8 @@ public:
 
     // Maps `file_name` and borrows its frozen payloads in place. Disengaged on
     // mapping failure or frozen-format validation failure (wrong magic /
-    // key_bits / version, malformed index).
+    // key_bits / version, malformed index). The keys themselves are not checked: a file of unknown origin is checked with
+    // validate() on the bitmap before anything else is asked of it.
     [[nodiscard]] static std::optional<persistent_bitmap> open( auto const * const file_name ) {
         std::optional<persistent_bitmap> result{ persistent_bitmap{} };
         if ( !result->storage_.map_file( file_name, psi::vm::flags::named_object_construction_policy::open_existing ).succeeded() ) {
