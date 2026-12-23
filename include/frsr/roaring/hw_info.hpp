@@ -107,10 +107,14 @@ template <typename V>
 // carries them too. Its shuffle intrinsics type their control operand as
 // _MM_PERM_ENUM where clang takes a plain int, which is why those four call sites
 // name the enum; clang declares it as well.
-#if ( defined( __x86_64__ ) || defined( _M_X64 ) ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
-#   define FRSR_ROARING_X86_V4 1
-#else
-#   define FRSR_ROARING_X86_V4 0
+// A build that defines FRSR_ROARING_X86_V4 to 0 has none of these kernels: that is how the ones for CPUs without
+// AVX-512 are tested on a CPU that has it.
+#ifndef FRSR_ROARING_X86_V4
+#   if ( defined( __x86_64__ ) || defined( _M_X64 ) ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
+#       define FRSR_ROARING_X86_V4 1
+#   else
+#       define FRSR_ROARING_X86_V4 0
+#   endif
 #endif
 
 #if FRSR_ROARING_X86_V4
