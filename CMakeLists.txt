@@ -696,6 +696,16 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
     )
     target_link_libraries(frsr_roaring_chunk_table_bench PRIVATE frsr_roaring)
     frsr_roaring_cxx_standard(frsr_roaring_chunk_table_bench)
+
+    add_executable(frsr_roaring_run_lookup_bench
+        bench/run_lookup_bench.cpp
+    )
+    target_link_libraries(frsr_roaring_run_lookup_bench PRIVATE frsr_roaring)
+    frsr_roaring_cxx_standard(frsr_roaring_run_lookup_bench)
+    if(TARGET roaring)
+        target_link_libraries(frsr_roaring_run_lookup_bench PRIVATE roaring)
+        target_compile_definitions(frsr_roaring_run_lookup_bench PRIVATE FRSR_ROARING_HAS_CROARING=1)
+    endif()
 endif()
 
 # Report-only tests: they always pass and print what they find.
