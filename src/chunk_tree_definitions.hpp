@@ -23,6 +23,8 @@ void chunk_tree<Handle, DirectoryMinEntries>::check_subtree( void const * const 
             if ( leaf[ i ] < floor || leaf[ i ] >= ceiling ) { problem = "a key is outside its leaf's range"; return; }
             if ( i != 0 && leaf[ i - 1 ] >= leaf[ i ] ) { problem = "leaf keys are not strictly ascending"; return; }
         }
+        // g++ 16 vectorizes this loop with aligned 64-byte loads, which pass the leaf's end without leaving its page;
+        // lanes past the bound only end the vector loop early. memcheck reports these loads.
         for ( unsigned i{ hd.size }; i < padded( hd.cap ); ++i ) {
             if ( leaf[ i ] != pad ) { problem = "an unused key slot is not the pad"; return; }
         }

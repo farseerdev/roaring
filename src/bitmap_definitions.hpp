@@ -328,6 +328,9 @@ void FRSR_ROARING_BITMAP::add_sorted_many( std::span<key_type const> const sorte
         auto const chunk{ layout_type::chunk_key( *group ) };
         // The end of the chunk's values, looked for sixteen values at a time: whether any of the sixteen lies in
         // another chunk takes no branch a value, and compiles to vector compares. The walk finishes the last ones.
+        // g++ 16 may vectorize the outer loop too and load a whole aligned block of up to 1024 bytes, past `end`:
+        // the block starts inside the range, so it stays in one page, and what lies past `end` can only end the vector
+        // loop early (the strides are then redone with the bounds check). memcheck reports these loads.
         constexpr std::size_t stride{ 16 };
         auto walk{ group };
         while ( static_cast<std::size_t>( end - walk ) >= stride ) {
