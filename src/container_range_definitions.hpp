@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <new>
 #include <numeric>
 
 namespace frsr::roaring::detail {
@@ -372,6 +373,20 @@ inline container_handle<Layout, CowPolicy> flip_bitset_range(
     return container;
 }
 
+// The change of form that an add or remove of a range makes on the side only saves space: when it cannot be allocated,
+// the container, which has the range applied by then, stays in the form it has. `convert` moves from the container only
+// when it returns it (see settle_run_result). optimize() and its variants call the conversions themselves and report.
+template <typename Layout, typename CowPolicy, typename Convert>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> convert_if_memory_allows(
+    container_handle<Layout, CowPolicy> && container, Convert const convert
+) {
+    try {
+        return convert( std::move( container ) );
+    } catch ( std::bad_alloc const & ) {
+        return std::move( container );
+    }
+}
+
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy>
 inline container_handle<Layout, CowPolicy> apply_range_to_container(
     container_handle<Layout, CowPolicy> && container,
@@ -382,6 +397,7 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
 ) {
     using handle_type = container_handle<Layout, CowPolicy>;
     using low_type    = typename Layout::low_type;
+    auto const settle_runs{ [ bitset_threshold ]( handle_type && runs ) { return settle_run_result<Layout, CowPolicy>( std::move( runs ), bitset_threshold ); } };
     if ( op == range_operation::remove && container.cardinality() != 0 && container.kind() == container_kind::run ) {
         // The runs are clipped on the range's two sides, in place by the sole holder and on a copy for a shared
         // one; a range that touches no run leaves the container (shared or not) as it is.
@@ -396,7 +412,7 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
         if ( container.cardinality() == 0 ) {
             return handle_type{};
         }
-        return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
+        return convert_if_memory_allows( std::move( container ), settle_runs );
     }
     if ( op == range_operation::add && ( container.cardinality() == 0 || container.kind() == container_kind::run ) ) {
         // A range is a run: an absent chunk takes it as one (the two values an array holds apart), and a run
@@ -414,7 +430,7 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
             return result;
         }
         container.as_run().add_closed_range( begin, end );
-        return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
+        return convert_if_memory_allows( std::move( container ), settle_runs );
     }
     if ( op != range_operation::flip && container.holds_array() ) {
         // An array that stays below the bitset threshold is edited as an array: the values the range covers give way
@@ -441,7 +457,9 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
             std::iota( data + below, data + below + inside, begin );
             if ( new_size < size ) { array.values.resize_uninitialized( static_cast<std::uint32_t>( new_size ) ); }
             array.sync_header();
-            return make_container_from_filled_array<Layout, CowPolicy, RunSelectionPolicy>( std::move( container ), bitset_threshold );
+            return convert_if_memory_allows( std::move( container ), [ bitset_threshold ]( handle_type && filled ) {
+                return make_container_from_filled_array<Layout, CowPolicy, RunSelectionPolicy>( std::move( filled ), bitset_threshold );
+            } );
         }
     }
     if ( op != range_operation::flip ) {

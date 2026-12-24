@@ -114,6 +114,12 @@ same. An in-place `^=`, `xor_with` or `xor_many_in_place`, and a flip of a range
 unspecified contents. An operation that only changes the form of the containers (`optimize` and its variants) leaves
 the keys as they were.
 
+`add_closed_range` and `remove_closed_range` change a chunk's container only once every allocation its result needs has
+succeeded (a range over several chunks can still stop between two of them). A change of the container's form that only
+saves space, made on the side, is left out when it cannot be allocated, and the call succeeds; `optimize` and its
+variants report that failure. With a container set of your own the conversion into its forms is not optional, and can
+fail with the range applied.
+
 ## Copies
 
 A copy of a bitmap shares its containers' payloads under a refcounted copy-on-write policy (`cow_atomic_refcount`,

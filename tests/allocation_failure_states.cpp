@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -169,10 +170,9 @@ TYPED_TEST( AllocationFailureStates, AClosedRangeIsAppliedToWholeContainers ) {
     auto const nearly_full{ []( all & b ) { self::blocks( b.target, 0, 2'000, 19, 20 ); } };
     typename self::scenario const scenarios[]{
         { "add_closed_range, array",       array , []( all & b ) { b.target.add_closed_range( 10, 5'000 ); }, all_it_held },
-        // the three below edit an array where it is: its growth, the copy it shares and its new form are what can fail
+        // the two below edit an array where it is: its growth and the copy it shares are what can fail
         { "add_closed_range, array that stays one",    array, []( all & b ) { b.target.add_closed_range( 10, 2'000 ); }, all_it_held },
         { "add_closed_range, array a copy shares",     []( all & b ) { self::spread( b.target, 0, 300, 100 ); b.first = b.target; }, []( all & b ) { b.target.add_closed_range( 10, 2'000 ); }, all_it_held },
-        { "remove_closed_range, array that turns into runs", []( all & b ) { self::blocks( b.target, 0, 100, 20, 40 ); }, []( all & b ) { b.target.remove_closed_range( 0, 9 ); }, only_what_it_held },
         { "add_closed_range, runs",        runs  , []( all & b ) { b.target.add_closed_range( 20'000, 20'100 ); }, all_it_held },
         { "add_closed_range, bitset",      bitset, []( all & b ) { b.target.add_closed_range( 1'000, 50'000 ); }, all_it_held },
         { "add_closed_range, new chunks",  array , []( all & b ) { b.target.add_closed_range( 5 * 65'536, 9 * 65'536 + 5 ); }, all_it_held },
@@ -185,6 +185,73 @@ TYPED_TEST( AllocationFailureStates, AClosedRangeIsAppliedToWholeContainers ) {
         { "xor_with( key_range ), bitset to array", nearly_full, []( all & b ) { b.target.xor_with( fr::key_range::closed( 0, 39'999 ) ); }, neither },
     };
     self::check( scenarios );
+}
+
+// An add or remove of a range that cannot allocate what its result needs leaves the bitmap as it was. The change of form
+// it makes on the side only saves space: when that allocation fails the call succeeds and the container keeps its form.
+TYPED_TEST( AllocationFailureStates, ARangeLeavesOutTheChangeOfFormItCannotAllocate ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using handle_type = typename self::handle_type;
+
+    struct scenario {
+        char const *                       name;
+        std::function<void( TypeParam & )> make;
+        std::function<void( TypeParam & )> run;
+    };
+    auto const short_runs{ []( TypeParam & b ) { self::blocks( b, 0, 100, 20, 40 ); } };   // 2,000 values, an array
+    scenario const scenarios[]{
+        { "remove, an array that turns into runs", short_runs, []( TypeParam & b ) { b.remove_closed_range( 0, 9 ); } },
+        { "add, an array that turns into runs"   , short_runs, []( TypeParam & b ) { b.add_closed_range( 4'000, 4'999 ); } },
+        { "remove, runs that turn into an array",
+          []( TypeParam & b ) {
+              self::blocks( b, 0, 1, 1'000, 1'000 );
+              for ( typename TypeParam::key_type i{ 0 }; i < 200; ++i ) { std::ignore = b.add( 2'000 + i * 10 ); }
+              b.optimize();
+          },
+          []( TypeParam & b ) { b.remove_closed_range( 0, 998 ); } },
+        { "add, runs that turn into a bitset",
+          []( TypeParam & b ) { self::blocks( b, 0, 2'047, 3, 8 ); b.optimize(); },
+          []( TypeParam & b ) { b.add_closed_range( 60'000, 60'000 ); } },
+    };
+    auto const form_of{ []( TypeParam const & b ) {
+        auto const statistics{ b.statistics() };
+        return std::array{ statistics.array_containers, statistics.run_containers, statistics.bitset_containers };
+    } };
+    for ( auto const & [ name, make, run ] : scenarios ) {
+        TypeParam done;
+        make( done );
+        auto const form_before{ form_of( done ) };
+        run( done );
+        auto const form_after{ form_of( done ) };
+        ASSERT_NE( form_before, form_after ) << name;
+
+        std::uint32_t left_out{ 0 };
+        for ( std::uint32_t fail_at{ 1 }; fail_at < 50; ++fail_at ) {
+            TypeParam target;
+            make( target );
+            auto const held{ self::keys_of( target ) };
+            std::vector<handle_type> blocks_taken;   // as in check(): a kept word block would be had without allocating
+            for ( int i{ 0 }; i < 16; ++i ) { blocks_taken.push_back( handle_type::make_bitset_zeroed() ); }
+            bool threw{ false };
+            alloc_fault::counter = 0;
+            try {
+                alloc_fault::armed const armed{ fail_at };
+                run( target );
+            } catch ( std::bad_alloc const & ) {
+                threw = true;
+            }
+            bool const failed{ alloc_fault::counter >= fail_at };
+            alloc_fault::counter = 0;
+            auto const what{ std::string{ name } + ", failing allocation " + std::to_string( fail_at ) };
+            self::expect_valid( target, what );
+            EXPECT_EQ( self::keys_of( target ), threw ? held : self::keys_of( done ) ) << what;
+            EXPECT_EQ( form_of( target ), failed ? form_before : form_after ) << what;
+            left_out += failed && !threw;
+            if ( !failed ) { break; }
+        }
+        EXPECT_NE( left_out, 0U ) << name;
+    }
 }
 
 TYPED_TEST( AllocationFailureStates, AUnionOfManyIsCounted ) {
