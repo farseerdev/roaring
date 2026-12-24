@@ -231,15 +231,6 @@ inline container_handle<Layout, CowPolicy> bitset_handle_from_sorted_values(
     return result;
 }
 
-template <typename Layout, typename CowPolicy>
-inline container_handle<Layout, CowPolicy> run_handle_from_sorted_values(
-    std::span<typename Layout::low_type const> const sorted_values
-) {
-    auto result{ container_handle<Layout, CowPolicy>::make_run() };
-    result.as_run().from_sorted_values( sorted_values );
-    return result;
-}
-
 template <typename Layout, typename RunSelectionPolicy, typename CountRuns>
 inline container_kind choose_container_kind(
     std::size_t const cardinality,
@@ -274,12 +265,13 @@ inline container_kind choose_container_kind(
 template <typename Layout, typename RunSelectionPolicy>
 inline container_kind choose_sorted_container_kind(
     std::span<typename Layout::low_type const> const sorted_values,
-    std::size_t const bitset_threshold
+    std::size_t const bitset_threshold,
+    std::size_t & run_count
 ) {
     return choose_container_kind<Layout, RunSelectionPolicy>(
         sorted_values.size(),
         bitset_threshold,
-        [ sorted_values ]( std::size_t const cap ) { return run_count_from_sorted_values<Layout>( sorted_values, cap ); }
+        [ sorted_values, &run_count ]( std::size_t const cap ) { return run_count = run_count_from_sorted_values<Layout>( sorted_values, cap ); }
     );
 }
 
@@ -291,9 +283,10 @@ inline container_handle<Layout, CowPolicy> make_container_from_sorted_values(
     if ( sorted_values.empty() ) {
         return container_handle<Layout, CowPolicy>{};
     }
-    switch ( choose_sorted_container_kind<Layout, RunSelectionPolicy>( sorted_values, bitset_threshold ) ) {
+    std::size_t run_count{ 0 };
+    switch ( choose_sorted_container_kind<Layout, RunSelectionPolicy>( sorted_values, bitset_threshold, run_count ) ) {
         case container_kind::bitset: return bitset_handle_from_sorted_values<Layout, CowPolicy>( sorted_values );
-        case container_kind::run   : return run_handle_from_sorted_values   <Layout, CowPolicy>( sorted_values );
+        case container_kind::run   : return run_handle_from_counted_values  <Layout, CowPolicy>( sorted_values, run_count );
         case container_kind::array : break;
     }
     return container_handle<Layout, CowPolicy>::make_array_from_sorted( sorted_values );

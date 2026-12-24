@@ -127,30 +127,6 @@ auto array_ref<Layout, CowPolicy>::add_out_of_order( low_type const value ) -> b
 }
 
 template <typename Layout, typename CowPolicy>
-void run_ref<Layout, CowPolicy>::from_sorted_values( std::span<low_type const> const sorted_values ) {
-    runs.clear();
-    if ( sorted_values.empty() ) {
-        sync_header();
-        return;
-    }
-
-    auto current_begin{ sorted_values.front() };
-    auto current_end{ current_begin };
-    for ( auto index{ std::size_t{ 1 } }; index < sorted_values.size(); ++index ) {
-        auto const value{ sorted_values[ index ] };
-        if ( value == current_end || ( current_end != std::numeric_limits<low_type>::max() && value == static_cast<low_type>( current_end + 1U ) ) ) {
-            current_end = value;
-            continue;
-        }
-        runs.push_back( run_type{ current_begin, current_end } );
-        current_begin = value;
-        current_end = value;
-    }
-    runs.push_back( run_type{ current_begin, current_end } );
-    sync_header();
-}
-
-template <typename Layout, typename CowPolicy>
 void run_ref<Layout, CowPolicy>::remove_closed_range( low_type const begin, low_type const end ) {
     if ( begin > end || runs.empty() ) {
         return;

@@ -220,29 +220,6 @@ struct run_container {
         }
     }
 
-    [[nodiscard]] static run_container from_sorted_values( std::span<low_type const> const sorted_values ) {
-        run_container result;
-        if ( sorted_values.empty() ) {
-            return result;
-        }
-
-        auto current_begin{ sorted_values.front() };
-        auto current_end{ current_begin };
-        for ( auto index{ std::size_t{ 1 } }; index < sorted_values.size(); ++index ) {
-            auto const value{ sorted_values[ index ] };
-            if ( value == current_end || ( current_end != std::numeric_limits<low_type>::max() && value == static_cast<low_type>( current_end + 1U ) ) ) {
-                current_end = value;
-                continue;
-            }
-            result.runs.push_back( run_type{ current_begin, current_end } );
-            current_begin = value;
-            current_end = value;
-        }
-        result.runs.push_back( run_type{ current_begin, current_end } );
-        result.recalculate_cardinality();
-        return result;
-    }
-
     void recalculate_cardinality() noexcept {
         cardinality = 0;
         for ( auto const & current : runs ) {

@@ -531,10 +531,13 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     container_handle<Layout, CowPolicy> const & handle
 ) noexcept;
 
-// Builds a run handle from the given sorted values.
+// A run handle holding `sorted_values` (distinct, non-empty), which form exactly `run_count` maximal runs: the runs
+// are written straight into a payload of their final size.
+// [croaring-ref] deps/croaring/src/containers/convert.c:convert_run_optimize
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> run_handle_from_sorted_values(
-    std::span<typename Layout::low_type const> const sorted_values
+[[nodiscard]] inline container_handle<Layout, CowPolicy> run_handle_from_counted_values(
+    std::span<typename Layout::low_type const> const sorted_values,
+    std::size_t const run_count
 );
 
 // RunSelectionPolicy gates whether the run-encoding branch is even considered:
@@ -567,10 +570,13 @@ template <typename Layout, typename RunSelectionPolicy, typename CountRuns>
     CountRuns && count_runs
 );
 
+// choose_container_kind for sorted values. `run_count` receives the count the choice was made with, which is exact
+// whenever the choice is a run: that container is then built at its size.
 template <typename Layout, typename RunSelectionPolicy = run_selection_eager>
 [[nodiscard]] inline container_kind choose_sorted_container_kind(
     std::span<typename Layout::low_type const> const sorted_values,
-    std::size_t const bitset_threshold
+    std::size_t const bitset_threshold,
+    std::size_t & run_count
 );
 
 template <typename Layout, typename CowPolicy = cow_value_semantics, typename RunSelectionPolicy = run_selection_eager>
@@ -603,9 +609,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
         return container_handle<Layout, CowPolicy>{};
     }
     std::span<typename Layout::low_type const> const sorted_values{ view.data(), view.size() };
-    switch ( choose_sorted_container_kind<Layout, RunSelectionPolicy>( sorted_values, bitset_threshold ) ) {
+    std::size_t run_count{ 0 };
+    switch ( choose_sorted_container_kind<Layout, RunSelectionPolicy>( sorted_values, bitset_threshold, run_count ) ) {
         case container_kind::bitset: return bitset_handle_from_sorted_values<Layout, CowPolicy>( sorted_values );
-        case container_kind::run   : return run_handle_from_sorted_values   <Layout, CowPolicy>( sorted_values );
+        case container_kind::run   : return run_handle_from_counted_values  <Layout, CowPolicy>( sorted_values, run_count );
         case container_kind::array : break;
     }
     return std::move( filled_array );
@@ -907,15 +914,6 @@ inline void runs_from_sorted_uint16(
 
 } // namespace x86_v4
 #endif // FRSR_ROARING_X86_V4
-
-// A run handle holding `sorted_values` (distinct, non-empty), which form exactly `run_count` maximal runs: the runs
-// are written straight into a payload of their final size.
-// [croaring-ref] deps/croaring/src/containers/convert.c:convert_run_optimize
-template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> run_handle_from_counted_values(
-    std::span<typename Layout::low_type const> const sorted_values,
-    std::size_t const run_count
-);
 
 // A run handle holding the set bits of `words` (`cardinality` of them, at least one), which form exactly
 // `run_count` maximal runs: each run is found from its first set and its first clear bit, a word at a time.

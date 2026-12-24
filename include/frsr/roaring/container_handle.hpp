@@ -1844,8 +1844,6 @@ public:
     template <typename F>
     bool iterate( typename Layout::chunk_type const chunk, typename Layout::key_type const base, F && f ) const { return cref{ *handle_ }.iterate( chunk, base, std::forward<F>( f ) ); }
 
-    void from_sorted_values( std::span<low_type const> const sorted_values );
-
     // Restores the header invariants (cardinality == Σ run lengths, endpoints
     // == front().begin / back().end) after any direct mutation of `runs`.
     void sync_header() noexcept {
