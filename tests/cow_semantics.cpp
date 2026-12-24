@@ -327,6 +327,21 @@ TYPED_TEST( RefcountedCow, SoleReferentMutatesInPlace ) {
     EXPECT_EQ( handle.cardinality(), 63U );
 }
 
+// Adding values an array holds, or removing values it does not hold, neither allocates nor ends the sharing.
+TYPED_TEST( RefcountedCow, ARangeThatChangesNothingAllocatesNothing ) {
+    auto const original{ make_spilled_array<TypeParam>( 300 ) };   // 0, 3, ..., 897
+    auto copy{ original };
+
+    auto const allocations_before{ g_total_allocations.load() };
+    copy = apply_range_to_container<layout, TypeParam>( std::move( copy ), low_type{ 1 }, low_type{ 2 }, range_operation::remove, 4096 );
+    copy = apply_range_to_container<layout, TypeParam>( std::move( copy ), low_type{ 898 }, low_type{ 2'000 }, range_operation::remove, 4096 );
+    copy = apply_range_to_container<layout, TypeParam>( std::move( copy ), low_type{ 3 }, low_type{ 3 }, range_operation::add, 4096 );
+    FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load(), allocations_before );
+
+    EXPECT_EQ( payload_of( copy ), payload_of( original ) );
+    EXPECT_EQ( copy.cardinality(), 300U );
+}
+
 TYPED_TEST( RefcountedCow, LastOwnerFreesPayload ) {
     auto const live_before{ g_live_allocations.load() };
     {

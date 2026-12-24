@@ -169,10 +169,13 @@ TYPED_TEST( AllocationFailureStates, AClosedRangeIsAppliedToWholeContainers ) {
     auto const nearly_full{ []( all & b ) { self::blocks( b.target, 0, 2'000, 19, 20 ); } };
     typename self::scenario const scenarios[]{
         { "add_closed_range, array",       array , []( all & b ) { b.target.add_closed_range( 10, 5'000 ); }, all_it_held },
+        // the three below edit an array where it is: its growth, the copy it shares and its new form are what can fail
+        { "add_closed_range, array that stays one",    array, []( all & b ) { b.target.add_closed_range( 10, 2'000 ); }, all_it_held },
+        { "add_closed_range, array a copy shares",     []( all & b ) { self::spread( b.target, 0, 300, 100 ); b.first = b.target; }, []( all & b ) { b.target.add_closed_range( 10, 2'000 ); }, all_it_held },
+        { "remove_closed_range, array that turns into runs", []( all & b ) { self::blocks( b.target, 0, 100, 20, 40 ); }, []( all & b ) { b.target.remove_closed_range( 0, 9 ); }, only_what_it_held },
         { "add_closed_range, runs",        runs  , []( all & b ) { b.target.add_closed_range( 20'000, 20'100 ); }, all_it_held },
         { "add_closed_range, bitset",      bitset, []( all & b ) { b.target.add_closed_range( 1'000, 50'000 ); }, all_it_held },
         { "add_closed_range, new chunks",  array , []( all & b ) { b.target.add_closed_range( 5 * 65'536, 9 * 65'536 + 5 ); }, all_it_held },
-        { "remove_closed_range, array",    []( all & b ) { self::spread( b.target, 0, 3'000, 10 ); }, []( all & b ) { b.target.remove_closed_range( 1'000, 5'000 ); }, only_what_it_held },
         { "remove_closed_range, runs",     runs  , []( all & b ) { b.target.remove_closed_range( 510, 520 ); }, only_what_it_held },
         { "remove_closed_range, bitset",   bitset, []( all & b ) { b.target.remove_closed_range( 1'000, 50'000 ); }, only_what_it_held },
         { "flip_closed_range, array",      array , []( all & b ) { b.target.flip_closed_range( 1'000, 5'000 ); }, neither },

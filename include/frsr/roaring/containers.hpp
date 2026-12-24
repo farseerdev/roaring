@@ -995,7 +995,7 @@ template <typename Layout, typename CowPolicy>
 
 // Applies add/remove/flip of the closed range [begin, end] to one chunk's
 // container (an empty handle for an absent chunk). When an allocation fails the
-// container is valid: as it was, or a run container with the range applied.
+// container is valid: as it was, or with the range applied.
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy = run_selection_eager>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> apply_range_to_container(
     container_handle<Layout, CowPolicy> && container,

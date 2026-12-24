@@ -5,6 +5,10 @@
 
 #include <frsr/roaring/containers.hpp>
 
+#include <algorithm>
+#include <cstring>
+#include <numeric>
+
 namespace frsr::roaring::detail {
 
 template <typename Layout, typename CowPolicy>
@@ -411,6 +415,34 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
         }
         container.as_run().add_closed_range( begin, end );
         return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
+    }
+    if ( op != range_operation::flip && container.holds_array() ) {
+        // An array that stays below the bitset threshold is edited as an array: the values the range covers give way
+        // to the whole range, or to nothing, and those above it move there. A larger result is built as words below.
+        // [croaring-ref] deps/croaring/include/roaring/containers/containers.h:container_add_range, container_remove_range
+        auto const view{ std::as_const( container ).as_array().values };
+        auto const * const values{ view.data() };
+        std::size_t const size  { view.size() };
+        auto const * const first{ std::lower_bound( values, values + size, begin ) };
+        auto const * const last { std::upper_bound( first , values + size, end   ) };
+        auto const below { static_cast<std::size_t>( first - values ) };
+        auto const above { static_cast<std::size_t>( values + size - last ) };
+        auto const inside{ op == range_operation::add ? static_cast<std::size_t>( end ) - begin + 1U : 0U };
+        auto const new_size{ below + inside + above };
+        // The values are distinct and sorted, so an equal size means that the array held all of an added range, or none
+        // of a removed one: it stays as it is, shared or not.
+        if ( new_size == size ) { return container; }
+        if ( new_size < bitset_threshold ) {
+            if ( new_size == 0 ) { return handle_type{}; }
+            auto array{ container.as_array() };   // makes the payload the container's own
+            if ( new_size > size ) { array.values.resize_uninitialized( static_cast<std::uint32_t>( new_size ) ); }
+            auto * const data{ array.values.data() };
+            std::memmove( data + below + inside, data + size - above, above * sizeof( low_type ) );
+            std::iota( data + below, data + below + inside, begin );
+            if ( new_size < size ) { array.values.resize_uninitialized( static_cast<std::uint32_t>( new_size ) ); }
+            array.sync_header();
+            return make_container_from_filled_array<Layout, CowPolicy, RunSelectionPolicy>( std::move( container ), bitset_threshold );
+        }
     }
     if ( op != range_operation::flip ) {
         FRSR_ROARING_INDETERMINATE auto words{ words_from_container<Layout>( container ) };

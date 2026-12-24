@@ -678,6 +678,34 @@ TEST(FrsrRoaringSmoke, ClosedRangeOpsPreferRunStorageForContiguousRanges) {
     EXPECT_TRUE( bitmap.contains( 150U ) );
 }
 
+// Ranges added to and removed from an array, on both sides of the size at which the result is a bitset.
+TEST(FrsrRoaringSmoke, ClosedRangeOpsOnAnArrayMatchTheSetOperations) {
+    std::vector<std::uint32_t> values;
+    for ( std::uint32_t v{ 0 }; v < 3'000U; ++v ) { values.push_back( v * 7U ); }
+    std::pair<std::uint32_t, std::uint32_t> const ranges[]{
+        { 0U, 0U }, { 1U, 1U }, { 5U, 900U }, { 7U, 14U }, { 0U, 20'992U }, { 20'993U, 21'500U }, { 20'000U, 22'100U },
+        { 30'000U, 31'095U }, { 30'000U, 31'096U }, { 30'000U, 31'097U }, { 30'000U, 40'000U }, { 65'000U, 65'535U }
+    };
+    for ( auto const [ first, last ] : ranges ) {
+        for ( bool const add : { true, false } ) {
+            std::set<std::uint32_t> expected{ values.begin(), values.end() };
+            TestBitmap bitmap{ values };
+            auto const original{ bitmap };
+            if ( add ) {
+                bitmap.add_closed_range( first, last );
+                for ( auto v{ first }; v <= last; ++v ) { expected.insert( v ); }
+            } else {
+                bitmap.remove_closed_range( first, last );
+                for ( auto v{ first }; v <= last; ++v ) { expected.erase( v ); }
+            }
+            EXPECT_EQ( bitmap.size(), expected.size() ) << add << ' ' << first << ' ' << last;
+            EXPECT_TRUE( std::ranges::equal( bitmap.to_vector(), expected ) ) << add << ' ' << first << ' ' << last;
+            EXPECT_EQ( bitmap.validate(), nullptr ) << add << ' ' << first << ' ' << last;
+            EXPECT_TRUE( std::ranges::equal( original.to_vector(), values ) );
+        }
+    }
+}
+
 TEST(FrsrRoaringSmoke, BulkOrFinishersPreserveUnionSemantics) {
     TestBitmap const lhs{ std::vector<std::uint32_t>{ 1U, 2U, 3U, 4'096U, 4'097U } };
     TestBitmap const rhs{ std::vector<std::uint32_t>{ 3U, 5U, 4'096U, 8'192U } };
