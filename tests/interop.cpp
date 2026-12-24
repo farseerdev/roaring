@@ -1083,6 +1083,25 @@ TEST( InteropOperand, ARangeIsWalkedWhileConst ) {
     static_assert( !frsr::roaring::interop_operand<std::ranges::filter_view<std::ranges::ref_view<vector const>, is_even>> );
 }
 
+// A string that ends partway through its second chunk: the words it does not reach are zeros in the piece built for it,
+// whatever the chunk before left in the block, also when that piece is a bitset.
+TEST( InteropBitString, ShortLastChunkHoldsNothingOfTheOneBefore ) {
+    using Bitmap = frsr::roaring::bitmap<std::uint32_t>;
+    constexpr std::uint32_t base{ 1000 };   // off a chunk: both chunks are assembled
+    for ( std::uint32_t const length : { 65536U - base + 100U, 65536U - base + 10'000U } ) {   // the second piece an array, then a bitset
+        std::vector<std::uint64_t> const words( ( length + 63 ) / 64, ~std::uint64_t{ 0 } );
+        frsr::roaring::bit_words<std::uint64_t> const bits{ std::span<std::uint64_t const>{ words }, base, length };
+        Bitmap expected;
+        expected.add_closed_range( base, base + length - 1 );
+        Bitmap built;
+        built.or_with( bits );
+        EXPECT_EQ( built, expected ) << length;
+        Bitmap full;
+        full.add_closed_range( 0, 3U << 16 );
+        EXPECT_EQ( full.and_cardinality( bits ), length ) << length;
+    }
+}
+
 // a chunk of sorted keys that holds as many distinct keys as an array container, one more and one fewer, each key listed twice
 TEST( InteropDeclaredSorted, ChunksAroundTheArrayLimitAreGathered ) {
     using Bitmap = frsr::roaring::bitmap<std::uint32_t>;

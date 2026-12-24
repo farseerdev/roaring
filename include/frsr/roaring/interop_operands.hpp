@@ -678,14 +678,16 @@ public:
     [[nodiscard]] bool       truncated() const noexcept { return truncated_; }
 
     [[nodiscard]] handle_type const & piece() noexcept {
-        auto const words{ chunk_words() };
-        auto const cardinality{ popcount_words( words, Layout::word_count ) };
+        auto const [ words, used ]{ chunk_words() };
+        auto const cardinality{ popcount_words( words, used ) };
         if ( cardinality > array_limit ) {
+            // a bitset piece is a whole block: the words the string does not reach are zeros
+            if ( used != Layout::word_count ) { std::memset( scratch_.data() + used, 0, ( Layout::word_count - used ) * sizeof( std::uint64_t ) ); }
             piece_ = handle_type::make_borrowed( container_kind::bitset, words, static_cast<std::uint32_t>( Layout::word_count ), static_cast<std::uint32_t>( cardinality ) );
         } else {
             // few bits: an array piece, as every container of that size is
             std::size_t count{ 0 };
-            for ( std::size_t w{ 0 }; w < Layout::word_count; ++w ) {
+            for ( std::size_t w{ 0 }; w < used; ++w ) {
                 for ( auto word{ words[ w ] }; word != 0; word &= word - 1 ) {
                     array_[ count++ ] = static_cast<low_type>( w * 64 + static_cast<std::size_t>( std::countr_zero( word ) ) );
                 }
@@ -705,32 +707,45 @@ public:
     }
 
 private:
+    struct words_of_chunk {
+        std::uint64_t const * words;
+        std::size_t           used;   // the words from this one on are not reached by the string (and are not written)
+    };
+
     // The words of the current chunk: in place when whole aligned words of the string cover it, else assembled
-    // in the scratch block.
-    [[nodiscard]] std::uint64_t const * chunk_words() noexcept {
+    // in the scratch block, as far as the string reaches: a short string costs its own length, not a chunk's.
+    [[nodiscard]] words_of_chunk chunk_words() noexcept {
         auto const chunk_start{ static_cast<std::uint64_t>( Layout::compose( chunk_, 0 ) ) };
         if ( chunk_start >= base_ ) {
             auto const first{ chunk_start - base_ };
             if ( ( first & 63U ) == 0 && last_rel_ - first >= chunk_bits - 1 ) {
                 auto const * const aligned{ bytes_ + ( first >> 3U ) };
                 if ( ( reinterpret_cast<std::uintptr_t>( aligned ) & 7U ) == 0 ) {
-                    return reinterpret_cast<std::uint64_t const *>( aligned );
+                    return { reinterpret_cast<std::uint64_t const *>( aligned ), Layout::word_count };
                 }
             }
-            for ( std::size_t w{ 0 }; w < Layout::word_count; ++w ) {
-                // `first <= last_rel_` holds for every chunk of the string
-                scratch_[ w ] = w * 64 <= last_rel_ - first ? load_bits( first + w * 64 ) : 0;
+            // `first <= last_rel_` holds for every chunk of the string
+            auto const used{ used_words( last_rel_ - first ) };
+            for ( std::size_t w{ 0 }; w < used; ++w ) {
+                scratch_[ w ] = load_bits( first + w * 64 );
             }
+            return { scratch_.data(), used };
         } else {
             // the chunk starts below the string: its bit 0 is key `base_`, offset bits into the chunk
             auto const offset{ base_ - chunk_start };
-            for ( std::size_t w{ 0 }; w < Layout::word_count; ++w ) {
+            auto const used{ used_words( offset + last_rel_ ) };
+            for ( std::size_t w{ 0 }; w < used; ++w ) {
                 auto const dest{ static_cast<std::uint64_t>( w ) * 64 };
                 if ( dest + 63 < offset ) { scratch_[ w ] = 0; continue; }
                 scratch_[ w ] = dest >= offset ? load_bits( dest - offset ) : load_bits( 0 ) << ( offset - dest );
             }
+            return { scratch_.data(), used };
         }
-        return scratch_.data();
+    }
+
+    // The words of a chunk up to the one that holds bit `last_bit`, at most all of them.
+    [[nodiscard]] static std::size_t used_words( std::uint64_t const last_bit ) noexcept {
+        return static_cast<std::size_t>( std::min( last_bit / 64 + 1, static_cast<std::uint64_t>( Layout::word_count ) ) );
     }
 
     [[nodiscard]] std::uint8_t byte_at( std::uint64_t const index ) const noexcept { return index < byte_count_ ? bytes_[ index ] : std::uint8_t{ 0 }; }
