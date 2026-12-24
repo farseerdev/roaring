@@ -17,6 +17,15 @@
 #   define FRSR_ROARING_NODE_SCAN_AVX2 0
 #endif
 
+// A C++26 compiler may fill an automatic variable that has no initializer (GCC 16 does, with zeros, unless told otherwise). A block
+// that is large or sits on a hot path, and is written before it is read, is declared with this so that it is not filled first.
+// (GCC 16 implements [[indeterminate]] but __has_cpp_attribute( indeterminate ) is 0 there, so its version is asked as well.)
+#if __has_cpp_attribute( indeterminate ) || ( defined( __GNUC__ ) && !defined( __clang__ ) && __GNUC__ >= 16 )
+#   define FRSR_ROARING_INDETERMINATE [[ indeterminate ]]
+#else
+#   define FRSR_ROARING_INDETERMINATE
+#endif
+
 namespace frsr::roaring::detail {
 
 // Inline storage size for small array containers: covers the typical sparse

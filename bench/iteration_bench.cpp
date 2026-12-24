@@ -43,13 +43,6 @@
 #   include <roaring/roaring64.h>
 #endif
 
-// g++ zeroes automatic arrays in C++26 unless they are marked; what is measured here is the reading.
-#if __has_attribute( uninitialized )
-#   define UNINITIALIZED __attribute__(( uninitialized ))
-#else
-#   define UNINITIALIZED
-#endif
-
 namespace {
 
 using namespace frsr::roaring;
@@ -232,7 +225,7 @@ template <typename Key, typename Body>
 template <typename Key, typename Body>
 [[ gnu::noinline ]] std::uint64_t run_ref_read( state<Key> const & s ) {
     Body body;
-    UNINITIALIZED Key block[ 256 ];
+    FRSR_ROARING_INDETERMINATE Key block[ 256 ];
     if constexpr ( sizeof( Key ) == 4 ) {
         roaring_uint32_iterator_t it;
         roaring_iterator_init( s.ref, &it );
@@ -262,14 +255,14 @@ template <typename Key, bool List>
         }
     } };
     if constexpr ( sizeof( Key ) == 4 ) {
-        UNINITIALIZED roaring_uint32_range_closed_t block[ 256 ];
+        FRSR_ROARING_INDETERMINATE roaring_uint32_range_closed_t block[ 256 ];
         roaring_uint32_iterator_t it;
         roaring_iterator_init( s.ref, &it );
         while ( auto const count{ roaring_uint32_iterator_read_ranges( &it, block, 256 ) } ) {
             consume( block, count );
         }
     } else {
-        UNINITIALIZED roaring64_range_closed_t block[ 256 ];
+        FRSR_ROARING_INDETERMINATE roaring64_range_closed_t block[ 256 ];
         auto * const it{ roaring64_iterator_create( s.ref64 ) };
         while ( auto const count{ roaring64_iterator_read_ranges( it, block, 256 ) } ) {
             consume( block, count );

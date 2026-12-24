@@ -785,7 +785,9 @@ private:
     bool                                            truncated_{ false };
     std::array<std::uint64_t, Layout::word_count>   scratch_;
     std::array<low_type, array_limit>               array_;
-    handle_type                                     piece_{};
+    // an empty borrowed piece and not a default handle: the latter leaves its body unwritten, and GCC, which cannot tell that the
+    // destructor does not read it, warns once the object is no longer filled (FRSR_ROARING_INDETERMINATE)
+    handle_type                                     piece_{ handle_type::make_borrowed( container_kind::array, array_.data(), 0, 0 ) };
 };
 
 // A forward iterator over the set bits of a bit-set that offers find_first / find_next, as keys `base + bit`. It ends

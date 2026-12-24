@@ -1660,7 +1660,7 @@ private:
 
     template <typename F>
     static decltype( auto ) with_view_pointers( std::span<typed_view<bitmap> const> const views, F && f ) {
-        and_many_buffer<bitmap const *> pointers{ views.size() };
+        FRSR_ROARING_INDETERMINATE and_many_buffer<bitmap const *> pointers{ views.size() };
         for ( std::size_t i{ 0 }; i != views.size(); ++i ) { pointers.data[ i ] = &views[ i ].get(); }
         return f( std::span<bitmap const * const>{ pointers.data, views.size() } );
     }
@@ -1686,9 +1686,9 @@ private:
         if ( count == 0 ) {
             return;
         }
-        and_many_buffer<bitmap const *>      ops    { count };
-        and_many_buffer<chunk_cursor>         cursors{ count };
-        and_many_buffer<handle_type const *> handles{ count };
+        FRSR_ROARING_INDETERMINATE and_many_buffer<bitmap const *>      ops    { count };
+        FRSR_ROARING_INDETERMINATE and_many_buffer<chunk_cursor>         cursors{ count };
+        FRSR_ROARING_INDETERMINATE and_many_buffer<handle_type const *> handles{ count };
         count = 0;
         for ( auto const * const operand : operands ) {
             if ( operand == nullptr ) {

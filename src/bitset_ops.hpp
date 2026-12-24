@@ -536,7 +536,7 @@ inline void extract_setbits_sparse_uint16(
     }
     // the first value of each listed word; a whole vector of them is stored for each 64 words, so the last one may
     // run 63 lanes past those kept
-    alignas( 64 ) std::uint16_t held[ 256 + 64 ];
+    FRSR_ROARING_INDETERMINATE alignas( 64 ) std::uint16_t held[ 256 + 64 ];
     while ( i < whole_groups && out < end ) {
         auto const stretch_end{ std::min<std::size_t>( i < 64 ? 64 : i < 128 ? 128 : i < 256 ? 256 : i + 256, whole_groups ) };
         std::size_t holding{ 0 };

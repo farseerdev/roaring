@@ -141,7 +141,7 @@ struct interop_engine {
             store_source source{ operand.get().chunks_ };
             return v( source );
         } else if constexpr ( is_bit_words_v<Operand> ) {
-            bits_source<layout_type, cow_policy> source{ operand.words.data(), operand.bit_count, operand.base };
+            FRSR_ROARING_INDETERMINATE bits_source<layout_type, cow_policy> source{ operand.words.data(), operand.bit_count, operand.base };
             return v( source );
         } else if constexpr ( is_based_bits_v<Operand> ) {
             return visit_bits( operand.bits, operand.base, v );
@@ -179,23 +179,23 @@ struct interop_engine {
             if constexpr ( word_count <= 2048 ) {
                 std::array<std::uint64_t, word_count> words{};
                 fill( words.data() );
-                bits_source<layout_type, cow_policy> source{ words.data(), bit_count, base };
+                FRSR_ROARING_INDETERMINATE bits_source<layout_type, cow_policy> source{ words.data(), bit_count, base };
                 return v( source );
             } else {
                 std::vector<std::uint64_t> words( word_count );
                 fill( words.data() );
-                bits_source<layout_type, cow_policy> source{ words.data(), bit_count, base };
+                FRSR_ROARING_INDETERMINATE bits_source<layout_type, cow_policy> source{ words.data(), bit_count, base };
                 return v( source );
             }
         } else if constexpr ( block_bitset<Bits> ) {
             std::vector<typename Bits::block_type> blocks;
             if constexpr ( requires { bits.num_blocks(); } ) { blocks.reserve( static_cast<std::size_t>( bits.num_blocks() ) ); }
             to_block_range( bits, std::back_inserter( blocks ) );
-            bits_source<layout_type, cow_policy> source{ blocks.data(), static_cast<std::uint64_t>( bits.size() ), base };
+            FRSR_ROARING_INDETERMINATE bits_source<layout_type, cow_policy> source{ blocks.data(), static_cast<std::uint64_t>( bits.size() ), base };
             return v( source );
         } else {
             using iterator = find_bits_iterator<Bits>;
-            keys_source<layout_type, cow_policy, iterator, iterator> source{ iterator{ bits, base }, iterator::end_of( bits, base ) };
+            FRSR_ROARING_INDETERMINATE keys_source<layout_type, cow_policy, iterator, iterator> source{ iterator{ bits, base }, iterator::end_of( bits, base ) };
             return v( source );
         }
     }
@@ -203,7 +203,7 @@ struct interop_engine {
     template <typename Range, typename Visitor>
     static decltype( auto ) visit_sorted( Range const & keys, Visitor & v ) {
         assert( is_ascending( keys ) && "a range declared sorted is not" );
-        keys_source<layout_type, cow_policy, std::ranges::iterator_t<Range const>, std::ranges::sentinel_t<Range const>> source{
+        FRSR_ROARING_INDETERMINATE keys_source<layout_type, cow_policy, std::ranges::iterator_t<Range const>, std::ranges::sentinel_t<Range const>> source{
             std::ranges::begin( keys ), std::ranges::end( keys )
         };
         return v( source );

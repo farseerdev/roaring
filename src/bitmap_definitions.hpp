@@ -2176,7 +2176,7 @@ bool FRSR_ROARING_BITMAP::and_many_intersects( std::span<bitmap const * const> c
 
 FRSR_ROARING_BITMAP_TEMPLATE
 bool FRSR_ROARING_BITMAP::and_many_intersects( std::span<bitmap const * const> const operands, bitmap const & other ) {
-    and_many_buffer<bitmap const *> all{ operands.size() + 1 };
+    FRSR_ROARING_INDETERMINATE and_many_buffer<bitmap const *> all{ operands.size() + 1 };
     std::size_t count{ 0 };
     for ( auto const * const operand : operands ) {
         if ( operand != nullptr ) { all.data[ count++ ] = operand; }
@@ -3056,7 +3056,7 @@ auto FRSR_ROARING_BITMAP::and_many_emit_blocks( handle_type const & acc, chunk_t
     constexpr std::size_t slice_words{ vector_decode ? 64U : 4U };
     constexpr std::size_t capacity{ slice_words * 64U + block + 64U };  // a slice's values, the carry, and the extractor's slack
     auto const base{ layout_type::compose( chunk, 0 ) };
-    std::array<key_type, capacity> buffer;
+    FRSR_ROARING_INDETERMINATE std::array<key_type, capacity> buffer;
     if ( acc.holds_array() ) {
         auto const & values{ acc.as_array().values };
         auto const   n{ static_cast<std::size_t>( values.size() ) };

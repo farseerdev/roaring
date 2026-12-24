@@ -413,7 +413,7 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
         return settle_run_result<Layout, CowPolicy>( std::move( container ), bitset_threshold );
     }
     if ( op != range_operation::flip ) {
-        auto words{ words_from_container<Layout>( container ) };
+        FRSR_ROARING_INDETERMINATE auto words{ words_from_container<Layout>( container ) };
         apply_range_to_words<Layout>( words, begin, end, op );
         return make_container_from_words<Layout, CowPolicy, RunSelectionPolicy>( words, bitset_threshold );
     }

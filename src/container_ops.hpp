@@ -179,7 +179,7 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
             }
         }
 
-        auto words{ combine_words<Layout>( words_from_container<Layout>( lhs ), words_from_container<Layout>( rhs ), op ) };
+        FRSR_ROARING_INDETERMINATE auto words{ combine_words<Layout>( words_from_container<Layout>( lhs ), words_from_container<Layout>( rhs ), op ) };
         return make_container_from_words<Layout, CowPolicy>( words, bitset_threshold );
     }, lhs, rhs );
 }
