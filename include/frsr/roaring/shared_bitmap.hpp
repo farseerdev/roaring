@@ -179,9 +179,9 @@ public:
 private:
     // The count of a block: plain for the policy that is for one thread at a time, atomic for the others.
     using count_policy = std::conditional_t<
-        std::is_same_v<typename Bitmap::cow_policy, detail::cow_unsynchronized_refcount>,
-        detail::cow_unsynchronized_refcount,
-        detail::cow_atomic_refcount
+        std::is_same_v<typename Bitmap::cow_policy, cow_unsynchronized_refcount>,
+        cow_unsynchronized_refcount,
+        cow_atomic_refcount
     >;
 
     struct block {

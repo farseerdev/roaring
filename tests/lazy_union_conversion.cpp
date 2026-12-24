@@ -23,8 +23,8 @@ namespace {
 using namespace frsr::roaring;
 
 using eager_bitmap  = bitmap<std::uint32_t>;
-using lazy_bitmap   = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_value_semantics, detail::run_selection_lazy>;
-using atomic_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using lazy_bitmap   = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_value_semantics, run_selection_lazy>;
+using atomic_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
 
 constexpr std::uint32_t chunk_size{ 65'536 };
 constexpr std::uint32_t array_limit{ 4'097 };

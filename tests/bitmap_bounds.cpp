@@ -28,10 +28,10 @@ template <typename Bitmap>
 class BitmapBounds : public ::testing::Test {};
 
 using bounds_bitmaps = ::testing::Types<
-    bitmap_of<std::uint32_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint64_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, detail::cow_atomic_refcount>
+    bitmap_of<std::uint32_t, cow_value_semantics>,
+    bitmap_of<std::uint32_t, cow_atomic_refcount>,
+    bitmap_of<std::uint64_t, cow_value_semantics>,
+    bitmap_of<std::uint64_t, cow_atomic_refcount>
 >;
 TYPED_TEST_SUITE( BitmapBounds, bounds_bitmaps );
 
@@ -301,7 +301,7 @@ TYPED_TEST( BitmapBounds, ContainerCountOfEveryChunkOf32Bits ) {
 
 // A range is removed from the chunks held: the ones it runs over without meeting any are not visited one by one.
 TEST( BitmapBoundsOf64Bits, ARemovalOfNearlyTheWholeKeySpaceEnds ) {
-    using Bitmap = bitmap_of<std::uint64_t, detail::cow_value_semantics>;
+    using Bitmap = bitmap_of<std::uint64_t, cow_value_semantics>;
     constexpr auto last_key{ std::numeric_limits<std::uint64_t>::max() };
     Bitmap bitmap;
     for ( std::uint64_t const key : { std::uint64_t{ 5 }, std::uint64_t{ 6 }, std::uint64_t{ 1 } << 40, last_key - 70'000, last_key - 1, last_key } ) {

@@ -388,7 +388,7 @@ private:
 };
 
 using eager_bitmap = bitmap<std::uint32_t>;
-using lazy_runs_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_value_semantics, detail::run_selection_lazy>;
+using lazy_runs_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_value_semantics, run_selection_lazy>;
 
 template <typename Bitmap>
 void run_sessions( std::uint64_t const first_seed, std::uint64_t const count ) {
@@ -463,8 +463,8 @@ void unite_with_itself() {
 
 TEST( lazy_fold_state, a_bitmap_is_united_with_itself ) {
     unite_with_itself<bitmap<std::uint32_t>>();
-    unite_with_itself<bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>>();
-    unite_with_itself<bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_unsynchronized_refcount>>();
+    unite_with_itself<bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>>();
+    unite_with_itself<bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_unsynchronized_refcount>>();
 }
 
 TEST( lazy_fold_state, a_view_is_taken_of_a_finished_bitmap ) {

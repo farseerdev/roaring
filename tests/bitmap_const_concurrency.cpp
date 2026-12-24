@@ -21,7 +21,7 @@ namespace {
 using namespace frsr::roaring;
 using namespace frsr::roaring::kernel_test;
 
-using CowBitmap32 = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using CowBitmap32 = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
 
 constexpr unsigned reader_count{ 8 };
 

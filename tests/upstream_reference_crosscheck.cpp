@@ -34,8 +34,8 @@ template <typename Bitmap>
 class UpstreamReference : public ::testing::Test {};
 
 using reference_bitmaps = ::testing::Types<
-    bitmap_of<detail::cow_value_semantics, detail::run_selection_eager>,
-    bitmap_of<detail::cow_atomic_refcount, detail::run_selection_lazy>
+    bitmap_of<cow_value_semantics, run_selection_eager>,
+    bitmap_of<cow_atomic_refcount, run_selection_lazy>
 >;
 TYPED_TEST_SUITE( UpstreamReference, reference_bitmaps );
 

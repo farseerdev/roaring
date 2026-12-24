@@ -120,10 +120,10 @@ protected:
 };
 
 using policies = ::testing::Types<
-    bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, fr::detail::cow_atomic_refcount>,
-    bitmap_of<std::uint64_t, fr::detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, fr::detail::cow_atomic_refcount>
+    bitmap_of<std::uint32_t, fr::cow_value_semantics>,
+    bitmap_of<std::uint32_t, fr::cow_atomic_refcount>,
+    bitmap_of<std::uint64_t, fr::cow_value_semantics>,
+    bitmap_of<std::uint64_t, fr::cow_atomic_refcount>
 >;
 TYPED_TEST_SUITE( AllocationFailureStates, policies );
 

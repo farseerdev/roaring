@@ -30,7 +30,7 @@
 //
 // See the container-representation design notes.
 
-namespace frsr::roaring::detail {
+namespace frsr::roaring {
 
 struct run_selection_lazy {
     static constexpr bool eager{ false };
@@ -40,4 +40,4 @@ struct run_selection_eager {
     static constexpr bool eager{ true };
 };
 
-} // namespace frsr::roaring::detail
+} // namespace frsr::roaring

@@ -48,7 +48,7 @@ namespace {
 using namespace frsr::roaring;
 
 template <typename Key>
-using shared_bitmap_of = bitmap<Key, default_container_set<Key>, detail::cow_atomic_refcount, detail::run_selection_lazy>;
+using shared_bitmap_of = bitmap<Key, default_container_set<Key>, cow_atomic_refcount, run_selection_lazy>;
 
 template <typename Key>
 struct range_of { Key first; Key last; };

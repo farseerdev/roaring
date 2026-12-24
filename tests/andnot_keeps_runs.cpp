@@ -32,9 +32,9 @@ namespace {
 using namespace frsr::roaring;
 
 using eager_bitmap       = bitmap<std::uint32_t>;
-using lazy_bitmap        = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_value_semantics, detail::run_selection_lazy>;
-using atomic_bitmap      = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
-using atomic_lazy_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount, detail::run_selection_lazy>;
+using lazy_bitmap        = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_value_semantics, run_selection_lazy>;
+using atomic_bitmap      = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
+using atomic_lazy_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount, run_selection_lazy>;
 
 // A container set without bitsets: a run result that would be a bitset must come out as an array.
 using array_run_set    = std::variant<array_container<std::uint32_t>, run_container<std::uint32_t>>;
@@ -728,7 +728,7 @@ TYPED_TEST( AndnotKeepsRuns, a_range_that_misses_the_runs_keeps_the_shared_runs 
 // [croaring-ref] tests/mixed_container_unit.c:run_andnot_test
 
 using container_layout_t = detail::default_layout<std::uint32_t>;
-using container_t        = detail::container_handle<container_layout_t, detail::cow_value_semantics>;
+using container_t        = detail::container_handle<container_layout_t, cow_value_semantics>;
 
 template <typename Member>
 [[nodiscard]] container_t run_container_of( Member const & member ) {
@@ -764,7 +764,7 @@ template <typename Member>
 }
 
 [[nodiscard]] container_t difference_of( container_t const & runs, container_t const & bitset ) {
-    return detail::difference_run_bitset<container_layout_t, detail::cow_value_semantics>( runs.as_run(), bitset.as_bitset(), eager_bitmap::array_to_bitset_threshold );
+    return detail::difference_run_bitset<container_layout_t, cow_value_semantics>( runs.as_run(), bitset.as_bitset(), eager_bitmap::array_to_bitset_threshold );
 }
 
 TEST( AndnotKeepsRunsContainers, the_reference_cases ) {
@@ -816,15 +816,15 @@ template <typename Member>
 }
 
 [[nodiscard]] std::size_t array_minus_runs( container_t const & array, container_t const & runs ) {
-    return detail::difference_array_run<container_layout_t, detail::cow_value_semantics>( array.as_array(), runs.as_run() ).size();
+    return detail::difference_array_run<container_layout_t, cow_value_semantics>( array.as_array(), runs.as_run() ).size();
 }
 
 [[nodiscard]] container_t runs_minus_array( container_t const & runs, container_t const & array ) {
-    return detail::difference_run_array<container_layout_t, detail::cow_value_semantics>( runs.as_run(), array.as_array(), eager_bitmap::array_to_bitset_threshold );
+    return detail::difference_run_array<container_layout_t, cow_value_semantics>( runs.as_run(), array.as_array(), eager_bitmap::array_to_bitset_threshold );
 }
 
 [[nodiscard]] container_t runs_minus_array_as_reference( container_t const & runs, container_t const & array ) {
-    return detail::difference_run_array_reference<container_layout_t, detail::cow_value_semantics>( runs.as_run(), array.as_array(), eager_bitmap::array_to_bitset_threshold );
+    return detail::difference_run_array_reference<container_layout_t, cow_value_semantics>( runs.as_run(), array.as_array(), eager_bitmap::array_to_bitset_threshold );
 }
 
 // Through the kernel that keeps the runs: the result is the smallest form the values take.

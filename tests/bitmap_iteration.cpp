@@ -34,10 +34,10 @@ template <typename Bitmap>
 class BitmapIteration : public ::testing::Test {};
 
 using iteration_bitmaps = ::testing::Types<
-    bitmap_of<std::uint32_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint64_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, detail::cow_atomic_refcount>
+    bitmap_of<std::uint32_t, cow_value_semantics>,
+    bitmap_of<std::uint32_t, cow_atomic_refcount>,
+    bitmap_of<std::uint64_t, cow_value_semantics>,
+    bitmap_of<std::uint64_t, cow_atomic_refcount>
 >;
 
 TYPED_TEST_SUITE( BitmapIteration, iteration_bitmaps );
@@ -281,7 +281,7 @@ TEST( BitmapIterationShortKeys, EveryForm ) {
             std::ranges::sort( values );
             values.erase( std::ranges::unique( values ).begin(), values.end() );
         }
-        auto bitmap{ make_bitmap<bitmap_of<std::uint16_t, detail::cow_value_semantics>>( values ) };
+        auto bitmap{ make_bitmap<bitmap_of<std::uint16_t, cow_value_semantics>>( values ) };
         expect_iteration( bitmap, values, std::to_string( count ) );
     }
 }
@@ -296,7 +296,7 @@ TEST( BitmapIterationTouchingRuns, OneRange ) {
         auto const raw{ std::bit_cast<std::array<std::byte, 2>>( field ) };
         bytes.insert( bytes.end(), raw.begin(), raw.end() );
     }
-    auto const loaded{ bitmap_of<std::uint32_t, detail::cow_value_semantics>::portable_deserialize( bytes ) };
+    auto const loaded{ bitmap_of<std::uint32_t, cow_value_semantics>::portable_deserialize( bytes ) };
     ASSERT_TRUE( loaded.has_value() );
     values_type values;
     append_span( values, 10, 29 );

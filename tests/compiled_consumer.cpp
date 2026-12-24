@@ -200,12 +200,12 @@ void exercise_touched_chunks( bool const lazy_runs ) {
 
 TEST( CompiledConsumer, TouchedChunks ) {
     using namespace frsr::roaring;
-    using lazy_cow = detail::cow_atomic_refcount;
+    using lazy_cow = cow_atomic_refcount;
     exercise_touched_chunks<bitmap<std::uint32_t>>( false );
     exercise_touched_chunks<bitmap<std::uint64_t>>( false );
     exercise_touched_chunks<bitmap<std::uint16_t>>( false );
-    exercise_touched_chunks<bitmap<std::uint32_t, default_container_set<std::uint32_t>, lazy_cow, detail::run_selection_lazy>>( true );
-    exercise_touched_chunks<bitmap<std::uint64_t, default_container_set<std::uint64_t>, lazy_cow, detail::run_selection_lazy>>( true );
+    exercise_touched_chunks<bitmap<std::uint32_t, default_container_set<std::uint32_t>, lazy_cow, run_selection_lazy>>( true );
+    exercise_touched_chunks<bitmap<std::uint64_t, default_container_set<std::uint64_t>, lazy_cow, run_selection_lazy>>( true );
 }
 
 TEST( CompiledConsumer, DefaultBitmap32 ) { exercise<frsr::roaring::bitmap<std::uint32_t>>(); }
@@ -213,11 +213,11 @@ TEST( CompiledConsumer, DefaultBitmap64 ) { exercise<frsr::roaring::bitmap<std::
 TEST( CompiledConsumer, DefaultBitmap16 ) { exercise<frsr::roaring::bitmap<std::uint16_t>>(); }
 TEST( CompiledConsumer, AtomicLazyBitmap32 ) {
     exercise<frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>,
-                                   frsr::roaring::detail::cow_atomic_refcount, frsr::roaring::detail::run_selection_lazy>>();
+                                   frsr::roaring::cow_atomic_refcount, frsr::roaring::run_selection_lazy>>();
 }
 TEST( CompiledConsumer, UnsynchronizedBitmap32 ) {
     exercise<frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>,
-                                   frsr::roaring::detail::cow_unsynchronized_refcount>>();
+                                   frsr::roaring::cow_unsynchronized_refcount>>();
 }
 
 // Operands the library holds no compiled form for are applied by the interop engine, whose walks are templates that

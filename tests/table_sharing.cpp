@@ -39,11 +39,11 @@ namespace {
 
 namespace fr = frsr::roaring;
 namespace alloc_fault = fr::kernel_test::alloc_fault;
-using fr::detail::cow_atomic_refcount;
-using fr::detail::cow_unsynchronized_refcount;
-using fr::detail::cow_value_semantics;
-using fr::detail::run_selection_eager;
-using fr::detail::run_selection_lazy;
+using fr::cow_atomic_refcount;
+using fr::cow_unsynchronized_refcount;
+using fr::cow_value_semantics;
+using fr::run_selection_eager;
+using fr::run_selection_lazy;
 
 template <typename Key, typename Cow, typename Run = run_selection_eager>
 using bitmap_of = fr::bitmap<Key, fr::default_container_set<Key>, Cow, Run>;

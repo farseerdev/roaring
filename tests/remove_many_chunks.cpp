@@ -23,9 +23,9 @@ namespace {
 using namespace frsr::roaring;
 
 using eager_bitmap       = bitmap<std::uint32_t>;
-using lazy_bitmap        = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_value_semantics, detail::run_selection_lazy>;
-using atomic_bitmap      = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
-using atomic_lazy_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount, detail::run_selection_lazy>;
+using lazy_bitmap        = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_value_semantics, run_selection_lazy>;
+using atomic_bitmap      = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
+using atomic_lazy_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount, run_selection_lazy>;
 using array_run_set      = std::variant<array_container<std::uint32_t>, run_container<std::uint32_t>>;
 using array_run_bitmap   = bitmap<std::uint32_t, array_run_set>;
 
@@ -385,7 +385,7 @@ TEST( RemoveMany64, a_chunk_emptied_by_its_first_value_and_a_value_repeated ) {
 
 TEST( RemoveManyContainers, a_bitset_with_an_unknown_cardinality_is_counted_before_its_bits_change ) {
     using layout_t    = detail::default_layout<std::uint32_t>;
-    using container_t = detail::container_handle<layout_t, detail::cow_value_semantics>;
+    using container_t = detail::container_handle<layout_t, cow_value_semantics>;
 
     auto container{ container_t::make_bitset_uninitialized() };
     auto & words{ container.as_bitset().words.as_array() };
@@ -400,14 +400,14 @@ TEST( RemoveManyContainers, a_bitset_with_an_unknown_cardinality_is_counted_befo
 
     // 13 and 16 are present, 14 and 15 are not; the endpoints (10 and the largest) stay
     std::vector<std::uint16_t> const doomed{ 13, 14, 15, 16 };
-    auto const removed{ detail::container_remove_sorted<layout_t, detail::cow_value_semantics>( container, { doomed.data(), doomed.size() }, 4'096 ) };
+    auto const removed{ detail::container_remove_sorted<layout_t, cow_value_semantics>( container, { doomed.data(), doomed.size() }, 4'096 ) };
     EXPECT_EQ( removed, 2U );
     EXPECT_EQ( detail::container_size<layout_t>( container ), count - 2U );
     EXPECT_EQ( container.min_value(), 10U );
 
     // the largest value goes: the endpoint moves
     std::vector<std::uint16_t> const largest{ container.max_value() };
-    auto const second{ detail::container_remove_sorted<layout_t, detail::cow_value_semantics>( container, { largest.data(), largest.size() }, 4'096 ) };
+    auto const second{ detail::container_remove_sorted<layout_t, cow_value_semantics>( container, { largest.data(), largest.size() }, 4'096 ) };
     EXPECT_EQ( second, 1U );
     EXPECT_LT( container.max_value(), largest.front() );
     EXPECT_EQ( container.max_value() % 3U, 1U );

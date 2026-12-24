@@ -344,7 +344,7 @@ TYPED_TEST(ChunkTreeTyped, RewriterKeepsReplacesAndDropsInKeyOrder) {
 // Handles that share their payload by reference count: copies of the tree share, and a rewrite or an
 // erase of one tree must leave the payloads the other still holds.
 TEST(ChunkTree, SharedPayloadsSurviveCopiesRewritesAndErases) {
-    using shared_handle = detail::container_handle<layout, detail::cow_atomic_refcount>;
+    using shared_handle = detail::container_handle<layout, cow_atomic_refcount>;
     using shared_tree   = detail::chunk_tree<shared_handle>;
     std::vector<std::uint16_t> values( 48 );
     for ( std::uint16_t i{ 0 }; i < values.size(); ++i ) { values[ i ] = static_cast<std::uint16_t>( 3 * i ); }

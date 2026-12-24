@@ -33,12 +33,12 @@ template <typename Bitmap>
 class InPlaceAllocationFailure : public ::testing::Test {};
 
 using policies = ::testing::Types<
-    bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, fr::detail::cow_atomic_refcount>,
-    bitmap_of<std::uint32_t, fr::detail::cow_unsynchronized_refcount>,
-    bitmap_of<std::uint64_t, fr::detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, fr::detail::cow_atomic_refcount>,
-    bitmap_of<std::uint64_t, fr::detail::cow_unsynchronized_refcount>
+    bitmap_of<std::uint32_t, fr::cow_value_semantics>,
+    bitmap_of<std::uint32_t, fr::cow_atomic_refcount>,
+    bitmap_of<std::uint32_t, fr::cow_unsynchronized_refcount>,
+    bitmap_of<std::uint64_t, fr::cow_value_semantics>,
+    bitmap_of<std::uint64_t, fr::cow_atomic_refcount>,
+    bitmap_of<std::uint64_t, fr::cow_unsynchronized_refcount>
 >;
 TYPED_TEST_SUITE( InPlaceAllocationFailure, policies );
 
@@ -175,7 +175,7 @@ TYPED_TEST( InPlaceAllocationFailure, LeavesTheLeftSideValid ) {
 // neither side, or free the right side's payload.
 TEST( InPlaceAllocationFailureOfACopy, IntoTheMiddleOfTheTableTakesNothingFromTheRightSide ) {
     // value semantics: a copied chunk is an allocation
-    using bitmap = bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>;
+    using bitmap = bitmap_of<std::uint32_t, fr::cow_value_semantics>;
     FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     // Built anew for every attempt: three chunks leave room for a fourth in the table, so the insert moves the chunks
     // above it up instead of building a larger table (a copy of the table has no room to spare).

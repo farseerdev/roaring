@@ -28,10 +28,10 @@ template <typename Bitmap>
 class UpstreamParity : public ::testing::Test {};
 
 using parity_bitmaps = ::testing::Types<
-    bitmap_of<std::uint32_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint64_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, detail::cow_atomic_refcount>
+    bitmap_of<std::uint32_t, cow_value_semantics>,
+    bitmap_of<std::uint32_t, cow_atomic_refcount>,
+    bitmap_of<std::uint64_t, cow_value_semantics>,
+    bitmap_of<std::uint64_t, cow_atomic_refcount>
 >;
 TYPED_TEST_SUITE( UpstreamParity, parity_bitmaps );
 
@@ -376,7 +376,7 @@ TYPED_TEST( UpstreamParity, IntervalOperand ) {
 
 // the interval of every 64-bit key has no size a 64-bit count holds: the queries that do not need it still answer
 TEST( UpstreamParity64, IntervalOfEveryKey ) {
-    using Bitmap = bitmap_of<std::uint64_t, detail::cow_value_semantics>;
+    using Bitmap = bitmap_of<std::uint64_t, cow_value_semantics>;
     Bitmap bitmap;
     bitmap.add( 1 );
     bitmap.add( ~std::uint64_t{ 0 } );

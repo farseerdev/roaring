@@ -30,17 +30,17 @@ using namespace frsr::roaring;
 using namespace frsr::roaring::interop_test;
 using frsr::roaring::detail::bitmap_test_access;
 
-template <typename Key, typename Cow, typename Run = detail::run_selection_eager>
+template <typename Key, typename Cow, typename Run = run_selection_eager>
 using bitmap_of = bitmap<Key, default_container_set<Key>, Cow, Run>;
 
 // The policies under which a copy of a bitmap shares its payloads by reference count: where a view's promise
 // (it writes no count) means something.
 using counted_bitmaps = ::testing::Types<
-    bitmap_of<std::uint16_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint32_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint32_t, detail::cow_atomic_refcount, detail::run_selection_lazy>,
-    bitmap_of<std::uint32_t, detail::cow_unsynchronized_refcount>,
-    bitmap_of<std::uint64_t, detail::cow_atomic_refcount>
+    bitmap_of<std::uint16_t, cow_atomic_refcount>,
+    bitmap_of<std::uint32_t, cow_atomic_refcount>,
+    bitmap_of<std::uint32_t, cow_atomic_refcount, run_selection_lazy>,
+    bitmap_of<std::uint32_t, cow_unsynchronized_refcount>,
+    bitmap_of<std::uint64_t, cow_atomic_refcount>
 >;
 
 template <typename Bitmap>
@@ -49,10 +49,10 @@ TYPED_TEST_SUITE( ViewWitness, counted_bitmaps );
 
 // the same properties under the value-semantics policy, where a copy of a bitmap copies every payload
 using value_bitmaps = ::testing::Types<
-    bitmap_of<std::uint16_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, detail::cow_value_semantics, detail::run_selection_lazy>,
-    bitmap_of<std::uint64_t, detail::cow_value_semantics>
+    bitmap_of<std::uint16_t, cow_value_semantics>,
+    bitmap_of<std::uint32_t, cow_value_semantics>,
+    bitmap_of<std::uint32_t, cow_value_semantics, run_selection_lazy>,
+    bitmap_of<std::uint64_t, cow_value_semantics>
 >;
 template <typename Bitmap>
 class ViewValueSemantics : public ::testing::Test {};

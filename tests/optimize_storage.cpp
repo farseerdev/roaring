@@ -29,9 +29,9 @@ class OptimizeStorage : public ::testing::Test {};
 
 // The lazy policy builds arrays and bitsets only, so every run container below comes from the optimize call.
 using OptimizeStorageBitmaps = ::testing::Types<
-    bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount, detail::run_selection_lazy>,
-    bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_value_semantics, detail::run_selection_lazy>,
-    bitmap<std::uint64_t, default_container_set<std::uint64_t>, detail::cow_atomic_refcount, detail::run_selection_lazy>
+    bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount, run_selection_lazy>,
+    bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_value_semantics, run_selection_lazy>,
+    bitmap<std::uint64_t, default_container_set<std::uint64_t>, cow_atomic_refcount, run_selection_lazy>
 >;
 TYPED_TEST_SUITE( OptimizeStorage, OptimizeStorageBitmaps );
 

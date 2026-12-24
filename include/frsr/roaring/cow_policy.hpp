@@ -39,7 +39,7 @@
 #   define FRSR_ROARING_THREAD_SANITIZER 0
 #endif
 
-namespace frsr::roaring::detail {
+namespace frsr::roaring {
 
 // Model 1 — value semantics (the default; no refcount word, deep-clone on copy).
 struct cow_value_semantics {
@@ -119,4 +119,4 @@ struct cow_unsynchronized_refcount {
     }
 };
 
-} // namespace frsr::roaring::detail
+} // namespace frsr::roaring

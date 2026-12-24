@@ -87,7 +87,7 @@ TEST( BitmapView, QueryParityU64 ) { expect_query_parity<bitmap<std::uint64_t>>(
 TEST( BitmapView, QueryParityLazyRunSelection ) {
     expect_query_parity<bitmap<
         std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>,
-        frsr::roaring::detail::cow_atomic_refcount, frsr::roaring::detail::run_selection_lazy
+        frsr::roaring::cow_atomic_refcount, frsr::roaring::run_selection_lazy
     >>();
 }
 

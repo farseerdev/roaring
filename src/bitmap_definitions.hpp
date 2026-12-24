@@ -1733,7 +1733,7 @@ void FRSR_ROARING_BITMAP::bulk_or_finish_keep_bitsets() noexcept( detail::alloca
     }
     repair_cardinality();  // bulk_or_intermediate left bitset cardinalities stale
     for ( auto & slot : chunks_.slots() ) {
-        slot = optimize_container_keep_bitsets_for_policy<detail::run_selection_eager>( std::move( slot ) );
+        slot = optimize_container_keep_bitsets_for_policy<run_selection_eager>( std::move( slot ) );
     }
 }
 
@@ -1765,7 +1765,7 @@ void FRSR_ROARING_BITMAP::bulk_or_repair_after_lazy() noexcept( detail::allocati
                 slot = std::move( array );   // the bitset's block goes back to the allocator here, as in the reference
             }
         } else if ( slot.holds_run() ) {
-            slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
+            slot = optimize_container_for_policy<run_selection_eager>( std::move( slot ) );
         }
         total += detail::container_size( slot );
     }
@@ -2089,7 +2089,7 @@ void FRSR_ROARING_BITMAP::bulk_xor_repair_after_lazy() noexcept( detail::allocat
         if ( slot.holds_bitset() && slot.cardinality() < array_to_bitset_threshold ) {
             slot = settle_xor_bitset( std::move( slot ), chunks_ );
         } else if ( slot.holds_run() ) {
-            slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
+            slot = optimize_container_for_policy<run_selection_eager>( std::move( slot ) );
         }
         any_empty |= slot.cardinality() == 0;
     }
@@ -2490,7 +2490,7 @@ void FRSR_ROARING_BITMAP::optimize() noexcept( detail::allocation_failure_termin
                 continue;
             }
         }
-        slot = optimize_container_for_policy<detail::run_selection_eager>( std::move( slot ) );
+        slot = optimize_container_for_policy<run_selection_eager>( std::move( slot ) );
     }
 }
 
@@ -2517,7 +2517,7 @@ void FRSR_ROARING_BITMAP::optimize_keep_bitsets() noexcept( detail::allocation_f
             }
         } else if constexpr ( supports_bitset_container ) {
             if ( slot.holds_bitset() ) {
-                auto optimized{ optimize_container_for_policy<detail::run_selection_eager>( handle_type{ slot } ) };
+                auto optimized{ optimize_container_for_policy<run_selection_eager>( handle_type{ slot } ) };
                 if ( !optimized.holds_array() ) {
                     slot = std::move( optimized );
                 }
@@ -2529,7 +2529,7 @@ void FRSR_ROARING_BITMAP::optimize_keep_bitsets() noexcept( detail::allocation_f
                 continue;
             }
         }
-        slot = optimize_container_keep_bitsets_for_policy<detail::run_selection_eager>( std::move( slot ) );
+        slot = optimize_container_keep_bitsets_for_policy<run_selection_eager>( std::move( slot ) );
     }
 }
 

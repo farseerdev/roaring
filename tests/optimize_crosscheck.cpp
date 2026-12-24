@@ -21,7 +21,7 @@ namespace {
 using namespace frsr::roaring;
 
 using eager_bitmap       = bitmap<std::uint32_t>;
-using atomic_lazy_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount, detail::run_selection_lazy>;
+using atomic_lazy_bitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount, run_selection_lazy>;
 using bytes_t            = std::vector<std::byte>;
 
 constexpr std::uint32_t chunk{ 65'536U };

@@ -198,8 +198,8 @@ TEST(FrsrRoaringSmoke, OptimizingABitsetChoosesTheFormTheValuesWouldHave) {
     using BitsetFormBitmap = frsr::roaring::bitmap<
         std::uint32_t,
         frsr::roaring::default_container_set<std::uint32_t>,
-        frsr::roaring::detail::cow_value_semantics,
-        frsr::roaring::detail::run_selection_lazy
+        frsr::roaring::cow_value_semantics,
+        frsr::roaring::run_selection_lazy
     >;
     // A bitset with fewer values than the array limit becomes an array or, when runs hold them in fewer bytes, a
     // run container: the same form a container built from those values gets, whatever the shape of the values.
@@ -440,8 +440,8 @@ TEST(FrsrRoaringSmoke, SortedBulkConstructionAppendedChunkByChunkMatchesOneCall)
     using LazyBitmap = frsr::roaring::bitmap<
         std::uint32_t,
         frsr::roaring::default_container_set<std::uint32_t>,
-        frsr::roaring::detail::cow_value_semantics,
-        frsr::roaring::detail::run_selection_lazy
+        frsr::roaring::cow_value_semantics,
+        frsr::roaring::run_selection_lazy
     >;
     // Per chunk: 300 values (array), 2'000 (between the explicit threshold and the array limit: a bitset only
     // because it was asked for), 8'000 (bitset), and a dense run.
@@ -1369,7 +1369,7 @@ TEST(FrsrRoaringSmoke, RunHeavyPairingsStayLegalAndOrderIndependentByValueSemant
 TEST(FrsrRoaringSmoke, RunHeavyPairingsStayLegalAndOrderIndependentWhenRefcountedAndLazy) {
     check_run_heavy_pairings<frsr::roaring::bitmap<
         std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>,
-        frsr::roaring::detail::cow_atomic_refcount, frsr::roaring::detail::run_selection_lazy>>();
+        frsr::roaring::cow_atomic_refcount, frsr::roaring::run_selection_lazy>>();
 }
 
 TEST(FrsrRoaringSmoke, WideKeyContainsReadsAMissOffTheChunkIndex) {
@@ -1688,8 +1688,8 @@ TEST(FrsrRoaringSmoke, FrozenViewRejectsAnEmptyContainerEntry) {
 using LazyBitmap = frsr::roaring::bitmap<
     std::uint32_t,
     frsr::roaring::default_container_set<std::uint32_t>,
-    frsr::roaring::detail::cow_atomic_refcount,
-    frsr::roaring::detail::run_selection_lazy
+    frsr::roaring::cow_atomic_refcount,
+    frsr::roaring::run_selection_lazy
 >;
 
 // `runs` maximal runs of `run_length` values each, separated by `gap` absent
@@ -1772,23 +1772,21 @@ TEST(FrsrRoaringSmoke, OptimizeRunShapedOnACopyLeavesTheSharedSourceUntouched) {
 template <typename Bitmap>
 class TouchedChunksTyped : public ::testing::Test {};
 
-namespace detail_test = frsr::roaring::detail;
-
 template <typename Key, typename Cow>
 using LazyOf = frsr::roaring::bitmap<
     Key,
     frsr::roaring::default_container_set<Key>,
     Cow,
-    detail_test::run_selection_lazy
+    frsr::roaring::run_selection_lazy
 >;
 
 using TouchedChunksBitmaps = ::testing::Types<
-    LazyOf<std::uint32_t, detail_test::cow_value_semantics>,
-    LazyOf<std::uint32_t, detail_test::cow_atomic_refcount>,
-    LazyOf<std::uint32_t, detail_test::cow_unsynchronized_refcount>,
-    LazyOf<std::uint64_t, detail_test::cow_value_semantics>,
-    LazyOf<std::uint64_t, detail_test::cow_atomic_refcount>,
-    LazyOf<std::uint64_t, detail_test::cow_unsynchronized_refcount>
+    LazyOf<std::uint32_t, frsr::roaring::cow_value_semantics>,
+    LazyOf<std::uint32_t, frsr::roaring::cow_atomic_refcount>,
+    LazyOf<std::uint32_t, frsr::roaring::cow_unsynchronized_refcount>,
+    LazyOf<std::uint64_t, frsr::roaring::cow_value_semantics>,
+    LazyOf<std::uint64_t, frsr::roaring::cow_atomic_refcount>,
+    LazyOf<std::uint64_t, frsr::roaring::cow_unsynchronized_refcount>
 >;
 TYPED_TEST_SUITE( TouchedChunksTyped, TouchedChunksBitmaps );
 
@@ -2001,7 +1999,7 @@ TYPED_TEST( TouchedChunksTyped, ASharedPayloadIsNotClonedUnlessConverted ) {
 // The chunk table of a wide key is a tree or, for many evenly spread keys, a flat directory
 // (the key shapes below are the ones chunk_tree.cpp pins as the one and the other): the walk is the same on both.
 TEST( TouchedChunks, WideKeysOnADirectoryAndOnATree ) {
-    using Wide = LazyOf<std::uint64_t, detail_test::cow_atomic_refcount>;
+    using Wide = LazyOf<std::uint64_t, frsr::roaring::cow_atomic_refcount>;
     struct layout {
         char const * name;
         std::vector<std::uint64_t> chunks; // ascending
@@ -2074,8 +2072,8 @@ TEST( TouchedChunks, WideKeysOnADirectoryAndOnATree ) {
 }
 
 // The set itself: ascending distinct chunks however the adds arrive.
-using TouchedBitmap = LazyOf<std::uint32_t, detail_test::cow_atomic_refcount>;
-using WideTouchedBitmap = LazyOf<std::uint64_t, detail_test::cow_atomic_refcount>;
+using TouchedBitmap = LazyOf<std::uint32_t, frsr::roaring::cow_atomic_refcount>;
+using WideTouchedBitmap = LazyOf<std::uint64_t, frsr::roaring::cow_atomic_refcount>;
 
 template <typename Bitmap>
 [[nodiscard]] typename Bitmap::touched_chunks touched_in_steps( std::initializer_list<std::initializer_list<std::uint64_t>> const steps ) {
@@ -2195,7 +2193,7 @@ TEST( TouchedChunks, ChunksOfABitmapMergeWithWhatIsHeld ) {
 
 // A 16-bit key has a single chunk.
 TEST( TouchedChunks, ASixteenBitKeyHasOneChunk ) {
-    using Small = LazyOf<std::uint16_t, detail_test::cow_atomic_refcount>;
+    using Small = LazyOf<std::uint16_t, frsr::roaring::cow_atomic_refcount>;
     std::vector<std::uint16_t> values;
     for ( std::uint16_t v{ 100U }; v < 700U; ++v ) {
         values.push_back( v );

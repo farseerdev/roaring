@@ -29,9 +29,9 @@ using namespace frsr::roaring;
 
 using Bitmap    = bitmap<std::uint32_t>;
 using Bitmap64  = bitmap<std::uint64_t>;
-using CowBitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using CowBitmap = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
 using Layout    = detail::default_layout<std::uint32_t>;
-using Handle    = detail::container_handle<Layout, detail::cow_value_semantics>;
+using Handle    = detail::container_handle<Layout, cow_value_semantics>;
 
 constexpr std::uint32_t chunk{ 1U << 16 };
 

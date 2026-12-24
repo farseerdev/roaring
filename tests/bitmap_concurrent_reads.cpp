@@ -24,8 +24,8 @@ using frsr::roaring::default_container_set;
 
 using wide_bitmap      = frsr::roaring::bitmap<std::uint64_t>;
 using narrow_bitmap    = frsr::roaring::bitmap<std::uint32_t>;
-using narrow_cow_bitmap = frsr::roaring::bitmap<std::uint32_t, default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>;
-using wide_cow_bitmap  = frsr::roaring::bitmap<std::uint64_t, default_container_set<std::uint64_t>, frsr::roaring::detail::cow_atomic_refcount>;
+using narrow_cow_bitmap = frsr::roaring::bitmap<std::uint32_t, default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>;
+using wide_cow_bitmap  = frsr::roaring::bitmap<std::uint64_t, default_container_set<std::uint64_t>, frsr::roaring::cow_atomic_refcount>;
 
 // Chunk keys spread over the key space, inserted and removed in random order,
 // so the chunk array has been through every mutation path before it is shared.

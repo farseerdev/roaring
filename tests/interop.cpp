@@ -296,8 +296,8 @@ using bitmap_types = ::testing::Types<
     frsr::roaring::bitmap<std::uint64_t>,
     frsr::roaring::bitmap<std::uint16_t>,
     frsr::roaring::bitmap<std::uint8_t>,
-    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>,
-    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount, frsr::roaring::detail::run_selection_lazy>,
+    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>,
+    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount, frsr::roaring::run_selection_lazy>,
     frsr::roaring::bitmap<std::uint32_t, std::variant<frsr::roaring::array_container<std::uint32_t>, frsr::roaring::bitset_container<std::uint32_t>>>
 >;
 TYPED_TEST_SUITE( InteropTest, bitmap_types );
@@ -538,7 +538,7 @@ constexpr bool complement_forms_hold() {
         !requires ( Bitmap const & b, complement<key_range> c ) { b.equals( c ); };
 }
 static_assert( complement_forms_hold<frsr::roaring::bitmap<std::uint32_t>>() );
-static_assert( complement_forms_hold<frsr::roaring::bitmap<std::uint64_t, frsr::roaring::default_container_set<std::uint64_t>, frsr::roaring::detail::cow_atomic_refcount>>() );
+static_assert( complement_forms_hold<frsr::roaring::bitmap<std::uint64_t, frsr::roaring::default_container_set<std::uint64_t>, frsr::roaring::cow_atomic_refcount>>() );
 static_assert( complement_forms_hold<frsr::roaring::bitmap<std::uint16_t>>() );
 
 // the union and exclusive-or with the complement of an interval, the one complement that has them: the two intervals
@@ -965,7 +965,7 @@ TYPED_TEST( InteropTest, ResultsDoNotAliasTheOperand ) {
 
 // copies that share storage (a refcounted policy) are not disturbed by an operation on one of them
 TEST( InteropShared, OperationsDoNotDisturbCopies ) {
-    using Bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>;
+    using Bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>;
     std::mt19937_64 rng{ 12 };
     auto const content{ random_content<Bitmap>( rng ) };
     auto const original{ make_bitmap<Bitmap>( content, true ) };

@@ -62,12 +62,12 @@ using TestBitmap64 = frsr::roaring::bitmap<std::uint64_t>;
 namespace arms {
 
 template <class CowPolicy> struct cow_tag;
-template <> struct cow_tag<frsr::roaring::detail::cow_value_semantics>        { static constexpr char const * value = "";      };
-template <> struct cow_tag<frsr::roaring::detail::cow_atomic_refcount>        { static constexpr char const * value = "-rc";   };
-template <> struct cow_tag<frsr::roaring::detail::cow_unsynchronized_refcount>{ static constexpr char const * value = "-urc";  };
+template <> struct cow_tag<frsr::roaring::cow_value_semantics>        { static constexpr char const * value = "";      };
+template <> struct cow_tag<frsr::roaring::cow_atomic_refcount>        { static constexpr char const * value = "-rc";   };
+template <> struct cow_tag<frsr::roaring::cow_unsynchronized_refcount>{ static constexpr char const * value = "-urc";  };
 template <class RunPolicy> struct run_tag;
-template <> struct run_tag<frsr::roaring::detail::run_selection_eager>{ static constexpr char const * value = "";      };
-template <> struct run_tag<frsr::roaring::detail::run_selection_lazy> { static constexpr char const * value = "-lazy"; };
+template <> struct run_tag<frsr::roaring::run_selection_eager>{ static constexpr char const * value = "";      };
+template <> struct run_tag<frsr::roaring::run_selection_lazy> { static constexpr char const * value = "-lazy"; };
 
 template <class CowPolicy, class RunPolicy>
 struct Frsr {
@@ -95,26 +95,26 @@ struct Frsr64 {
 };
 template <template <class> class Registrar, class... Args>
 void for_each_frsr64( Args &&... args ) {
-    Registrar<Frsr64<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_eager>>::run( args... );
-    Registrar<Frsr64<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
-    Registrar<Frsr64<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_eager>>::run( args... );
-    Registrar<Frsr64<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
-    Registrar<Frsr64<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_eager>>::run( args... );
-    Registrar<Frsr64<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_lazy >>::run( args... );
+    Registrar<Frsr64<frsr::roaring::cow_value_semantics,         frsr::roaring::run_selection_eager>>::run( args... );
+    Registrar<Frsr64<frsr::roaring::cow_value_semantics,         frsr::roaring::run_selection_lazy >>::run( args... );
+    Registrar<Frsr64<frsr::roaring::cow_atomic_refcount,         frsr::roaring::run_selection_eager>>::run( args... );
+    Registrar<Frsr64<frsr::roaring::cow_atomic_refcount,         frsr::roaring::run_selection_lazy >>::run( args... );
+    Registrar<Frsr64<frsr::roaring::cow_unsynchronized_refcount, frsr::roaring::run_selection_eager>>::run( args... );
+    Registrar<Frsr64<frsr::roaring::cow_unsynchronized_refcount, frsr::roaring::run_selection_lazy >>::run( args... );
 }
 
-using FrsrDefault = Frsr<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_eager>;
-using FrsrShipped = Frsr<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_lazy >;
+using FrsrDefault = Frsr<frsr::roaring::cow_value_semantics,         frsr::roaring::run_selection_eager>;
+using FrsrShipped = Frsr<frsr::roaring::cow_atomic_refcount,         frsr::roaring::run_selection_lazy >;
 
 // Register a band body for every frsr policy combination.
 template <template <class> class Registrar, class... Args>
 void for_each_frsr( Args &&... args ) {
-    Registrar<Frsr<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_eager>>::run( args... );
-    Registrar<Frsr<frsr::roaring::detail::cow_value_semantics,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
-    Registrar<Frsr<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_eager>>::run( args... );
-    Registrar<Frsr<frsr::roaring::detail::cow_atomic_refcount,         frsr::roaring::detail::run_selection_lazy >>::run( args... );
-    Registrar<Frsr<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_eager>>::run( args... );
-    Registrar<Frsr<frsr::roaring::detail::cow_unsynchronized_refcount, frsr::roaring::detail::run_selection_lazy >>::run( args... );
+    Registrar<Frsr<frsr::roaring::cow_value_semantics,         frsr::roaring::run_selection_eager>>::run( args... );
+    Registrar<Frsr<frsr::roaring::cow_value_semantics,         frsr::roaring::run_selection_lazy >>::run( args... );
+    Registrar<Frsr<frsr::roaring::cow_atomic_refcount,         frsr::roaring::run_selection_eager>>::run( args... );
+    Registrar<Frsr<frsr::roaring::cow_atomic_refcount,         frsr::roaring::run_selection_lazy >>::run( args... );
+    Registrar<Frsr<frsr::roaring::cow_unsynchronized_refcount, frsr::roaring::run_selection_eager>>::run( args... );
+    Registrar<Frsr<frsr::roaring::cow_unsynchronized_refcount, frsr::roaring::run_selection_lazy >>::run( args... );
 }
 
 #if FRSR_ROARING_HAS_CROARING

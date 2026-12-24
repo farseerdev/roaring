@@ -39,22 +39,22 @@ using namespace frsr::roaring;
 template <typename Cow, typename Runs>
 using bitmap_of = bitmap<std::uint32_t, default_container_set<std::uint32_t>, Cow, Runs>;
 
-using atomic_lazy_bitmap = bitmap_of<detail::cow_atomic_refcount, detail::run_selection_lazy>;
+using atomic_lazy_bitmap = bitmap_of<cow_atomic_refcount, run_selection_lazy>;
 
 template <typename Bitmap>
 class UpstreamCases : public ::testing::Test {};
 
 using upstream_bitmaps = ::testing::Types<
-    bitmap_of<detail::cow_value_semantics, detail::run_selection_eager>,
-    bitmap_of<detail::cow_atomic_refcount, detail::run_selection_eager>,
-    bitmap_of<detail::cow_value_semantics, detail::run_selection_lazy>,
-    bitmap_of<detail::cow_atomic_refcount, detail::run_selection_lazy>
+    bitmap_of<cow_value_semantics, run_selection_eager>,
+    bitmap_of<cow_atomic_refcount, run_selection_eager>,
+    bitmap_of<cow_value_semantics, run_selection_lazy>,
+    bitmap_of<cow_atomic_refcount, run_selection_lazy>
 >;
 TYPED_TEST_SUITE( UpstreamCases, upstream_bitmaps );
 
 // Whether the bitmap picks its containers as the reference does (run containers only when asked to).
 template <typename Bitmap>
-constexpr bool reference_kinds{ std::same_as<typename Bitmap::run_selection_policy, detail::run_selection_lazy> };
+constexpr bool reference_kinds{ std::same_as<typename Bitmap::run_selection_policy, run_selection_lazy> };
 
 constexpr std::uint32_t chunk{ 65'536U };
 constexpr std::uint64_t universe{ std::uint64_t{ 1 } << 32 };
@@ -1069,7 +1069,7 @@ TYPED_TEST( UpstreamCases, test_run_optimize_recovers_space ) {
 // tests/cpp_unit.cpp: test_cpp_run_optimize_recovers_space_64 (the return value of runOptimize has no counterpart:
 // optimize() returns nothing)
 TEST( UpstreamCasesWideKeys, test_cpp_run_optimize_recovers_space_64 ) {
-    using Bitmap = bitmap<std::uint64_t, default_container_set<std::uint64_t>, detail::cow_value_semantics, detail::run_selection_lazy>;
+    using Bitmap = bitmap<std::uint64_t, default_container_set<std::uint64_t>, cow_value_semantics, run_selection_lazy>;
     Bitmap r;
     r.add_closed_range( 0, 99 );
     r.optimize_keep_bitsets();

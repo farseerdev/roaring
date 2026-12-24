@@ -23,15 +23,15 @@ template <typename Bitmap>
 class BitmapMoves : public ::testing::Test {};
 
 using moved_bitmaps = ::testing::Types<
-    bitmap_of<std::uint16_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint16_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint16_t, detail::cow_unsynchronized_refcount>,
-    bitmap_of<std::uint32_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint32_t, detail::cow_unsynchronized_refcount>,
-    bitmap_of<std::uint64_t, detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, detail::cow_atomic_refcount>,
-    bitmap_of<std::uint64_t, detail::cow_unsynchronized_refcount>
+    bitmap_of<std::uint16_t, cow_value_semantics>,
+    bitmap_of<std::uint16_t, cow_atomic_refcount>,
+    bitmap_of<std::uint16_t, cow_unsynchronized_refcount>,
+    bitmap_of<std::uint32_t, cow_value_semantics>,
+    bitmap_of<std::uint32_t, cow_atomic_refcount>,
+    bitmap_of<std::uint32_t, cow_unsynchronized_refcount>,
+    bitmap_of<std::uint64_t, cow_value_semantics>,
+    bitmap_of<std::uint64_t, cow_atomic_refcount>,
+    bitmap_of<std::uint64_t, cow_unsynchronized_refcount>
 >;
 TYPED_TEST_SUITE( BitmapMoves, moved_bitmaps );
 

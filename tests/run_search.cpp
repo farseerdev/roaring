@@ -149,9 +149,9 @@ class lookup_orders : public testing::Test {};
 template <typename Key, typename Cow>
 using with = bitmap<Key, default_container_set<Key>, Cow>;
 using bitmaps = testing::Types<
-    with<std::uint16_t, detail::cow_value_semantics>, with<std::uint16_t, detail::cow_atomic_refcount>,
-    with<std::uint32_t, detail::cow_value_semantics>, with<std::uint32_t, detail::cow_atomic_refcount>, with<std::uint32_t, detail::cow_unsynchronized_refcount>,
-    with<std::uint64_t, detail::cow_value_semantics>, with<std::uint64_t, detail::cow_atomic_refcount>, with<std::uint64_t, detail::cow_unsynchronized_refcount>
+    with<std::uint16_t, cow_value_semantics>, with<std::uint16_t, cow_atomic_refcount>,
+    with<std::uint32_t, cow_value_semantics>, with<std::uint32_t, cow_atomic_refcount>, with<std::uint32_t, cow_unsynchronized_refcount>,
+    with<std::uint64_t, cow_value_semantics>, with<std::uint64_t, cow_atomic_refcount>, with<std::uint64_t, cow_unsynchronized_refcount>
 >;
 TYPED_TEST_SUITE( lookup_orders, bitmaps );
 

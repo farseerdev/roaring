@@ -45,7 +45,7 @@ using bitmap64 = bitmap<std::uint64_t, default_container_set<std::uint64_t>, Cow
 template <typename Cow>
 class Upstream64 : public ::testing::Test {};
 
-using upstream64_policies = ::testing::Types<detail::cow_value_semantics, detail::cow_atomic_refcount>;
+using upstream64_policies = ::testing::Types<cow_value_semantics, cow_atomic_refcount>;
 TYPED_TEST_SUITE( Upstream64, upstream64_policies );
 
 constexpr std::uint64_t K32{ std::uint64_t{ 1 } << 32 };

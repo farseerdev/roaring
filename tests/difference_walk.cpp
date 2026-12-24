@@ -21,8 +21,8 @@ using namespace frsr::roaring;
 
 using narrow_bitmap = bitmap<std::uint32_t>;
 using wide_bitmap   = bitmap<std::uint64_t>;
-using atomic_narrow = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
-using atomic_wide   = bitmap<std::uint64_t, default_container_set<std::uint64_t>, detail::cow_atomic_refcount>;
+using atomic_narrow = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
+using atomic_wide   = bitmap<std::uint64_t, default_container_set<std::uint64_t>, cow_atomic_refcount>;
 
 constexpr std::uint64_t chunk_size{ 65'536 };
 

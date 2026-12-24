@@ -264,8 +264,8 @@ inline combine_stats_t & combine_stats() noexcept { static combine_stats_t s; re
 template <
     std::unsigned_integral Key,
     typename ContainerSet = default_container_set<Key>,
-    typename CowPolicy = detail::cow_value_semantics,
-    typename RunSelectionPolicy = detail::run_selection_eager
+    typename CowPolicy = cow_value_semantics,
+    typename RunSelectionPolicy = run_selection_eager
 >
     requires detail::valid_container_set<Key, ContainerSet>
 class bitmap {
@@ -2786,9 +2786,9 @@ private:
 // The bitmaps the library holds compiled: every key width, copy-on-write policy and run selection policy
 // over the default container set. The set is closed: any other bitmap has no definitions to link against.
 #define FRSR_ROARING_EXTERN_BITMAP( KEY, COW, RUN_SELECTION ) \
-    extern template class bitmap<KEY, default_container_set<KEY>, detail::COW, detail::RUN_SELECTION>; \
-    extern template bitmap<KEY, default_container_set<KEY>, detail::COW, detail::RUN_SELECTION> & \
-    bitmap<KEY, default_container_set<KEY>, detail::COW, detail::RUN_SELECTION>::combine<detail::set_operation::bit_and, false>( \
+    extern template class bitmap<KEY, default_container_set<KEY>, COW, RUN_SELECTION>; \
+    extern template bitmap<KEY, default_container_set<KEY>, COW, RUN_SELECTION> & \
+    bitmap<KEY, default_container_set<KEY>, COW, RUN_SELECTION>::combine<detail::set_operation::bit_and, false>( \
         bitmap const &, bitmap * );
 #define FRSR_ROARING_EXTERN_BITMAP_RUN( KEY, COW ) \
     FRSR_ROARING_EXTERN_BITMAP( KEY, COW, run_selection_eager ) \

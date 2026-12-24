@@ -25,7 +25,7 @@ namespace {
 
 using namespace frsr::roaring;
 
-template <typename Key, typename Cow = detail::cow_value_semantics>
+template <typename Key, typename Cow = cow_value_semantics>
 using bitmap_of = bitmap<Key, default_container_set<Key>, Cow>;
 
 // A frozen image in a block of exactly its size (a sanitizer sees a read past it), with its header and index to change.

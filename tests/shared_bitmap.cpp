@@ -34,11 +34,11 @@ template <typename Bitmap>
 class SharedBitmap : public ::testing::Test {};
 
 using bitmaps = ::testing::Types<
-    bitmap_of<std::uint32_t, fr::detail::cow_value_semantics>,
-    bitmap_of<std::uint32_t, fr::detail::cow_atomic_refcount>,
-    bitmap_of<std::uint32_t, fr::detail::cow_unsynchronized_refcount>,
-    bitmap_of<std::uint64_t, fr::detail::cow_value_semantics>,
-    bitmap_of<std::uint64_t, fr::detail::cow_atomic_refcount>
+    bitmap_of<std::uint32_t, fr::cow_value_semantics>,
+    bitmap_of<std::uint32_t, fr::cow_atomic_refcount>,
+    bitmap_of<std::uint32_t, fr::cow_unsynchronized_refcount>,
+    bitmap_of<std::uint64_t, fr::cow_value_semantics>,
+    bitmap_of<std::uint64_t, fr::cow_atomic_refcount>
 >;
 TYPED_TEST_SUITE( SharedBitmap, bitmaps );
 
@@ -437,7 +437,7 @@ TYPED_TEST( SharedBitmap, AFailedCopyLeavesTheHandleAsItWas ) {
 // reported. Not for the policy that is for one thread at a time.
 TYPED_TEST( SharedBitmap, ThreadsShareAHandle ) {
     using bitmap = TypeParam;
-    if constexpr ( std::is_same_v<typename bitmap::cow_policy, fr::detail::cow_unsynchronized_refcount> ) {
+    if constexpr ( std::is_same_v<typename bitmap::cow_policy, fr::cow_unsynchronized_refcount> ) {
         GTEST_SKIP() << "the unsynchronized policy is for one thread at a time";
     } else {
         auto const sample{ make_sample<bitmap>() };
@@ -486,7 +486,7 @@ TYPED_TEST( SharedBitmap, ThreadsShareAHandle ) {
 // handle. Under ThreadSanitizer a change that reads a bitmap freed under it, or writes one still shared, is reported.
 TYPED_TEST( SharedBitmap, AChangeRacesTheOtherHandlesDrop ) {
     using bitmap = TypeParam;
-    if constexpr ( std::is_same_v<typename bitmap::cow_policy, fr::detail::cow_unsynchronized_refcount> ) {
+    if constexpr ( std::is_same_v<typename bitmap::cow_policy, fr::cow_unsynchronized_refcount> ) {
         GTEST_SKIP() << "the unsynchronized policy is for one thread at a time";
     } else {
         auto const sample{ make_sample<bitmap>() };

@@ -59,7 +59,7 @@
 
 namespace {
 
-using counted_bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>;
+using counted_bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>;
 using value_bitmap   = frsr::roaring::bitmap<std::uint32_t>;
 #ifndef FRSR_BENCH_BASELINE   // built against a tree that has no views: only the arms that do not need them
 using frsr::roaring::view_of;

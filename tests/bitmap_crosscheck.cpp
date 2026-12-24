@@ -157,8 +157,8 @@ TEST(FrsrRoaringCrosscheck, InPlaceArrayVsRunFiltersMatchCRoaring) {
     using LazyRunBitmap = frsr::roaring::bitmap<
         std::uint32_t,
         frsr::roaring::default_container_set<std::uint32_t>,
-        frsr::roaring::detail::cow_value_semantics,
-        frsr::roaring::detail::run_selection_lazy
+        frsr::roaring::cow_value_semantics,
+        frsr::roaring::run_selection_lazy
     >;
     std::mt19937 rng{ 0x5EED5EEDU };
     std::uniform_int_distribution<std::uint32_t> point_dist{ 0U, 65'535U };

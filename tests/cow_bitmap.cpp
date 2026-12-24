@@ -23,7 +23,7 @@
 
 namespace {
 
-using CowBitmap   = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>;
+using CowBitmap   = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>;
 using ValueBitmap = frsr::roaring::bitmap<std::uint32_t>;
 
 // Enough values, split across chunk keys, to force at least one chunk's
@@ -134,11 +134,11 @@ class CowBitmapBatch : public ::testing::Test {};
 
 template <typename CowPolicy, typename RunPolicy>
 using batch_bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, CowPolicy, RunPolicy>;
-using frsr::roaring::detail::cow_atomic_refcount;
-using frsr::roaring::detail::cow_unsynchronized_refcount;
-using frsr::roaring::detail::cow_value_semantics;
-using frsr::roaring::detail::run_selection_eager;
-using frsr::roaring::detail::run_selection_lazy;
+using frsr::roaring::cow_atomic_refcount;
+using frsr::roaring::cow_unsynchronized_refcount;
+using frsr::roaring::cow_value_semantics;
+using frsr::roaring::run_selection_eager;
+using frsr::roaring::run_selection_lazy;
 
 using batch_bitmaps = ::testing::Types<
     batch_bitmap<cow_value_semantics        , run_selection_eager>,
@@ -198,8 +198,8 @@ template <typename Bitmap>
 class CowBitmapTableWalks : public ::testing::Test {};
 
 using table_walk_bitmaps = ::testing::Types<
-    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>,
-    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_unsynchronized_refcount>
+    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>,
+    frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_unsynchronized_refcount>
 >;
 TYPED_TEST_SUITE( CowBitmapTableWalks, table_walk_bitmaps );
 
@@ -247,7 +247,7 @@ namespace {
 namespace originals {
 
 using namespace frsr::roaring;
-using Cow = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using Cow = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
 using V = std::vector<std::uint32_t>;
 constexpr std::uint32_t chunk{ 65'536 };
 

@@ -34,7 +34,7 @@ namespace frsr::roaring {
 
 // The bitmap to build a ranked table with: it picks no run containers by itself (see the build recipe below).
 template <std::unsigned_integral Key>
-using rank_table_bitmap = bitmap<Key, default_container_set<Key>, detail::cow_value_semantics, detail::run_selection_lazy>;
+using rank_table_bitmap = bitmap<Key, default_container_set<Key>, cow_value_semantics, run_selection_lazy>;
 
 namespace detail {
 

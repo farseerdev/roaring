@@ -142,7 +142,7 @@ struct checks {
 template struct checks<bitmap<std::uint16_t>>;
 template struct checks<bitmap<std::uint32_t>>;
 template struct checks<bitmap<std::uint64_t>>;
-template struct checks<bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>>;
-template struct checks<bitmap<std::uint64_t, default_container_set<std::uint64_t>, detail::cow_unsynchronized_refcount, detail::run_selection_lazy>>;
+template struct checks<bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>>;
+template struct checks<bitmap<std::uint64_t, default_container_set<std::uint64_t>, cow_unsynchronized_refcount, run_selection_lazy>>;
 
 } // namespace frsr::roaring::noexcept_checks

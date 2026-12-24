@@ -152,7 +152,7 @@ void add( band b ) { g_bands.push_back( std::move( b ) ); }
 
 // ---- views and complements ----------------------------------------------------------------------------------------
 
-using cow_bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::detail::cow_atomic_refcount>;
+using cow_bitmap = frsr::roaring::bitmap<std::uint32_t, frsr::roaring::default_container_set<std::uint32_t>, frsr::roaring::cow_atomic_refcount>;
 using frsr::roaring::view_of;
 
 #if FRSR_ROARING_HAS_CROARING

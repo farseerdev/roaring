@@ -218,6 +218,7 @@ void operator delete[]( void * const p, std::align_val_t const alignment, std::n
 
 namespace {
 
+using namespace frsr::roaring;
 using namespace frsr::roaring::detail;
 
 using layout = default_layout<std::uint32_t>;

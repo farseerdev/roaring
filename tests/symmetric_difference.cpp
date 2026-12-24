@@ -20,9 +20,9 @@ namespace alloc_fault = frsr::roaring::kernel_test::alloc_fault;
 using Bitmap16 = bitmap<std::uint16_t>;
 using Bitmap32 = bitmap<std::uint32_t>;
 using Bitmap64 = bitmap<std::uint64_t>;
-using CowBitmap32 = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using CowBitmap32 = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
 using LazyCowBitmap32 = bitmap<
-    std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount, detail::run_selection_lazy
+    std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount, run_selection_lazy
 >;
 
 // ---- the container forms an operand can be in ------------------------------------------------------------------

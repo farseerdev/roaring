@@ -23,9 +23,9 @@ namespace {
 using namespace frsr::roaring;
 using namespace frsr::roaring::kernel_test;
 
-using CowBitmap32 = bitmap<std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount>;
+using CowBitmap32 = bitmap<std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount>;
 using LazyCowBitmap32 = bitmap<
-    std::uint32_t, default_container_set<std::uint32_t>, detail::cow_atomic_refcount, detail::run_selection_lazy
+    std::uint32_t, default_container_set<std::uint32_t>, cow_atomic_refcount, run_selection_lazy
 >;
 
 enum class kinds : std::uint8_t { arrays, bitsets, runs, mixed };
@@ -404,7 +404,7 @@ void walk_many_chunks_of_a_moving_bitmap( std::uint64_t const stride, unsigned c
 }
 
 TEST( ContainsStates, ManyChunksOfAMovingBitmap ) {
-    using atomic_64 = bitmap<std::uint64_t, default_container_set<std::uint64_t>, detail::cow_atomic_refcount>;
+    using atomic_64 = bitmap<std::uint64_t, default_container_set<std::uint64_t>, cow_atomic_refcount>;
     walk_many_chunks_of_a_moving_bitmap<bitmap<std::uint32_t>>( 3, 5000 );
     walk_many_chunks_of_a_moving_bitmap<LazyCowBitmap32>( 1, 20000 );
     walk_many_chunks_of_a_moving_bitmap<bitmap<std::uint64_t>>( 1U << 20, 5000 );
@@ -468,7 +468,7 @@ void every_16_bit_key() {
 
 TEST( ContainsStates, Every16BitKey ) {
     every_16_bit_key<bitmap<std::uint16_t>>();
-    every_16_bit_key<bitmap<std::uint16_t, default_container_set<std::uint16_t>, detail::cow_atomic_refcount, detail::run_selection_lazy>>();
+    every_16_bit_key<bitmap<std::uint16_t, default_container_set<std::uint16_t>, cow_atomic_refcount, run_selection_lazy>>();
 }
 
 // ---- how long a const_bulk_context is valid ----
@@ -511,7 +511,7 @@ public:
 };
 using ConstBulkContextBitmaps = ::testing::Types<
     bitmap<std::uint16_t>, bitmap<std::uint32_t>, bitmap<std::uint64_t>, CowBitmap32, LazyCowBitmap32,
-    bitmap<std::uint64_t, default_container_set<std::uint64_t>, detail::cow_atomic_refcount>
+    bitmap<std::uint64_t, default_container_set<std::uint64_t>, cow_atomic_refcount>
 >;
 TYPED_TEST_SUITE( ConstBulkContext, ConstBulkContextBitmaps );
 
