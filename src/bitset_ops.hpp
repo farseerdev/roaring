@@ -368,6 +368,22 @@ inline void decode_word_uint16( std::uint64_t const word, unsigned const count, 
     }
 }
 
+// decode_word_uint16() of eight words that hold a value each, the first one's lowest bit being position `first`; returns
+// where the next value goes.
+FRSR_ROARING_X86_V4_HELPER
+inline std::uint16_t * decode_eight_words_uint16( std::uint64_t const * const words, short const first, __m512i const indices, std::uint16_t * out ) noexcept {
+    auto const inc64{ _mm512_set1_epi16( 64 ) };
+    auto base{ _mm512_set1_epi16( first ) };
+    for ( std::size_t j{ 0 }; j < 8; ++j ) {
+        auto const word{ words[ j ] };
+        auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
+        decode_word_uint16( word, added, base, indices, out );
+        out += added;
+        base = _mm512_add_epi16( base, inc64 );
+    }
+    return out;
+}
+
 // The same where `out` has room for 64 values whatever the count: whole stores, which cost less than masked ones,
 // and the lanes past the count are overwritten by the next word or lie in that room.
 FRSR_ROARING_X86_V4_HELPER
@@ -502,23 +518,20 @@ inline void extract_setbits_sparse_uint16(
     if ( whole_groups != 0 ) {
         auto const group{ _mm512_loadu_si512( words ) };
         auto nonzero{ static_cast<unsigned>( _mm512_test_epi64_mask( group, group ) ) };
-        std::size_t decoded{ 8 };
+        i = 8;
         if ( nonzero == 0xFFU ) {
-            // all eight hold a value: decoded as they stand, and so are the next eight when they all hold one too
-            // (values clustered at the start of a block often end there)
+            // all eight hold a value: decoded as they stand, and so are the next eight when values are left and they all
+            // hold one too (values clustered at the start of a block often end there)
+            out = decode_eight_words_uint16( words, 0, indices, out );
+            if ( out == end ) {
+                return;
+            }
             if ( whole_groups >= 16 ) {
                 auto const next{ _mm512_loadu_si512( words + 8 ) };
                 if ( _mm512_test_epi64_mask( next, next ) == 0xFFU ) {
-                    decoded = 16;
+                    out = decode_eight_words_uint16( words + 8, 8 * 64, indices, out );
+                    i = 16;
                 }
-            }
-            auto base{ _mm512_setzero_si512() };
-            for ( std::size_t j{ 0 }; j < decoded; ++j ) {
-                auto const word{ words[ j ] };
-                auto const added{ static_cast<unsigned>( std::popcount( word ) ) };
-                decode_word_uint16( word, added, base, indices, out );
-                out += added;
-                base = _mm512_add_epi16( base, inc64 );
             }
             nonzero = 0;
         }
@@ -532,7 +545,6 @@ inline void extract_setbits_sparse_uint16(
         if ( out == end ) {
             return;
         }
-        i = decoded;
     }
     // the first value of each listed word; a whole vector of them is stored for each 64 words, so the last one may
     // run 63 lanes past those kept
