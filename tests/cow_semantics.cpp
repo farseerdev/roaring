@@ -771,14 +771,28 @@ TYPED_TEST( BorrowedPayload, BorrowedBitsetBarrierClones ) {
     EXPECT_EQ( handle.cardinality(), 3U );
 }
 
+// What making, running and joining an empty std::thread does to the live count. It is not zero where the C++ runtime
+// library allocates through other operators than it frees through (macOS, AddressSanitizer, Apple's linker: the block
+// std::__thread_struct keeps is freed here but was never counted). A test that runs threads expects this once a thread.
+[[nodiscard]] std::size_t live_change_of_a_thread() {
+    auto const live_before{ g_live_allocations.load() };
+    {
+        uncounted_scope const thread_bookkeeping;
+        std::thread thread{ [] {} };
+        thread.join();
+    }
+    return g_live_allocations.load() - live_before;
+}
+
 // The TSan target (gates on Linux): concurrent copy-a-shared-handle +
 // mutate-your-own-copy + destroy, against one long-lived shared original.
 TEST( AtomicCowThreaded, CopyMutateDestroyRace ) {
+    auto const per_thread{ live_change_of_a_thread() };
     auto const live_before{ g_live_allocations.load() };
+    constexpr unsigned thread_count{ 8 };
     {
         auto const original{ make_spilled_array<cow_atomic_refcount>() };
 
-        constexpr unsigned thread_count{ 8 };
         constexpr unsigned iterations  { 2000 };
         std::vector<std::thread> threads;
         threads.reserve( thread_count );
@@ -798,17 +812,18 @@ TEST( AtomicCowThreaded, CopyMutateDestroyRace ) {
         EXPECT_EQ( original.cardinality(), 64U );
         EXPECT_FALSE( std::as_const( original ).as_array().contains( low_type{ 1 } ) );
     }
-    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
+    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before + thread_count * per_thread );
 }
 
 // Copies of one run payload merged into and dropped concurrently: the merge reads the shared payload and releases its
 // claim on it, so the original must come out unchanged and every block freed.
 TEST( AtomicCowThreaded, CopyMergeDestroyRace ) {
+    auto const per_thread{ live_change_of_a_thread() };
     auto const live_before{ g_live_allocations.load() };
+    constexpr unsigned thread_count{ 8 };
     {
         auto const original{ make_spilled_run<cow_atomic_refcount>() };
 
-        constexpr unsigned thread_count{ 8 };
         constexpr unsigned iterations  { 2000 };
         std::vector<std::thread> threads;
         threads.reserve( thread_count );
@@ -829,7 +844,7 @@ TEST( AtomicCowThreaded, CopyMergeDestroyRace ) {
         EXPECT_EQ( original.cardinality(), 80U );
         EXPECT_FALSE( std::as_const( original ).as_run().template contains<frsr::roaring::lookup_order::ascending>( low_type{ 2 } ) );
     }
-    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
+    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before + thread_count * per_thread );
 }
 
 #if FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
@@ -844,6 +859,7 @@ TEST( AtomicCowThreaded, WordBlocksKeptByAnEndedThreadAreReleased ) {
     add_zeroed_bitsets( bitsets, 2 * kept );
     bitsets.clear(); // this thread's ring is now full: `kept` blocks, counted as allocated
     add_zeroed_bitsets( bitsets, kept ); // all of them taken out of the ring again, to be freed by the other thread
+    auto const per_thread{ live_change_of_a_thread() };
     auto const live_before{ g_live_allocations.load() };
 
     {
@@ -859,7 +875,7 @@ TEST( AtomicCowThreaded, WordBlocksKeptByAnEndedThreadAreReleased ) {
         thread.join();
     }
     // the other thread's blocks and everything it kept are gone: none of its blocks stays allocated
-    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load() + kept, live_before );
+    FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load() + kept, live_before + per_thread );
 }
 
 // A thread_local object made before the thread's first bitset outlives what the thread keeps for its bitsets: the
@@ -880,6 +896,7 @@ thread_local outlives_the_ring bitsets_until_the_end;
 TEST( AtomicCowThreaded, BitsetsThatOutliveTheKeptWordBlocksAreFreed ) {
     for ( auto const makes_more : { false, true } ) {
         SCOPED_TRACE( makes_more );
+        auto const per_thread{ live_change_of_a_thread() };
         auto const live_before{ g_live_allocations.load() };
         for ( int round{ 0 }; round < 20; ++round ) {
             uncounted_scope const thread_bookkeeping;
@@ -891,7 +908,7 @@ TEST( AtomicCowThreaded, BitsetsThatOutliveTheKeptWordBlocksAreFreed ) {
             } };
             thread.join();
         }
-        FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before );
+        FRSR_EXPECT_ALLOC_EQ( g_live_allocations.load(), live_before + 20 * per_thread );
     }
 }
 #endif // FRSR_ROARING_ENABLE_SPARE_WORD_BLOCKS
