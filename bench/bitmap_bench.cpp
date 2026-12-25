@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #if defined(__linux__)
@@ -9669,23 +9670,37 @@ struct frsr_band_registrar {
         }
     }
 
+    [[nodiscard]] static state * make_state( band const & d ) {
+        auto * const s = new state;
+        s->pairs = std::vector<operands>( 1 + d.draws.size() );
+        fill( &s->pairs.front(), d, d.a, d.b );
+        std::size_t largest{ d.a->size() };
+        for ( std::size_t i = 0; i < d.draws.size(); ++i ) {
+            fill( &s->pairs[ 1 + i ], d, d.draws[ i ].first, d.draws[ i ].second );
+            largest = std::max( largest, d.draws[ i ].first->size() );
+        }
+        s->out.resize( largest );
+        s->start_turns();
+        return s;
+    }
+
+    // The operands are built when the cell runs, not when it is registered: `make_operands( band & )` sets them. A cell
+    // registered this way does not change the heap the other cells of a run find.
+    template <class MakeOperands>
+    static void run( band const & d, MakeOperands const & make_operands ) {
+        run( d );
+        g_benchmarks.back().setup = [ d, make_operands ]() -> void * {
+            auto whole{ d };
+            make_operands( whole );
+            return make_state( whole );
+        };
+    }
+
     static void run( band const & d ) {
         Entry e;
         e.name        = band_name( Arm::label(), d );
         e.description = "frsr::roaring::bitmap<uint32_t>: " + d.description;
-        e.setup       = [d]() -> void * {
-            auto * const s = new state;
-            s->pairs = std::vector<operands>( 1 + d.draws.size() );
-            fill( &s->pairs.front(), d, d.a, d.b );
-            std::size_t largest{ d.a->size() };
-            for ( std::size_t i = 0; i < d.draws.size(); ++i ) {
-                fill( &s->pairs[ 1 + i ], d, d.draws[ i ].first, d.draws[ i ].second );
-                largest = std::max( largest, d.draws[ i ].first->size() );
-            }
-            s->out.resize( largest );
-            s->start_turns();
-            return s;
-        };
+        e.setup       = [d]() -> void * { return make_state( d ); };
         e.run = [d]( void * sv ) -> int64_t {
             auto * const all = static_cast<state *>( sv );
             auto & out = all->out;
@@ -9795,23 +9810,37 @@ struct cpp_band_registrar {
         }
     }
 
+    [[nodiscard]] static state * make_state( band const & d ) {
+        auto * const s = new state;
+        s->pairs = std::vector<operands>( 1 + d.draws.size() );
+        fill( &s->pairs.front(), d, d.a, d.b );
+        std::size_t largest{ d.a->size() };
+        for ( std::size_t i = 0; i < d.draws.size(); ++i ) {
+            fill( &s->pairs[ 1 + i ], d, d.draws[ i ].first, d.draws[ i ].second );
+            largest = std::max( largest, d.draws[ i ].first->size() );
+        }
+        s->out.resize( largest );
+        s->start_turns();
+        return s;
+    }
+
+    // The operands are built when the cell runs, not when it is registered: `make_operands( band & )` sets them. A cell
+    // registered this way does not change the heap the other cells of a run find.
+    template <class MakeOperands>
+    static void run( band const & d, MakeOperands const & make_operands ) {
+        run( d );
+        g_benchmarks.back().setup = [ d, make_operands ]() -> void * {
+            auto whole{ d };
+            make_operands( whole );
+            return make_state( whole );
+        };
+    }
+
     static void run( band const & d ) {
         Entry e;
         e.name        = band_name( Arm::label(), d );
         e.description = "CRoaring roaring_bitmap_t counterpart: " + d.description;
-        e.setup       = [d]() -> void * {
-            auto * const s = new state;
-            s->pairs = std::vector<operands>( 1 + d.draws.size() );
-            fill( &s->pairs.front(), d, d.a, d.b );
-            std::size_t largest{ d.a->size() };
-            for ( std::size_t i = 0; i < d.draws.size(); ++i ) {
-                fill( &s->pairs[ 1 + i ], d, d.draws[ i ].first, d.draws[ i ].second );
-                largest = std::max( largest, d.draws[ i ].first->size() );
-            }
-            s->out.resize( largest );
-            s->start_turns();
-            return s;
-        };
+        e.setup       = [d]() -> void * { return make_state( d ); };
         e.run = [d]( void * sv ) -> int64_t {
             auto * const all = static_cast<state *>( sv );
             auto & out = all->out;
@@ -9847,9 +9876,11 @@ struct cpp_band_registrar {
     }
 };
 
-static void register_band( band const & d ) {
-    arms::for_each_frsr<frsr_band_registrar>( d );
-    arms::for_each_croaring<cpp_band_registrar>( d );
+// `make_operands`: nothing, or the function that builds the operands of the band when a cell of it runs.
+template <class... MakeOperands>
+static void register_band( band const & d, MakeOperands const &... make_operands ) {
+    arms::for_each_frsr<frsr_band_registrar>( d, make_operands... );
+    arms::for_each_croaring<cpp_band_registrar>( d, make_operands... );
 }
 
 [[nodiscard]] static shared_values32 share( values32 && v ) { return std::make_shared<values32 const>( std::move( v ) ); }
@@ -10349,22 +10380,6 @@ static void register_run_andnot() {
         for ( std::uint32_t i = 30'000; i < 65536; ++i ) { if ( i % 3U != 0U ) { v.push_back( base + i ); } }
         operands.push_back( { "run_bitset/no_overlap", share( std::move( v ) ), share( std::move( shorter ) ) } );
     }
-    // Stretches of whole words of a graded length between words that are partly set: full ones (one survivor a
-    // stretch) and empty ones (one value taken out a stretch; the receiver ends early so that the operand, dense
-    // above it, stays a bitset).
-    {
-        values32 shorter;
-        for ( std::uint32_t i = 0; i < 50'000; ++i ) { shorter.push_back( base + i ); }
-        auto const shared_shorter = share( std::move( shorter ) );
-        for ( std::uint32_t const words : { 12U, 20U, 28U, 44U, 76U, 140U } ) {
-            auto const period = 64U * ( words + 1U );
-            operands.push_back( { "run_bitset/full_stretches=" + std::to_string( words ), bitset_leaving( [ = ]( std::uint32_t const i ) { return i % period == 3U; } ) } );
-            values32 v;
-            for ( std::uint32_t i = 3; i < 50'000; i += period ) { v.push_back( base + i ); }
-            for ( std::uint32_t i = 50'000; i < 65536; ++i ) { if ( i % 3U != 0U ) { v.push_back( base + i ); } }
-            operands.push_back( { "run_bitset/empty_stretches=" + std::to_string( words ), share( std::move( v ) ), shared_shorter } );
-        }
-    }
     // The intersection operand that follows: a run that covers half of the receiver.
     values32 later;
     for ( std::uint32_t i = 15'000; i < 45'000; ++i ) { later.push_back( base + i ); }
@@ -10407,6 +10422,46 @@ static void register_run_andnot() {
                 twin.keeping_runs = true;
                 twin.description += " The subtraction keeps the runs (subtract_keeping_runs), where the plain cell gives the reference's form.";
                 arms::for_each_frsr<frsr_band_registrar>( twin );
+            }
+        }
+    }
+}
+
+// The same with a bitset operand that has stretches of whole words of a graded length between words that are partly set:
+// full ones (one survivor a stretch) and empty ones (one value taken out a stretch; the receiver ends early so that the
+// operand, dense above it, stays a bitset).
+static void register_run_andnot_stretches() {
+    for ( std::uint32_t const words : { 12U, 20U, 28U, 44U, 76U, 140U } ) {
+        for ( bool const full : { true, false } ) {
+            auto const make_operands = [ words, full ]( band & d ) {
+                constexpr std::uint32_t base = 5U << 16;
+                auto const period = 64U * ( words + 1U );
+                auto const receiver_size = full ? 60'000U : 50'000U;
+                values32 receiver, operand, later;
+                for ( std::uint32_t i = 0; i < receiver_size; ++i ) {
+                    receiver.push_back( base + i );
+                    if ( ( i % period == 3U ) != full ) { operand.push_back( base + i ); }
+                }
+                for ( std::uint32_t i = receiver_size; i < 65536; ++i ) {
+                    if ( full ? i % 2U == 0U : i % 3U != 0U ) { operand.push_back( base + i ); }
+                }
+                for ( std::uint32_t i = 15'000; i < 45'000; ++i ) { later.push_back( base + i ); }
+                d.a = share( std::move( receiver ) );
+                d.b = share( std::move( operand ) );
+                d.c = share( std::move( later ) );
+            };
+            for ( auto const [op, name, what] : { std::tuple{ bop::andnot_inplace, "RunAndNotInplace", "on a copy sharing the runs of the receiver." },
+                                                  std::tuple{ bop::andnot_op, "RunAndNot", "materialized." },
+                                                  std::tuple{ bop::and_after_andnot, "AndAfterRunAndNot", "untimed, then intersected with the run [15000, 44999]." },
+                                                  std::tuple{ bop::and_inplace_after_andnot, "AndInplaceAfterRunAndNot", "untimed, then intersected in place with the run [15000, 44999]." } } ) {
+                band d;
+                d.op = op;
+                d.op_name = name;
+                d.shape = std::string( full ? "run_bitset/full_stretches=" : "run_bitset/empty_stretches=" ) + std::to_string( words );
+                d.run_encode_a = true;
+                d.inner_reps = 50;
+                d.description = std::string( name ) + ": a chunk of one run minus a bitset with " + ( full ? "full" : "empty" ) + " stretches of " + std::to_string( words ) + " words, " + what;
+                register_band( d, make_operands );
             }
         }
     }
@@ -12396,6 +12451,7 @@ static void register_benchmarks() {
     register_big_by_few_or_inplace();
     register_array_array();
     register_run_andnot();
+    register_run_andnot_stretches();
     keep_runs::register_keep_runs_rounds();
     small_subtractions::register_small_subtractions();
     bitset_minus_run::register_bitset_minus_run();
