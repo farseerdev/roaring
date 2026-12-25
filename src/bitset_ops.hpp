@@ -1021,10 +1021,19 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
-// The block a kernel below writes its bitset into: the retired one `reuse` (chunk_store::take_retired) if it holds one,
-// which saves allocating 8 KB, else a new one. Its words are not set. This is the only step of such an operation that can
-// fail, so the caller takes it before the kernel, which allocates nothing and is noexcept. The kernels leave an empty
-// container in `result` when no value is left.
+// Makes `block` a bitset a kernel below can write into: a bitset stays as it is, which saves allocating 8 KB, anything else
+// is replaced by a new one. The words are not set. This is the only step of such an operation that can fail, so the caller
+// takes it before the kernel, which allocates nothing and is noexcept. When no value is left, the result is an
+// empty container.
+template <typename Layout, typename CowPolicy = cow_value_semantics>
+inline void ensure_bitset_block( container_handle<Layout, CowPolicy> & block ) {
+    if ( !block.holds_bitset() ) {
+        block = container_handle<Layout, CowPolicy>::make_bitset_uninitialized();
+    }
+}
+
+// The same rule for a retired container `reuse` (chunk_store::take_retired), which is moved into the result. It is written
+// out because a call of the function above makes compilers keep the handle in memory.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
 [[nodiscard]] inline container_handle<Layout, CowPolicy> block_for_bitset_result( container_handle<Layout, CowPolicy> && reuse ) {
     return reuse.holds_bitset()

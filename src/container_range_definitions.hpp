@@ -18,13 +18,7 @@ inline container_handle<Layout, CowPolicy> bitset_handle_from_array_union(
     array_cref<Layout, CowPolicy> const rhs,
     container_handle<Layout, CowPolicy> && reuse) {
     assert( !lhs.values.empty() && !rhs.values.empty() );
-    auto result{ [&]() {
-        if ( reuse.holds_bitset() ) {
-            std::memset( reuse.payload_data_raw(), 0, Layout::word_count * sizeof( std::uint64_t ) );
-            return std::move( reuse );
-        }
-        return container_handle<Layout, CowPolicy>::make_bitset_zeroed();
-    }() };
+    auto result{ zeroed_bitset_block( std::move( reuse ) ) };
     auto bitset{ result.as_bitset() };
     auto & words{ bitset.words.as_array() };
     auto const set_bit{ [ &words ]( auto const value ) {

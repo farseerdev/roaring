@@ -2266,9 +2266,7 @@ auto FRSR_ROARING_BITMAP::borrowed_copy( typed_view<bitmap> const view ) noexcep
 FRSR_ROARING_BITMAP_TEMPLATE
 void FRSR_ROARING_BITMAP::and_many_seed_bitset( and_many_scratch & scratch, handle_type const & source ) {
     auto & acc{ scratch.bitset_acc };
-    if ( !acc.holds_bitset() ) {
-        acc = handle_type::make_bitset_uninitialized();
-    }
+    detail::ensure_bitset_block( acc );
     auto words{ acc.as_bitset() };
     std::memcpy( words.words.as_array().data(), source.as_bitset().words.as_array().data(), layout_type::word_count * sizeof( std::uint64_t ) );
     words.cardinality = static_cast<std::uint32_t>( source.cardinality() );
@@ -2341,9 +2339,7 @@ auto FRSR_ROARING_BITMAP::and_chunk( std::span<handle_type const * const> const 
                     break;
                 }
                 case detail::container_kind::run:
-                    if ( !scratch.bitset_alt.holds_bitset() ) {
-                        scratch.bitset_alt = handle_type::make_bitset_uninitialized();
-                    }
+                    detail::ensure_bitset_block( scratch.bitset_alt );
                     detail::intersect_run_bitset_into<layout_type, CowPolicy>( other.as_run(), std::as_const( *acc ).as_bitset(), scratch.bitset_alt );
                     std::swap( scratch.bitset_acc, scratch.bitset_alt );
                     acc = &scratch.bitset_acc;
@@ -2381,9 +2377,7 @@ auto FRSR_ROARING_BITMAP::and_many_run_step( handle_type const & run, handle_typ
             return &scratch.array_acc;
         }
         case detail::container_kind::bitset:
-            if ( !scratch.bitset_alt.holds_bitset() ) {
-                scratch.bitset_alt = handle_type::make_bitset_uninitialized();
-            }
+            detail::ensure_bitset_block( scratch.bitset_alt );
             detail::intersect_run_bitset_into<layout_type, CowPolicy>( run.as_run(), other.as_bitset(), scratch.bitset_alt );
             std::swap( scratch.bitset_acc, scratch.bitset_alt );
             return &scratch.bitset_acc;
@@ -2419,9 +2413,7 @@ auto FRSR_ROARING_BITMAP::and_many_expand_run( handle_type const & run, and_many
         return &scratch.array_acc;
     }
     auto & bits{ scratch.bitset_acc };
-    if ( !bits.holds_bitset() ) {
-        bits = handle_type::make_bitset_uninitialized();
-    }
+    detail::ensure_bitset_block( bits );
     auto words{ bits.as_bitset() };
     std::memset( words.words.as_array().data(), 0, layout_type::word_count * sizeof( std::uint64_t ) );
     detail::set_runs_in_words<layout_type>( words.words.as_array(), runs.runs );

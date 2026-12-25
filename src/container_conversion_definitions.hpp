@@ -204,19 +204,22 @@ inline std::size_t run_count_from_bitset_words(
     return std::min( run_count, cap );
 }
 
+// A bitset block with every word zero: the one the retired scratch container `reuse` (chunk_store::take_retired) holds,
+// zeroed in place, else a new one of 8 KB.
+template <typename Layout, typename CowPolicy>
+[[nodiscard]] inline container_handle<Layout, CowPolicy> zeroed_bitset_block( container_handle<Layout, CowPolicy> && reuse ) {
+    if ( reuse.holds_bitset() ) {
+        std::memset( reuse.payload_data_raw(), 0, Layout::word_count * sizeof( std::uint64_t ) );
+        return std::move( reuse );
+    }
+    return container_handle<Layout, CowPolicy>::make_bitset_zeroed();
+}
+
 template <typename Layout, typename CowPolicy>
 inline container_handle<Layout, CowPolicy> bitset_handle_from_sorted_values(
     std::span<typename Layout::low_type const> const sorted_values,
     container_handle<Layout, CowPolicy> && reuse) {
-    // A retired scratch bitset (chunk_store::take_retired) is rezeroed in place
-    // instead of allocating a fresh 8 KB block (scratch-reuse path).
-    auto result{ [&]() {
-        if ( reuse.holds_bitset() ) {
-            std::memset( reuse.payload_data_raw(), 0, Layout::word_count * sizeof( std::uint64_t ) );
-            return std::move( reuse );
-        }
-        return container_handle<Layout, CowPolicy>::make_bitset_zeroed();
-    }() };
+    auto result{ zeroed_bitset_block( std::move( reuse ) ) };
     auto bitset{ result.as_bitset() };
     auto & words{ bitset.words.as_array() };
     for ( auto const value : sorted_values ) {
