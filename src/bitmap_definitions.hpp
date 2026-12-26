@@ -1571,9 +1571,46 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
             ++pos2;
             continue;
         }
+        // An array operand comes before the other kinds: a fold of many sparse bitmaps takes this step for nearly every
+        // chunk, with a handful of values each time. It then runs through few branches and few lines of code, which
+        // matters when the other hardware thread of the core is busy and instructions arrive slowly.
+        if ( right_container.holds_array() ) {
+            // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, array)
+            if ( left_container.holds_bitset() ) {
+                auto left_bitset{ left_container.as_bitset() };
+                detail::or_array_into_bitset_inplace<true, layout_type>( left_bitset, right_container.as_array() );
+                ++pos1;
+                ++pos2;
+                continue;
+            }
+            // A small array pair merges in place (lazy_union_array_bound, tuning.hpp:
+            // the reference converts unconditionally; the bound is where that
+            // measurably loses), while the merge stays below the threshold: the
+            // repair leaves arrays as they are.
+            if ( left_container.holds_array() &&
+                 ( static_cast<std::size_t>( left_container.count() ) + right_container.count() ) <= std::min<std::size_t>( detail::lazy_union_array_bound, array_to_bitset_threshold - 1U ) ) {
+                auto const held{ static_cast<std::size_t>( left_container.count() ) };
+                detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
+                // A union that keeps growing ends as a bitset, which is what the reference makes of it at the first fold, so
+                // it is not merged into once more for every operand that is left: when the values this operand added, once
+                // more for each of them, would take the array past the bound, the accumulator is converted now. One whose
+                // operands add nothing (the same few values in all of them) stays the array it is.
+                if ( further_operands != 0 ) {
+                    auto const merged{ static_cast<std::size_t>( left_container.count() ) };
+                    auto const added { merged - held };
+                    if ( added != 0 && further_operands > ( detail::lazy_union_array_bound - std::min( merged, detail::lazy_union_array_bound ) ) / added ) {
+                        auto const values{ std::as_const( left_container ).as_array().values };
+                        left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+                    }
+                }
+                ++pos1;
+                ++pos2;
+                continue;
+            }
+        }
         // The caller asked for the accumulator to become a bitset: a run chunk at its first fold, an array chunk when
-        // the operand is a run chunk, and the operand is then ORed into the bitset by the arms below. A full run
-        // operand is the result as it is, whatever the accumulator chunk is.
+        // the operand is a run chunk. The same two chunks are then looked at again, and the arms for a bitset accumulator
+        // OR the operand into it. A full run operand is the result as it is, whatever the accumulator chunk is.
         // [croaring-ref] deps/croaring/src/roaring.c:roaring_bitmap_lazy_or_inplace (container_to_bitset)
         // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, run: a full run operand)
         if ( conversion == lazy_union_conversion::bitset ) {
@@ -1587,34 +1624,13 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
             // a mutable view would make of a shared one.
             if ( left_container.holds_run() ) {
                 left_container = detail::bitset_handle_from_runs<layout_type, CowPolicy>( std::as_const( left_container ).as_run().runs );
-            } else if ( left_container.holds_array() && right_container.holds_run() ) {
+                continue;
+            }
+            if ( left_container.holds_array() && right_container.holds_run() ) {
                 auto const values{ std::as_const( left_container ).as_array().values };
                 left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+                continue;
             }
-        }
-        // A small array pair merges in place (lazy_union_array_bound, tuning.hpp:
-        // the reference converts unconditionally; the bound is where that
-        // measurably loses), while the merge stays below the threshold: the
-        // repair leaves arrays as they are.
-        if ( left_container.holds_array() && right_container.holds_array() &&
-             ( static_cast<std::size_t>( left_container.count() ) + right_container.count() ) <= std::min<std::size_t>( detail::lazy_union_array_bound, array_to_bitset_threshold - 1U ) ) {
-            auto const held{ static_cast<std::size_t>( left_container.count() ) };
-            detail::union_array_array_inplace<layout_type>( left_container.as_array(), right_container.as_array() );
-            // A union that keeps growing ends as a bitset, which is what the reference makes of it at the first fold, so
-            // it is not merged into once more for every operand that is left: when the values this operand added, once
-            // more for each of them, would take the array past the bound, the accumulator is converted now. One whose
-            // operands add nothing (the same few values in all of them) stays the array it is.
-            if ( further_operands != 0 ) {
-                auto const merged{ static_cast<std::size_t>( left_container.count() ) };
-                auto const added { merged - held };
-                if ( added != 0 && further_operands > ( detail::lazy_union_array_bound - std::min( merged, detail::lazy_union_array_bound ) ) / added ) {
-                    auto const values{ std::as_const( left_container ).as_array().values };
-                    left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-                }
-            }
-            ++pos1;
-            ++pos2;
-            continue;
         }
         if ( left_container.holds_bitset() && right_container.holds_bitset() ) {
             // Prefer the card-updating bulk OR (outlined) so chunks that
@@ -1640,38 +1656,19 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
             ++pos2;
             continue;
         }
-        // Array/bitset pairs: the accumulator becomes a bitset on its first
-        // same-key fold, whatever its size, and every operand is then OR'd into
-        // that block in place. That is the reference's in-place lazy union with
-        // bitsetconversion (LAZY_OR_BITSET_CONVERSION is true): an array-merge
-        // arm that kept small accumulators as arrays rewrote the whole
-        // accumulator on every fold — O(K·n) per chunk — and measured 2.4x the
-        // reference on a 16-way union of 32-element operands.
-        {
-            auto const left_is_bitset { left_container.holds_bitset()  };
-            auto const left_is_array  { left_container.holds_array()   };
-            auto const right_is_bitset{ right_container.holds_bitset() };
-            auto const right_is_array { right_container.holds_array()  };
-            if ( ( left_is_bitset || left_is_array ) && ( right_is_bitset || right_is_array ) ) {
-                if ( !left_is_bitset ) {
-                    // std::as_const avoids an unneeded write-barrier clone under a
-                    // refcounted CowPolicy: left_container is about to be wholly
-                    // replaced below, so any clone the mutable as_array() would
-                    // trigger is discarded immediately.
-                    auto const values{ std::as_const( left_container ).as_array().values };
-                    left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
-                }
-                auto left_bitset{ left_container.as_bitset() };
-                if ( right_is_bitset ) {
-                    detail::or_bitset_bitset_inplace_bulk<layout_type>( left_bitset, right_container.as_bitset() );
-                    full_run_if_completed( left_container );
-                } else {
-                    detail::or_array_into_bitset_inplace<true, layout_type>( left_bitset, right_container.as_array() );
-                }
-                ++pos1;
-                ++pos2;
-                continue;
-            }
+        // An array accumulator that is not merged into above becomes a bitset, whatever its size, and the same two chunks
+        // are then looked at again: the arms above OR this operand, and every later one, into that block in place. That is
+        // the reference's in-place lazy union with bitsetconversion (LAZY_OR_BITSET_CONVERSION is true): an array-merge arm
+        // that kept small accumulators as arrays rewrote the whole accumulator on every fold — O(K·n) per chunk — and
+        // measured 2.4x the reference on a 16-way union of 32-element operands.
+        if ( left_container.holds_array() && !right_container.holds_run() ) {
+            // std::as_const avoids an unneeded write-barrier clone under a
+            // refcounted CowPolicy: left_container is about to be wholly
+            // replaced below, so any clone the mutable as_array() would
+            // trigger is discarded immediately.
+            auto const values{ std::as_const( left_container ).as_array().values };
+            left_container = detail::bitset_handle_from_sorted_values<layout_type, CowPolicy>( { values.data(), values.size() } );
+            continue;
         }
         // Run-typed operand (no SIMD in-place form): materialized combine into the slot, which reads the
         // exact count of a bitset it meets.
