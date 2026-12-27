@@ -382,6 +382,19 @@ TEST( ImageContents, FrozenPayloadCountAboveItsBytesIsRefused ) {
     EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
 }
 
+// The kinds are 1 to 3; the reader looks the limits of a kind up in a table
+TEST( FrozenImageLimits, AnUnknownKindOfContainerIsRefused ) {
+    using Bitmap = bitmap_of<std::uint32_t>;
+    Bitmap few;
+    few.add_closed_range( 0, 9 );
+    frozen_image<Bitmap> const image{ few };
+    ASSERT_TRUE( image.view() );
+    for ( unsigned const kind : { 0U, 4U, 5U, 255U } ) {
+        image.entry( 0 ).container_kind = static_cast<std::uint8_t>( kind );
+        EXPECT_FALSE( image.view() ) << kind;
+    }
+}
+
 TEST( ImageContents, FrozenHeaderCountThatIsNotTheSumIsRefused ) {
     auto i{ three_chunks() };
     poke<std::uint64_t>( i, 16, 999 );

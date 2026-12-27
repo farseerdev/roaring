@@ -2107,17 +2107,33 @@ private:
     // Whether an index entry describes a payload a container can have: aligned for its elements, with the bytes for its count,
     // and of a count that is possible. A bitset is a whole block of words, and a chunk holds fewer runs than values, so that a
     // run count fits 16 bits. validate() compares the counts with the cardinality.
+    // Opening an image runs this for every chunk: the limits come from a table, not from a branch per kind.
     [[nodiscard]] static constexpr bool frozen_payload_is_legal( frozen_chunk_index const & entry ) noexcept {
         using run = typename run_container_type::run;
-        std::size_t const at   { entry.payload_offset };
-        std::size_t const bytes{ entry.payload_bytes };
-        std::size_t const count{ entry.payload_count };
-        switch ( static_cast<frozen_container_kind>( entry.container_kind ) ) {
-            case frozen_container_kind::array : return at % alignof( low_type      ) == 0 && bytes == count * sizeof( low_type );
-            case frozen_container_kind::run   : return at % alignof( run           ) == 0 && bytes == count * sizeof( run ) && count < layout_type::low_domain_size;
-            case frozen_container_kind::bitset: return at % alignof( std::uint64_t ) == 0 && bytes == count * sizeof( std::uint64_t ) && count == layout_type::word_count;
+        struct limits {
+            std::uint32_t alignment_mask;
+            std::uint32_t element_size_log2;
+            std::uint32_t least_count;
+            std::uint32_t count_range;   // the largest count minus the least one
+        };
+        static_assert( std::has_single_bit( sizeof( low_type ) ) && std::has_single_bit( sizeof( run ) ) );
+        static_assert( static_cast<unsigned>( frozen_container_kind::array  ) == 1U );
+        static_assert( static_cast<unsigned>( frozen_container_kind::run    ) == 2U );
+        static_assert( static_cast<unsigned>( frozen_container_kind::bitset ) == 3U );
+        static constexpr limits by_kind[]{
+            { alignof( low_type      ) - 1U, std::countr_zero( sizeof( low_type      ) ), 0U, std::numeric_limits<std::uint32_t>::max() },
+            { alignof( run           ) - 1U, std::countr_zero( sizeof( run           ) ), 0U, static_cast<std::uint32_t>( layout_type::low_domain_size - 1U ) },
+            { alignof( std::uint64_t ) - 1U, std::countr_zero( sizeof( std::uint64_t ) ), static_cast<std::uint32_t>( layout_type::word_count ), 0U },
+        };
+        auto const kind{ static_cast<std::uint32_t>( entry.container_kind ) - 1U };
+        if ( kind >= std::size( by_kind ) ) {
+            return false;
         }
-        return false;
+        auto const & limit{ by_kind[ kind ] };
+        auto const expected_bytes{ std::uint64_t{ entry.payload_count } << limit.element_size_log2 };
+        auto const mismatch      { ( entry.payload_offset & limit.alignment_mask ) | ( entry.payload_bytes ^ expected_bytes ) };
+        // a count below the least one wraps round to a large number
+        return ( mismatch == 0U ) & ( entry.payload_count - limit.least_count <= limit.count_range );
     }
 
     // ---- portable (standard Roaring) format helpers; defined in serialization.hpp ----
