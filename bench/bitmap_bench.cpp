@@ -29,6 +29,11 @@
 #include <tuple>
 #include <vector>
 
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
 #if defined(__linux__)
 #include <linux/perf_event.h>
 #include <sys/mman.h>
@@ -12596,6 +12601,9 @@ int main(int argc, char *argv[]) {
     // --print-plan: print the execution plan (group, round, position, entry, reps in the slice) and run nothing.
     bool plan_only = false;
     std::string dump_path;
+    // --cells-from-stdin: each line is an entry name, run as --exact --filter would, in a fork of this process. Registering
+    // the entries takes about a second, far longer than timing one of them; here it happens once for all the lines.
+    bool cells_from_stdin = false;
     run_options opts;
 
     auto const fail = [](char const *const what, std::string const &value) {
@@ -12622,6 +12630,8 @@ int main(int argc, char *argv[]) {
             list_only = true;
         } else if (arg == "--exact") {
             exact = true;
+        } else if (arg == "--cells-from-stdin") {
+            cells_from_stdin = true;
         } else if (arg == "--aa") {
             opts.aa = true;
         } else if (arg == "--counters") {
@@ -12672,6 +12682,32 @@ int main(int argc, char *argv[]) {
             printf("  %s\n", e.name.c_str());
         }
         return 0;
+    }
+    if (cells_from_stdin) {
+#if defined(__unix__) || defined(__APPLE__)
+        bool child = false;
+        for (char line[1024]; !child && std::fgets(line, sizeof(line), stdin) != nullptr;) {
+            line[std::strcspn(line, "\r\n")] = '\0';
+            std::fflush(nullptr);
+            auto const pid = fork();
+            if (pid < 0) { return fail("--cells-from-stdin (cannot fork for)", line); }
+            if (pid == 0) {
+                child  = true;
+                filter = line;
+                exact  = true;
+                // leave without the destructors of all the registered entries
+                std::atexit([] { std::fflush(nullptr); std::_Exit(0); });
+            } else {
+                int status = 0;
+                waitpid(pid, &status, 0);
+                printf("# end\t%s\t%d\n", line, status);
+                std::fflush(stdout);
+            }
+        }
+        if (!child) { return 0; }
+#else
+        return fail("--cells-from-stdin (needs fork)", "");
+#endif
     }
     if (exact && filter.empty()) { return fail("--exact (needs --filter <entry name>)", filter); }
 
