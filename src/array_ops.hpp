@@ -194,8 +194,7 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
 
     // Keep (compact + store) the lanes of `va_raw` whose bit in `keep` is set.
     auto const compact_store{ [ & ]( __m128i const va_raw, unsigned const keep ) {
-        __m128i const ctrl{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( array_intersect_compact_table[ keep ].data() ) ) };
-        _mm_storeu_si128( reinterpret_cast<__m128i *>( out + count ), _mm_shuffle_epi8( va_raw, ctrl ) );
+        _mm_storeu_si128( reinterpret_cast<__m128i *>( out + count ), _mm_shuffle_epi8( va_raw, compact_control( keep ) ) );
         count += static_cast<std::size_t>( std::popcount( keep ) );
     } };
     auto const unmarked{ []( __m128i const found ) {
@@ -203,10 +202,36 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
     } };
 
     if ( ia < sta && ib < stb ) {
-        __m128i va{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( a + ia ) ) };
-        __m128i vb{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( b + ib ) ) };
         __m128i found{ _mm_setzero_si128() };
-        while ( true ) {
+        // The same steps in two shapes, because neither is good with both compilers: with GCC the first one is slower for
+        // two arrays of thousands of values that share half of them, and with clang the second one is slower for arrays
+        // that share few. Both have one loop with one way back to its top: clang aligns such a loop, and drops the
+        // alignment when several branches lead back.
+#if defined( __clang__ )
+        // B's block stays in registers while A moves on; the end of A is tested at the bottom.
+        __m128i vb{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( b + ib ) ) };
+        std::uint16_t bmax{ b[ ib + vl - 1 ] };
+        FRSR_ROARING_LOOP_ALIGN do {
+            __m128i const va{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( a + ia ) ) };
+            std::uint16_t const amax{ a[ ia + vl - 1 ] };
+            found = _mm_or_si128( found, _mm_cmpistrm( vb, va, flags ) );
+            if ( amax <= bmax ) {
+                compact_store( va, unmarked( found ) );
+                ia += vl;
+                found = _mm_setzero_si128();
+            }
+            if ( bmax <= amax ) {
+                ib += vl;
+                if ( ib == stb ) { break; }
+                vb   = _mm_lddqu_si128( reinterpret_cast<__m128i const *>( b + ib ) );
+                bmax = b[ ib + vl - 1 ];
+            }
+        } while ( ia != sta );
+#else
+        // A's block stays in a register while B moves on; the end of B is tested at the bottom.
+        __m128i va{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( a + ia ) ) };
+        do {
+            __m128i const vb{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( b + ib ) ) };
             found = _mm_or_si128( found, _mm_cmpistrm( vb, va, flags ) );
             std::uint16_t const amax{ a[ ia + vl - 1 ] };
             std::uint16_t const bmax{ b[ ib + vl - 1 ] };
@@ -217,20 +242,18 @@ inline constexpr std::size_t sse42_intersect_min_side{ 8 };
                 found = _mm_setzero_si128();
                 va = _mm_lddqu_si128( reinterpret_cast<__m128i const *>( a + ia ) );
             }
-            if ( bmax <= amax ) {
-                ib += vl;
-                if ( ib == stb ) { break; }
-                vb = _mm_lddqu_si128( reinterpret_cast<__m128i const *>( b + ib ) );
-            }
-        }
+            if ( bmax <= amax ) { ib += vl; }
+        } while ( ib != stb );
+#endif
         if ( ia < sta ) {
             // B's vector blocks ran out under the current A block: finish that block
             // against B's remainder, zero-padded, with the true length made explicit.
             alignas( 16 ) std::uint16_t tail[ vl ]{};
             std::memcpy( tail, b + ib, ( sb - ib ) * sizeof( *b ) );
-            vb = _mm_load_si128( reinterpret_cast<__m128i const *>( tail ) );
-            found = _mm_or_si128( found, _mm_cmpestrm( vb, static_cast<int>( sb - ib ), va, vl, flags ) );
-            compact_store( va, unmarked( found ) );
+            __m128i const va_last{ _mm_lddqu_si128( reinterpret_cast<__m128i const *>( a + ia ) ) };
+            __m128i const vb_last{ _mm_load_si128( reinterpret_cast<__m128i const *>( tail ) ) };
+            found = _mm_or_si128( found, _mm_cmpestrm( vb_last, static_cast<int>( sb - ib ), va_last, vl, flags ) );
+            compact_store( va_last, unmarked( found ) );
             ia += vl;
         }
     }
