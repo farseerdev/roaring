@@ -72,7 +72,11 @@ if(FRSR_ROARING_USE_PSI_BUILD)
     set(_frsr_psi_build ON)
 
     # A Clang link goes through lld; GCC's link-time optimization produces GCC's own IR, which lld cannot read.
-    if(APPLE OR CMAKE_SYSTEM_NAME MATCHES "Linux")
+    # macOS uses the system linker: with clang's -fsanitize=function (part of -fsanitize=undefined) lld's Mach-O port
+    # drops the exception handling data of functions, and an exception thrown through one of them ends the program.
+    if(APPLE)
+        set(PSI_USE_LINKER "default" CACHE STRING "Linker to use")
+    elseif(CMAKE_SYSTEM_NAME MATCHES "Linux")
         if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
             set(PSI_USE_LINKER "lld" CACHE STRING "Linker to use")
         elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
