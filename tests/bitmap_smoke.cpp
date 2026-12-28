@@ -2437,18 +2437,20 @@ Bitmap make_mixed_chunks( std::uint32_t const chunk_count ) {
     return result;
 }
 
-// Keys added one after another: a table of one chunk has room for that one, the second chunk brings room for four, and a
-// longer table grows to twice its room.
-TEST(FrsrRoaringSmoke, TableOfOneChunkHasNoSpareRoom) {
+// Keys added one after another: the first chunk brings room for four, and a longer table grows to twice its room.
+// shrink_to_fit() leaves room for the chunks there are.
+TEST(FrsrRoaringSmoke, TableMakesRoomForFourChunksThenDoubles) {
     using wide_enough = frsr::roaring::bitmap<std::uint32_t>;
     constexpr std::size_t entry_bytes{ 32 + sizeof( std::uint16_t ) }; // a container handle and a chunk key
     wide_enough bitmap;
     for ( std::uint32_t chunk{ 0 }; chunk < 40; ++chunk ) {
         ASSERT_TRUE( bitmap.add( chunk << 16U ) );
         auto const chunks{ std::size_t{ chunk } + 1 };
-        auto const room  { chunks == 1 ? 1 : std::max<std::size_t>( 4, std::bit_ceil( chunks ) ) };
+        auto const room  { std::max<std::size_t>( 4, std::bit_ceil( chunks ) ) };
         EXPECT_EQ( bitmap.byte_size(), room * entry_bytes + chunks * sizeof( std::uint16_t ) ) << chunks << " chunks";
     }
+    std::ignore = bitmap.shrink_to_fit();
+    EXPECT_EQ( bitmap.byte_size(), 40 * ( entry_bytes + sizeof( std::uint16_t ) ) );
 
     // An in-place union that builds a new table gives it room for the chunks of both operands.
     wide_enough few;

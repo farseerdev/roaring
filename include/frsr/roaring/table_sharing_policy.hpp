@@ -29,8 +29,8 @@ struct table_sharing_defaults {
     // A table whose block holds room for at most this many chunks carries no count and is never shared: a copy
     // copies it (0: every table that holds a chunk is shared). Sharing moves the cost of copying a table from the copy
     // to the first change, which then pays for a table of its own out of the line of the call that makes it; for a
-    // table of a few chunks that costs more than the copy. A table grown from empty has room for 1 chunk,
-    // then 4, 8, 16, ...; a copied one for as many as it holds.
+    // table of a few chunks that costs more than the copy. A table grown from empty has room for 4 chunks,
+    // then 8, 16, ...; a copied one for as many as it holds.
     static constexpr std::uint32_t small_table_capacity{ 4 };
 
     // `a |= b` on a shared table: true asks first whether b adds anything to a (b ⊆ a) and leaves the table shared

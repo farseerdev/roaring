@@ -53,8 +53,8 @@ using sharing_policy = fr::detail::table_sharing_policy;
 // The chunks of a table that is not small: the bitmaps of 32-bit keys these tests share hold at least this many.
 inline constexpr std::uint32_t shared_chunks{ sharing_policy::small_table_capacity + 4 };
 
-// The room a table that grows from empty makes for its first chunk.
-inline constexpr std::uint32_t first_capacity{ 1 };
+// The room a table that grows from empty makes for its first chunks.
+inline constexpr std::uint32_t first_capacity{ 4 };
 
 // Whether a copy of the bitmaps these tests build shares their table: a refcounted policy with sharing on, and a table
 // that is not small. A bitmap of 16-bit keys has one chunk, in a table with room for first_capacity of them.

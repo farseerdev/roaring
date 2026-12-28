@@ -668,14 +668,10 @@ private:
         size_ -= ( last - first );
     }
 
-    // The room a full table makes to hold `required` entries: none to spare for the first one, so that the table of a
-    // bitmap of one chunk takes 34 bytes and not the 136 of four; then room for four, and from there on twice what it
-    // had, 5/4 past 1024.
+    // The room a full table makes to hold `required` entries: room for four with the first one, and from there on twice
+    // what it had, 5/4 past 1024. shrink_to_fit() gives back what a table of fewer chunks does not use.
     // [croaring-ref] roaring_array.c extend_array: double while small, 5/4 past 1024.
     [[nodiscard]] index_type grown_capacity( index_type const required ) const noexcept {
-        if ( required == 1 ) {
-            return 1;
-        }
         return std::max( { required, capacity_ < 1024 ? capacity_ * 2 : capacity_ + capacity_ / 4, index_type{ 4 } } );
     }
     [[using gnu: cold, noinline]] void grow( index_type const required ) {
