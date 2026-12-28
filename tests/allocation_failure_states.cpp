@@ -187,6 +187,22 @@ TYPED_TEST( AllocationFailureStates, AClosedRangeIsAppliedToWholeContainers ) {
     self::check( scenarios );
 }
 
+TYPED_TEST( AllocationFailureStates, OneValueOpensARun ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self = TestFixture;
+    using all  = typename self::bitmaps;
+    using enum keeps;
+    auto const runs  { []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); b.target.optimize(); } };
+    auto const shared{ []( all & b ) { self::blocks( b.target, 0, 10, 100, 500 ); b.target.optimize(); b.first = b.target; } };
+    typename self::scenario const scenarios[]{
+        { "add, between two runs",                 runs  , []( all & b ) { std::ignore = b.target.add   ( 1'300 ); }, all_it_held       },
+        { "add, between two runs a copy shares",   shared, []( all & b ) { std::ignore = b.target.add   ( 1'300 ); }, all_it_held       },
+        { "remove, inside a run",                  runs  , []( all & b ) { std::ignore = b.target.remove( 1'050 ); }, only_what_it_held },
+        { "remove, inside a run a copy shares",    shared, []( all & b ) { std::ignore = b.target.remove( 1'050 ); }, only_what_it_held },
+    };
+    self::check( scenarios );
+}
+
 // An add or remove of a range that cannot allocate what its result needs leaves the bitmap as it was. The change of form
 // it makes on the side only saves space: when that allocation fails the call succeeds and the container keeps its form.
 TYPED_TEST( AllocationFailureStates, ARangeLeavesOutTheChangeOfFormItCannotAllocate ) {

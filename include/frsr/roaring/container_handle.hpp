@@ -1180,6 +1180,8 @@ public:
         handle_->set_count( n + 1U );
     }
 
+    void pop_back() noexcept { handle_->set_count( size() - 1U ); }
+
     // Grows with zero-fill (std::vector semantics for these POD payloads) or
     // shrinks by dropping the tail.
     void resize( std::uint32_t const n ) {
@@ -1779,11 +1781,8 @@ public:
         return cref{ *handle_ }.contains( value );
     }
 
-    [[nodiscard]] bool add( low_type const value ) {
-        auto const previous_size{ handle_->cardinality() };
-        add_closed_range( value, value );
-        return handle_->cardinality() != previous_size;
-    }
+    // One value: the run it joins is changed where it is, or the runs above it move by one place.
+    [[nodiscard]] bool add( low_type const value );
 
     // std::partition_point for a position expected near the front: probes at doubling distances from `first`
     // and bisects only the span the last probe bracketed, so the cost follows the distance moved rather than
@@ -1823,11 +1822,8 @@ public:
 #endif
     std::size_t add_sorted( std::span<low_type const> const sorted_values );
 
-    [[nodiscard]] bool remove( low_type const value ) {
-        auto const previous_size{ handle_->cardinality() };
-        remove_closed_range( value, value );
-        return handle_->cardinality() != previous_size;
-    }
+    // One value, in place as add() is.
+    [[nodiscard]] bool remove( low_type const value );
 
     void add_closed_range( low_type const begin, low_type const end );
 

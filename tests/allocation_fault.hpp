@@ -51,6 +51,16 @@ struct armed {
     ~armed() { period = 0; }
 };
 
+// The allocations the calling thread makes while `f` runs (the test binary's operator new counts them while a
+// thread is armed; without it, the answer is always 0 and the checks that use it are void).
+template <typename F>
+[[nodiscard]] std::uint32_t allocations_during( F && f ) {
+    armed const armed{ 0x7fff'ffffU };
+    auto const before{ counter };
+    f();
+    return counter - before;
+}
+
 } // namespace frsr::roaring::kernel_test::alloc_fault
 
 #define FRSR_TESTS_NEED_FAILING_ALLOCATIONS() \

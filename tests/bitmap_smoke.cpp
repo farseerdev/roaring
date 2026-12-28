@@ -1836,16 +1836,7 @@ template <typename Bitmap>
     return touched;
 }
 
-// The allocations the calling thread makes while `f` runs (the test binary's operator new counts them while a
-// thread is armed; without it, the answer is always 0 and the checks that use it are void).
-template <typename F>
-[[nodiscard]] std::uint32_t allocations_during( F && f ) {
-    namespace fault = frsr::roaring::kernel_test::alloc_fault;
-    fault::armed const armed{ 0x7fff'ffffU };
-    auto const before{ fault::counter };
-    f();
-    return fault::counter - before;
-}
+using frsr::roaring::kernel_test::alloc_fault::allocations_during;
 
 // chunk 0: run array, 1: run bitset, 2: scattered array, 3: short-run array (runs of 64), 4: scattered bitset,
 // 5: run array

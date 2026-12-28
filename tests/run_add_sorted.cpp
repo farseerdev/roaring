@@ -1,8 +1,10 @@
 // run_ref::add_sorted - the group insert of a sorted, duplicate-free batch into a run container -
 // against a std::set oracle, under every copy-on-write policy (and with or without the small-payload
 // optimization, per the build). Contents, cardinality, endpoints and the run normal form (sorted,
-// non-adjacent, non-overlapping) are all checked after each batch.
+// non-adjacent, non-overlapping) are all checked after each batch. The calls that add or remove one value or one range
+// are checked the same way at the end of the file.
 
+#include "allocation_fault.hpp"
 #include "bitmap_definitions.hpp"
 #include <frsr/roaring/container_handle.hpp>
 
@@ -276,5 +278,150 @@ TYPED_TEST( RunAddSorted, MergingIntoABorrowedPayloadLeavesTheMasterAlone ) {
     EXPECT_FALSE( alias.shares_payload_with( master ) );
 }
 
+// add() and remove() of one value, which edit the run list in place, and of a closed range.
+template <typename CowPolicy>
+class RunEdit : public RunAddSorted<CowPolicy> {
+protected:
+    using handle_t = typename RunAddSorted<CowPolicy>::handle_t;
+
+    static bool add( handle_t & handle, low_type const value ) {
+        auto oracle{ RunEdit::contents_of( handle ) };
+        auto const expected{ oracle.insert( value ).second };
+        auto const added{ handle.as_run().add( value ) };
+        EXPECT_EQ( added, expected ) << "add " << value;
+        RunEdit::check( handle, oracle );
+        return added;
+    }
+    static bool remove( handle_t & handle, low_type const value ) {
+        auto oracle{ RunEdit::contents_of( handle ) };
+        auto const expected{ oracle.erase( value ) != 0 };
+        auto const removed{ handle.as_run().remove( value ) };
+        EXPECT_EQ( removed, expected ) << "remove " << value;
+        RunEdit::check( handle, oracle );
+        return removed;
+    }
+    static void add_range( handle_t & handle, low_type const begin, low_type const end ) {
+        auto oracle{ RunEdit::contents_of( handle ) };
+        for ( std::uint32_t value{ begin }; value <= end; ++value ) { oracle.insert( static_cast<low_type>( value ) ); }
+        handle.as_run().add_closed_range( begin, end );
+        RunEdit::check( handle, oracle );
+    }
+    static void remove_range( handle_t & handle, low_type const begin, low_type const end ) {
+        auto oracle{ RunEdit::contents_of( handle ) };
+        if ( begin <= end ) { oracle.erase( oracle.lower_bound( begin ), oracle.upper_bound( end ) ); }
+        handle.as_run().remove_closed_range( begin, end );
+        RunEdit::check( handle, oracle );
+    }
+};
+TYPED_TEST_SUITE( RunEdit, all_policies );
+
+TYPED_TEST( RunEdit, OneValue ) {
+    auto handle{ TestFixture::make( { { 10, 20 }, { 22, 30 }, { 40, 40 }, { 60, 70 } } ) };
+    EXPECT_FALSE( TestFixture::add   ( handle, 15 ) );   // held: inside a run, and at both of its ends
+    EXPECT_FALSE( TestFixture::add   ( handle, 10 ) );
+    EXPECT_FALSE( TestFixture::add   ( handle, 20 ) );
+    EXPECT_FALSE( TestFixture::remove( handle,  5 ) );   // not held: below, between and above the runs
+    EXPECT_FALSE( TestFixture::remove( handle, 21 ) );
+    EXPECT_FALSE( TestFixture::remove( handle, 90 ) );
+    EXPECT_EQ( handle.count(), 4U );
+    EXPECT_TRUE( TestFixture::add   ( handle, 21 ) ); EXPECT_EQ( handle.count(), 3U );   // joins two runs
+    EXPECT_TRUE( TestFixture::add   ( handle, 31 ) ); EXPECT_EQ( handle.count(), 3U );   // joins the run below
+    EXPECT_TRUE( TestFixture::add   ( handle, 59 ) ); EXPECT_EQ( handle.count(), 3U );   // joins the run above
+    EXPECT_TRUE( TestFixture::add   ( handle, 50 ) ); EXPECT_EQ( handle.count(), 4U );   // a run of its own
+    EXPECT_TRUE( TestFixture::remove( handle, 25 ) ); EXPECT_EQ( handle.count(), 5U );   // splits a run
+    EXPECT_TRUE( TestFixture::remove( handle, 10 ) ); EXPECT_EQ( handle.count(), 5U );   // the first value of a run
+    EXPECT_TRUE( TestFixture::remove( handle, 70 ) ); EXPECT_EQ( handle.count(), 5U );   // the last value of a run
+    EXPECT_TRUE( TestFixture::remove( handle, 40 ) ); EXPECT_EQ( handle.count(), 4U );   // a whole run
+}
+
+TYPED_TEST( RunEdit, TheEndsOfTheDomain ) {
+    auto handle{ TestFixture::make( { { 0, 65'535 } } ) };
+    EXPECT_FALSE( TestFixture::add   ( handle, 0      ) );
+    EXPECT_FALSE( TestFixture::add   ( handle, 65'535 ) );
+    EXPECT_TRUE ( TestFixture::remove( handle, 0      ) );
+    EXPECT_TRUE ( TestFixture::remove( handle, 65'535 ) );
+    EXPECT_FALSE( TestFixture::remove( handle, 65'535 ) );
+    EXPECT_EQ( handle.count(), 1U );
+    EXPECT_TRUE ( TestFixture::add   ( handle, 65'535 ) );
+    EXPECT_TRUE ( TestFixture::add   ( handle, 0      ) );
+    EXPECT_EQ( handle.count(), 1U );
+    TestFixture::remove_range( handle, 0, 65'535 );
+    EXPECT_EQ( handle.count(), 0U );
+    EXPECT_FALSE( TestFixture::remove( handle, 3 ) );
+    EXPECT_TRUE ( TestFixture::add   ( handle, 65'535 ) );
+    TestFixture::add_range( handle, 0, 65'535 );
+    EXPECT_EQ( handle.count(), 1U );
+}
+
+TYPED_TEST( RunEdit, OneValueAllocatesNothingWhileThereIsRoom ) {
+    auto handle{ TestFixture::make( { { 10, 20 }, { 40, 50 }, { 60, 70 } } ) };
+    handle.as_run().runs.reserve( 40 );
+    auto changed{ 0U };
+    auto const allocations{ kernel_test::alloc_fault::allocations_during( [ & ] {
+        auto runs{ handle.as_run() };
+        changed += runs.add   (  30 );
+        changed += runs.remove(  45 );
+        changed += runs.add   (  45 );
+        changed += runs.remove(  30 );
+        changed += runs.add   (  15 );
+        changed += runs.remove( 100 );
+    } ) };
+    EXPECT_EQ( changed, 4U );
+    EXPECT_EQ( allocations, 0U );
+}
+
+TYPED_TEST( RunEdit, OfACopyLeavesTheOriginalAlone ) {
+    ranges_t ranges;
+    for ( low_type begin{ 100 }; ranges.size() < 40; begin += 50 ) { ranges.emplace_back( begin, static_cast<low_type>( begin + 20 ) ); }
+    auto const original{ TestFixture::make( ranges ) };
+    auto const before  { TestFixture::contents_of( original ) };
+    auto split{ original }; TestFixture::remove( split, 110 );
+    auto apart{ original }; TestFixture::add   ( apart, 130 );
+    auto alias{ TestFixture::handle_t::make_borrowed_alias( original ) }; TestFixture::remove( alias, 110 );
+    TestFixture::check( original, before );
+}
+
+TYPED_TEST( RunEdit, MatchesTheOracleOnRandomEdits ) {
+    std::mt19937 rng{ 0xED17 };
+    for ( std::uint32_t const universe : { 12U, 60U, 700U, 65'536U } ) {
+        // At the bottom of the domain, and at its top.
+        for ( std::uint32_t const offset : { 0U, 65'536U - universe } ) {
+            auto handle{ TestFixture::make( {} ) };
+            auto const draw{ [ & ] { return static_cast<low_type>( offset + rng() % universe ); } };
+            for ( int step{ 0 }; step < 600; ++step ) {
+                auto const value{ draw() };
+                auto const other{ rng() % 8 == 0 ? draw() : static_cast<low_type>( std::min<std::uint32_t>( 65'535U, value + rng() % 9 ) ) };   // now and then below `value`
+                switch ( rng() % 6 ) {
+                    case 0: case 1: TestFixture::add         ( handle, value        ); break;
+                    case 2: case 3: TestFixture::remove      ( handle, value        ); break;
+                    case 4        : TestFixture::add_range   ( handle, value, other ); break;
+                    default       : TestFixture::remove_range( handle, value, other ); break;
+                }
+                if ( ::testing::Test::HasFailure() ) { FAIL() << "universe " << universe << " offset " << offset << " step " << step; }
+            }
+        }
+    }
+}
+
+// The container that owns its list of runs ends up with the same runs as one behind a handle.
+TEST( RunContainerEdit, OneValueGivesTheRunsOfAHandle ) {
+    std::mt19937 rng{ 0xED18 };
+    for ( std::uint32_t const universe : { 12U, 700U } ) {
+        // At the bottom of the domain, and at its top.
+        for ( std::uint32_t const offset : { 0U, 65'536U - universe } ) {
+            frsr::roaring::run_container<std::uint32_t> standalone;
+            auto handle{ container_handle<layout>::make_run() };
+            for ( int step{ 0 }; step < 3'000; ++step ) {
+                auto const value{ static_cast<low_type>( offset + rng() % universe ) };
+                // More adds than removals at first, then the other way round.
+                if ( rng() % 4 < ( step < 1'500 ? 3U : 1U ) ) { ASSERT_EQ( standalone.add   ( value ), handle.as_run().add   ( value ) ) << step; }
+                else                                          { ASSERT_EQ( standalone.remove( value ), handle.as_run().remove( value ) ) << step; }
+                auto const runs{ std::as_const( handle ).as_run().runs };
+                ASSERT_TRUE( std::ranges::equal( standalone.runs, runs, []( auto const & a, auto const & b ) { return a.begin == b.begin && a.end == b.end; } ) ) << step;
+                ASSERT_EQ( standalone.size(), handle.cardinality() ) << step;
+            }
+        }
+    }
+}
 
 } // namespace

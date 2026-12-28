@@ -145,9 +145,8 @@ template <typename Layout, typename CowPolicy>
     low_type constexpr max{ Layout::low_mask };
     if ( container.kind() == container_kind::run ) {
         auto const runs{ container.as_run().runs };
-        auto const count{ static_cast<std::int32_t>( runs.size() ) };
-        auto const found{ interleaved_binary_search( runs.data(), count, value ) };
-        auto const next { found >= 0 ? found + 1 : -found - 1 };   // the first run that begins above the value
+        auto const count{ runs.size() };
+        auto const next { runs_beginning_up_to( runs.data(), count, value ) };
         if ( next != 0 && value <= runs[ next - 1 ].end ) { return { runs[ next - 1 ].begin, runs[ next - 1 ].end, true }; }
         return {
             next == 0     ? low_type{ 0 } : static_cast<low_type>( runs[ next - 1 ].end + 1 ),

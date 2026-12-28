@@ -9,6 +9,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -84,6 +85,78 @@ template <lookup_order order, std::unsigned_integral LowType>
     return value <= runs[ static_cast<std::uint32_t>( index ) ].end;
 }
 
+// How many of the `count` runs begin at or before `value`: the index of the first one that begins above it.
+template <std::unsigned_integral LowType>
+[[nodiscard]] inline std::uint32_t runs_beginning_up_to( run<LowType> const * const runs, std::uint32_t const count, LowType const value ) noexcept {
+    auto const found{ interleaved_binary_search( runs, static_cast<std::int32_t>( count ), value ) };
+    return static_cast<std::uint32_t>( found >= 0 ? found + 1 : -found - 1 );
+}
+
+// The runs from `at` on move by one place: up, with `run` in the place they leave, or down, over the run at `at`.
+template <typename Runs>
+inline void insert_run( Runs & runs, std::uint32_t const at, typename Runs::value_type const run ) {
+    auto const above{ static_cast<std::uint32_t>( runs.size() ) - at };
+    runs.push_back( run );
+    auto * const place{ runs.data() + at };
+    std::memmove( place + 1, place, std::size_t{ above } * sizeof( run ) );
+    *place = run;
+}
+template <typename Runs>
+inline void erase_run( Runs & runs, std::uint32_t const at ) noexcept {
+    auto   const above{ static_cast<std::uint32_t>( runs.size() ) - at - 1U };
+    auto * const place{ runs.data() + at };
+    std::memmove( place, place + 1, std::size_t{ above } * sizeof( *place ) );
+    runs.pop_back();
+}
+
+// One value added to a sorted list of runs: a vector of them, or the payload of a container. The run it joins is changed
+// where it is, or the runs above it move by one place; a list that must grow does so before anything changes. Whether
+// the list lacked the value; the caller keeps the count of the values.
+// [croaring-ref] deps/croaring/src/containers/run.c:run_container_add
+template <typename Runs, std::unsigned_integral LowType>
+[[ nodiscard, gnu::always_inline ]] inline bool add_to_runs( Runs & runs, LowType const value ) {
+    auto * const list { runs.data() };
+    auto   const count{ static_cast<std::uint32_t>( runs.size() ) };
+    auto   const next { runs_beginning_up_to( list, count, value ) };
+    if ( next != 0 && value <= list[ next - 1U ].end ) {
+        return false;
+    }
+    auto const joins_below{ next != 0     && std::size_t{ list[ next - 1U ].end } + 1U == value };
+    auto const joins_above{ next != count && std::size_t{ value } + 1U == list[ next ].begin    };
+    if ( joins_below && joins_above ) {
+        list[ next - 1U ].end = list[ next ].end;
+        erase_run( runs, next );
+    } else if ( joins_below ) {
+        list[ next - 1U ].end = value;
+    } else if ( joins_above ) {
+        list[ next ].begin = value;
+    } else {
+        insert_run( runs, next, { value, value } );
+    }
+    return true;
+}
+
+// One value taken out of a list of runs, in place as add_to_runs() is. Whether the list held it.
+// [croaring-ref] deps/croaring/include/roaring/containers/run.h:run_container_remove
+template <typename Runs, std::unsigned_integral LowType>
+[[ nodiscard, gnu::always_inline ]] inline bool remove_from_runs( Runs & runs, LowType const value ) {
+    auto * const list{ runs.data() };
+    auto   const next{ runs_beginning_up_to( list, static_cast<std::uint32_t>( runs.size() ), value ) };
+    if ( next == 0 || value > list[ next - 1U ].end ) {
+        return false;
+    }
+    auto const [ begin, end ]{ list[ next - 1U ] };
+    if ( begin == end ) {
+        erase_run( runs, next - 1U );
+    } else if ( value == begin ) {
+        list[ next - 1U ].begin = static_cast<LowType>( value + 1U );
+    } else {
+        if ( value != end ) { insert_run( runs, next, { static_cast<LowType>( value + 1U ), end } ); }
+        runs[ next - 1U ].end = static_cast<LowType>( value - 1U );
+    }
+    return true;
+}
+
 } // namespace detail
 
 template <std::unsigned_integral Key>
@@ -103,15 +176,15 @@ struct run_container {
     }
 
     [[nodiscard]] bool add( low_type const value ) {
-        auto const previous_size{ cardinality };
-        add_closed_range( value, value );
-        return cardinality != previous_size;
+        auto const added{ detail::add_to_runs( runs, value ) };
+        cardinality += added;
+        return added;
     }
 
     [[nodiscard]] bool remove( low_type const value ) {
-        auto const previous_size{ cardinality };
-        remove_closed_range( value, value );
-        return cardinality != previous_size;
+        auto const removed{ detail::remove_from_runs( runs, value ) };
+        cardinality -= removed;
+        return removed;
     }
 
     void add_closed_range( low_type const begin, low_type const end ) {
