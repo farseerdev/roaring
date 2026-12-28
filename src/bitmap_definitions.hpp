@@ -1571,7 +1571,7 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
             ++pos1;  // this-only key: already in place, no move
             continue;
         }
-        if ( right_key < left_key ) {  // other-only key: splice a copy in (rare on the leading edge)
+        if ( right_key < left_key ) [[unlikely]] {  // other-only key: splice a copy in (rare on the leading edge)
             if ( detail::container_size( rhs.slot( pos2 ) ) != 0 ) {
                 pos1 = chunks_.insert( pos1, right_key, rhs.slot( pos2 ) );
                 ++pos1;
