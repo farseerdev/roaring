@@ -62,8 +62,9 @@ jobs:
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: off, mimalloc: on }
           - { compiler: gcc-15,   sbo: on,  mode: compiled, sharing: off, mimalloc: on }
           - { compiler: clang-22, sbo: on,  mode: compiled, sharing: off, mimalloc: on, plain: on }
-          - { compiler: clang-22, sbo: on,  mode: compiled, sharing: every-table }
-          - { compiler: gcc-15,   sbo: off, mode: compiled, sharing: every-table }
+          # without link-time optimization, with which these take about twice as long to build; the jobs above cover it
+          - { compiler: clang-22, sbo: on,  mode: no-lto,   sharing: every-table }
+          - { compiler: gcc-15,   sbo: off, mode: no-lto,   sharing: every-table }
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: off, checks: asan+ubsan }
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: off, checks: no-avx512 }
           - { compiler: clang-22, sbo: off, mode: compiled, sharing: off, checks: terminating }
@@ -177,7 +178,8 @@ jobs:
           esac
           build_type=Release
           case "${{ matrix.checks }}" in
-            asan+ubsan)  flags="$flags -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"; build_type=Debug ;;
+            # optimized: a Debug build of psi.build ends in -O0 whatever the flags say, and the tests then take hours
+            asan+ubsan)  flags="$flags -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"; build_type=DevRelease; mode_args="$mode_args -DFRSR_ROARING_NO_LTO=ON" ;;
             no-avx512)   flags="$flags -DFRSR_ROARING_X86_V4=0" ;;
             terminating) mode_args="$mode_args -DPSI_MALLOC_OVERCOMMIT_POLICY=Full" ;;
             bulk-contexts) mode_args="$mode_args -DFRSR_ROARING_CHECK_BULK_CONTEXTS=ON" ;;
@@ -203,17 +205,19 @@ jobs:
           # the tests replace the global operator new and delete
           ASAN_OPTIONS: alloc_dealloc_mismatch=0:detect_leaks=1
           UBSAN_OPTIONS: print_stacktrace=1
+        # each test program is split over the CPUs
         run: |
-          if [ "${{ matrix.checks }}" = asan+ubsan ]; then   # slow: the tests are split over the CPUs
+          run() {
             export GTEST_TOTAL_SHARDS=$(nproc)
             pids=""
             for i in $(seq 0 $((GTEST_TOTAL_SHARDS - 1))); do
-              GTEST_SHARD_INDEX=$i ./frsr_roaring_tests --gtest_brief=1 & pids="$pids $!"
+              GTEST_SHARD_INDEX=$i "./$1" --gtest_brief=1 & pids="$pids $!"
             done
             for pid in $pids; do wait "$pid"; done
-            exit 0
-          fi
-          ./frsr_roaring_tests --gtest_brief=1
-          ./frsr_roaring_consumer_tests --gtest_brief=1
-          ./frsr_roaring_croaring_crosscheck --gtest_brief=1
+            unset GTEST_TOTAL_SHARDS
+          }
+          run frsr_roaring_tests
+          if [ "${{ matrix.checks }}" = asan+ubsan ]; then exit 0; fi   # only the main test program is built
+          run frsr_roaring_consumer_tests
+          run frsr_roaring_croaring_crosscheck
           ctest -R frsr_roaring_mismatch --output-on-failure --no-tests=error
