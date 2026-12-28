@@ -140,8 +140,10 @@ std::size_t bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_ser
         assert( container.cardinality() != 0 );
         auto const [alignment, payload_size] = frozen_payload_layout( container );
         auto const aligned_offset{ align_up( payload_offset, alignment ) };
-        std::memset( data + payload_offset, 0, aligned_offset - payload_offset );
-        payload_offset = aligned_offset;
+        if ( aligned_offset != payload_offset ) {   // rare: only a bitset after an array or a run can need padding
+            std::memset( data + payload_offset, 0, aligned_offset - payload_offset );
+            payload_offset = aligned_offset;
+        }
 
         frozen_container_kind kind;
         std::uint32_t payload_count;
