@@ -198,7 +198,7 @@ void contains_in_all_states_case( kinds const k, std::size_t const chunks, typen
         auto shuffled{ values };
         std::ranges::shuffle( shuffled, rng );
         Bitmap bm;
-        for ( auto const v : shuffled ) { (void)bm.add( v ); }
+        add_one_by_one( bm, std::span<key_type const>{ shuffled } );
         ASSERT_TRUE( matches( bm, values ) );
         expect_contains_everything( bm, p, rng );
         {
@@ -246,7 +246,7 @@ void contains_in_all_states_case( kinds const k, std::size_t const chunks, typen
         bm.add_many( values );
         std::vector<key_type> doomed, kept;
         for ( auto const v : values ) { ( ( ( v / stride ) % 3 == 1 ) ? doomed : kept ).push_back( v ); }
-        for ( auto const v : doomed ) { (void)bm.remove( v ); }
+        remove_one_by_one( bm, std::span<key_type const>{ doomed } );
         ASSERT_TRUE( matches( bm, kept ) );
         auto const after{ make_probes<key_type>( kept, stride, rng ) };
         expect_contains_everything( bm, after, rng );

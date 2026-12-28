@@ -74,7 +74,7 @@ template <typename Bitmap>
             auto shuffled{ values };
             std::ranges::shuffle( shuffled, rng );
             Bitmap bm;
-            for ( auto const v : shuffled ) { (void)bm.add( v ); }
+            add_one_by_one( bm, std::span<key_type const>{ shuffled } );
             return bm;
         }
         case build_path::reverse_add_many: {

@@ -43,6 +43,29 @@ inline constexpr std::array all_patterns{
     return "?";
 }
 
+// The build that tests table sharing copies the whole chunk table at every mutating call, so a long loop of single
+// calls over a bitmap of many chunks takes minutes there. That build makes only the last of them one by one, enough to
+// still reach many chunks, and the others as one batch before them. Every other build makes all of them one by one.
+#if FRSR_ROARING_TEST_SHARE_EVERY_TABLE
+inline constexpr std::size_t single_calls_at_most{ 20'000 };
+#else
+inline constexpr std::size_t single_calls_at_most{ static_cast<std::size_t>( -1 ) };
+#endif
+
+template <typename Bitmap>
+void add_one_by_one( Bitmap & bm, std::span<typename Bitmap::key_type const> const values ) {
+    auto const batched{ values.size() - std::min( values.size(), single_calls_at_most ) };
+    if ( batched != 0 ) { bm.add_many_unsorted( values.first( batched ) ); }
+    for ( auto const v : values.subspan( batched ) ) { (void)bm.add( v ); }
+}
+
+template <typename Bitmap>
+void remove_one_by_one( Bitmap & bm, std::span<typename Bitmap::key_type const> const values ) {
+    auto const batched{ values.size() - std::min( values.size(), single_calls_at_most ) };
+    if ( batched != 0 ) { bm.remove_many_unsorted( values.first( batched ) ); }
+    for ( auto const v : values.subspan( batched ) ) { (void)bm.remove( v ); }
+}
+
 // `n` distinct values of [0, 65536), sorted. Requires n <= 4096 for the structured
 // patterns (the array-container regime they model).
 [[nodiscard]] inline std::vector<std::uint16_t> make_pattern( pattern const p, std::size_t n, std::mt19937_64 & rng ) {
