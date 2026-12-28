@@ -128,36 +128,38 @@ public:
         return cursor{ static_cast<index_type>( position - first ) };
     }
 
-    // The entry holding `key` (end() if there is none). A probe in the final chunk, the usual shape for a
-    // dense set or a miss just past the end, is answered by one compare of the last key, as the reference
-    // does, unless the table is so short that a probe spread over its chunks lands in the final one often
-    // enough for that branch to be mispredicted (up to four chunks). A table of one or two chunks is
-    // answered by the halving, unrolled. Up to 16 chunks the keys are compared in one vector (no branch,
-    // whatever the probe); a target without the vector compare takes a table of four chunks through the
-    // unrolled halving of find_in_four(). A larger table up to two cache lines of keys is searched by
-    // the halving (its keys are in cache after the first probe, so nothing is prefetched), and a still
-    // larger one by the prefetching lower bound. A pure read. Always inlined: a call would cost about what
-    // the vector compare does.
+    // The entry holding `key` (end() if there is none). The table sizes are told apart from the short end, because a lookup in
+    // a short table costs mostly its taken branches.
+    // - One or two chunks: the halving, unrolled.
+    // - From five chunks on, a probe in the final chunk, the usual shape for a dense set or a miss just past the end, is
+    //   answered by one compare of the last key, as the reference does. In a shorter table a probe spread over its chunks
+    //   lands in the final one often enough for that branch to be mispredicted.
+    // - Up to 16 chunks: 16-bit keys are compared in one vector. A target without the vector compare takes a table of four
+    //   chunks through the unrolled halving of find_in_four() and the others through the loop.
+    // - Up to two cache lines of keys: the halving (the keys are in cache after the first probe, so nothing is prefetched).
+    // - Longer: the prefetching lower bound.
+    // The compare of the last key is written once for each of the two larger size classes: shared between them, it makes a
+    // miss in a table of 5 to 16 chunks slower with GCC.
+    // A pure read. Always inlined: a call would cost about what the vector compare does.
     [[nodiscard]] [[gnu::always_inline]] cursor find( chunk_type const key ) const noexcept {
-        if ( size_ > window_max_keys ) {
-            if ( keys_[ size_ - 1 ] == key ) { return last(); }
-            if ( std::size_t{ size_ } * sizeof( chunk_type ) > resident_keys_bytes ) {
-                auto const at{ lower_bound( key ) };
-                return ( at == end() || keys_[ at.index_ ] != key ) ? end() : at;
-            }
-        } else if ( size_ < window_min_keys ) {
+        if ( size_ < window_min_keys ) {
             if ( size_ == 0 ) { return end(); }
-            // One or two keys: the halving, unrolled.
             if ( size_ == 1 ) { return keys_[ 0 ] == key ? cursor{ 0 } : end(); }
             auto const base{ select_unpredictable( keys_[ 1 ] <= key, index_type{ 1 }, index_type{ 0 } ) };
             return keys_[ base ] == key ? cursor{ base } : end();
-        } else {
+        } else if ( size_ <= window_max_keys ) {
             if ( size_ >= shortcut_min_chunks && keys_[ size_ - 1 ] == key ) { return last(); }
 #if FRSR_ROARING_NODE_SCAN_AVX2
             if constexpr ( sizeof( chunk_type ) == sizeof( std::uint16_t ) ) { return find_in_window( key ); }
 #else
             if ( size_ == 4 ) { return find_in_four( key ); }
 #endif
+        } else {
+            if ( keys_[ size_ - 1 ] == key ) { return last(); }
+            if ( std::size_t{ size_ } * sizeof( chunk_type ) > resident_keys_bytes ) {
+                auto const at{ lower_bound( key ) };
+                return ( at == end() || keys_[ at.index_ ] != key ) ? end() : at;
+            }
         }
         // The halving ends on the last key not above `key`, which either is `key` or no key is.
         // The key as a whole register: left to the compiler, the extraction of the key from the probe is moved to each
