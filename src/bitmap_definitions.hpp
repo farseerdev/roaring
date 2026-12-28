@@ -1236,9 +1236,9 @@ private:
             }
         } else if ( mutate_left ) {
             detail::difference_array_array_inplace<layout_type>( detail::as_array_already_private( left_container ), right_container.as_array() );
-            if ( left_container.count() != 0 ) {
-                auto container{ make_fast_container( std::move( left_container ) ) };
-                emit( left_key, std::move( container ), detail::container_size( container ) );
+            if ( auto const count{ left_container.count() }; count != 0 ) {
+                result_->size_ += count;
+                rewrite.keep( left );
             }
         } else {
             // array \ array with a shared left payload: write the survivors into
