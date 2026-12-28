@@ -1156,8 +1156,8 @@ template <typename T>
 // The branchless steps carry a dependency from one value to the next, so they cost several cycles per value: when
 // one side is kSkewedMergeRatio times shorter than the other, from the start (the intersection only for its tail) or
 // once fewer than four values remain on one side, each value of the short side is instead placed in the long one by
-// galloping, and the long side's values between two of them are handled as one block. Pairs of fewer than
-// kSkewedMergeMinTotal values in all do not gallop.
+// galloping, and the long side's values between two of them are handled as one block. merge_may_gallop() says which
+// pairs run the form that can gallop.
 // [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16, union_uint16, difference_uint16, xor_uint16
 // Every write goes to out[ k.. ] with k <= i, so `out` may be `a`, but not `b`. With CountOnly nothing is written
 // (`out` is not read) and the result is the number of common values.
@@ -1219,14 +1219,14 @@ template <typename T>
     return intersect_sorted_merge<true>( a, sa, b, sb, out );
 }
 
-// Pairs too small to gallop pay only this test, and run the merge compiled without the galloping branches.
+// Small pairs of similar sizes pay only this test, and run the merge compiled without the galloping branches.
 template <typename T>
 [[ gnu::hot ]] inline std::size_t intersect_sorted_scalar(
     T const * const a, std::size_t const sa,
     T const * const b, std::size_t const sb,
     T * const out
 ) noexcept {
-    if ( sa + sb >= kSkewedMergeMinTotal ) [[unlikely]] {
+    if ( merge_may_gallop( sa, sb ) ) [[unlikely]] {
         return intersect_sorted_scalar_long( a, sa, b, sb, out );
     }
     return intersect_sorted_merge<false>( a, sa, b, sb, out );
@@ -1307,14 +1307,14 @@ template <typename T>
     return union_sorted_merge<true>( a, sa, b, sb, out );
 }
 
-// Pairs too small to gallop pay only this test, and run the merge compiled without the galloping branches.
+// Small pairs of similar sizes pay only this test, and run the merge compiled without the galloping branches.
 template <typename T>
 [[ gnu::hot ]] inline std::size_t union_sorted_scalar(
     T const * const a, std::size_t const sa,
     T const * const b, std::size_t const sb,
     T * const out
 ) noexcept {
-    if ( sa + sb >= kSkewedMergeMinTotal ) [[unlikely]] {
+    if ( merge_may_gallop( sa, sb ) ) [[unlikely]] {
         return union_sorted_scalar_long( a, sa, b, sb, out );
     }
     return union_sorted_merge<false>( a, sa, b, sb, out );
@@ -1380,14 +1380,14 @@ template <typename T>
     return difference_sorted_merge<true>( a, sa, b, sb, out );
 }
 
-// Pairs too small to gallop pay only this test, and run the merge compiled without the galloping branches.
+// Small pairs of similar sizes pay only this test, and run the merge compiled without the galloping branches.
 template <typename T>
 [[ gnu::hot ]] inline std::size_t difference_sorted_scalar(
     T const * const a, std::size_t const sa,
     T const * const b, std::size_t const sb,
     T * const out
 ) noexcept {
-    if ( sa + sb >= kSkewedMergeMinTotal ) [[unlikely]] {
+    if ( merge_may_gallop( sa, sb ) ) [[unlikely]] {
         return difference_sorted_scalar_long( a, sa, b, sb, out );
     }
     return difference_sorted_merge<false>( a, sa, b, sb, out );
@@ -2146,14 +2146,14 @@ template <typename T>
     return xor_sorted_merge<true>( a, sa, b, sb, out );
 }
 
-// Pairs too small to gallop pay only this test, and run the merge compiled without the galloping branches.
+// Small pairs of similar sizes pay only this test, and run the merge compiled without the galloping branches.
 template <typename T>
 [[ gnu::hot ]] inline std::size_t xor_sorted_scalar(
     T const * const a, std::size_t const sa,
     T const * const b, std::size_t const sb,
     T * const out
 ) noexcept {
-    if ( sa + sb >= kSkewedMergeMinTotal ) [[unlikely]] {
+    if ( merge_may_gallop( sa, sb ) ) [[unlikely]] {
         return xor_sorted_scalar_long( a, sa, b, sb, out );
     }
     return xor_sorted_merge<false>( a, sa, b, sb, out );

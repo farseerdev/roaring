@@ -632,6 +632,51 @@ TEST( KernelCoverage, SkewedArrayMergesMatchReference ) { skewed_merges_case<Bit
 TEST( KernelCoverage, SkewedArrayMergesMatchReferenceCow ) { skewed_merges_case<CowBitmap32>(); }
 TEST( KernelCoverage, SkewedArrayMergesMatchReferenceLazyCow ) { skewed_merges_case<LazyCowBitmap32>(); }
 
+// One to nine values taken out in place of an array of 1 to 70 that no other bitmap shares: values it holds and values
+// drawn at random, on both sides of the sizes at which the difference starts to search. The chunk before them loses its
+// only value, so the arrays after it also move down in the table.
+template <typename Bitmap>
+void few_values_out_of_small_arrays_case() {
+    std::mt19937_64 rng{ 0xF3A };
+    for ( std::size_t held{ 1 }; held <= 70; ++held ) {
+        for ( std::size_t taken{ 1 }; taken <= 9; ++taken ) {
+            for ( std::uint32_t const span : { 90U, 65536U } ) {
+                Values32 receiver{ 5 };
+                Values32 operand { 5 };
+                for ( std::uint32_t const base : { 0x10000U, 0x30000U } ) {
+                    auto const lows{ distinct_lows( rng, held, 0, span ) };
+                    auto out{ distinct_lows( rng, taken, 0, span ) };
+                    if ( base == 0x30000U && taken <= held ) {
+                        out = lows;
+                        std::ranges::shuffle( out, rng );
+                        out.resize( taken );
+                        std::ranges::sort( out );
+                    }
+                    auto const kept_from{ in_chunk( lows, base ) };
+                    auto const taken_out{ in_chunk( out, base ) };
+                    receiver.insert( receiver.end(), kept_from.begin(), kept_from.end() );
+                    operand .insert( operand .end(), taken_out.begin(), taken_out.end() );
+                }
+                SCOPED_TRACE( ::testing::Message() << "held " << held << " taken " << taken << " span " << span );
+                Bitmap t;
+                t.add_many( receiver );
+                Bitmap o;
+                o.add_many( operand );
+                auto const expected{ set_difference_of( receiver, operand ) };
+                t -= o;
+                EXPECT_TRUE( matches( t, expected ) );
+                t -= o;
+                EXPECT_TRUE( matches( t, expected ) ) << "the values are already gone";
+                EXPECT_TRUE( matches( o, operand ) ) << "the operand is only read";
+            }
+        }
+    }
+}
+
+TEST( KernelCoverage, FewValuesOutOfSmallArraysMatchReference ) { few_values_out_of_small_arrays_case<Bitmap32>(); }
+TEST( KernelCoverage, FewValuesOutOfSmallArraysMatchReferenceCow ) { few_values_out_of_small_arrays_case<CowBitmap32>(); }
+TEST( KernelCoverage, FewValuesOutOfSmallArraysMatchReferenceLazyCow ) { few_values_out_of_small_arrays_case<LazyCowBitmap32>(); }
+
 // ---------------------------------------------------------------------------
 // bitset AND bitset -> (usually) array, swept over the result's bits per 64-bit word.
 // ---------------------------------------------------------------------------

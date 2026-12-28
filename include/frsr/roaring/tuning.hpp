@@ -126,13 +126,21 @@ inline constexpr std::size_t kSkewedVectorDifferenceRatio{ 128 };
     return shorter * ratio < longer;
 }
 
-// The scalar array merges consider galloping only when the two arrays together hold at least this many values; the
-// many merges of smaller arrays pay one compare and never reach the galloping form.
-inline constexpr std::size_t kSkewedMergeMinTotal{ 64 };
-
 // Whether either of two lengths is more than `ratio` times the other.
 [[nodiscard]] constexpr bool lengths_apart( std::size_t const ratio, std::size_t const x, std::size_t const y ) noexcept {
     return shorter_by( ratio, x, y ) || shorter_by( ratio, y, x );
+}
+
+// Two arrays of similar sizes that together hold fewer values than this are merged without a test for galloping: what one
+// side has left when the other runs out is too little to be worth it.
+inline constexpr std::size_t kSkewedMergeMinTotal{ 64 };
+
+// Whether a scalar array merge takes its galloping form. The many merges of small arrays of similar sizes run a form
+// compiled without the galloping branches. The first test spares arrays of a few values each the others: unless one of them
+// is empty, two arrays with so few values in all cannot be more than kSkewedMergeRatio times apart.
+[[nodiscard]] constexpr bool merge_may_gallop( std::size_t const x, std::size_t const y ) noexcept {
+    if ( x + y <= kSkewedMergeRatio + 1U ) [[likely]] { return false; }
+    return x + y >= kSkewedMergeMinTotal || lengths_apart( kSkewedMergeRatio, x, y );
 }
 
 // Route array ∩ array through the SSE4.2 cmpestrm vectorized kernel
