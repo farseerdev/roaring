@@ -1029,7 +1029,7 @@ private:
         payload_alloc_stats().cow_clone.fetch_add( 1, std::memory_order_relaxed );
 #endif
         auto * const fresh{ allocate_payload( std::size_t{ spill().capacity } * element_size(), kind_ ) };
-        std::memcpy( fresh, old_payload, std::size_t{ count_ } * element_size() );
+        std::memmove( fresh, old_payload, std::size_t{ count_ } * element_size() );   // memmove as in grow_payload_capacity()
         if ( CowPolicy::rc_decrement_is_last( rc_slot_of( old_payload ) ) ) {
             free_payload( old_payload );
         }
@@ -1056,7 +1056,7 @@ private:
             payload_alloc_stats().borrowed_clone.fetch_add( 1, std::memory_order_relaxed );
 #endif
             auto * const fresh{ allocate_payload( bytes, kind_ ) };
-            std::memcpy( fresh, source, bytes );
+            std::memmove( fresh, source, bytes );   // memmove as in grow_payload_capacity()
             spill_to( fresh, count_ );
         }
     }
