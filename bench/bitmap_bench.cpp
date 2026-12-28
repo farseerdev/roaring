@@ -27,6 +27,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -7759,6 +7760,194 @@ struct register_cpp_run_batch_registrar {
 };
 #endif
 
+// ------------------------------------------------------------------------
+// One value at a time into and out of a run container: one chunk held as
+// `runs` evenly spaced runs (the first half of each period covered) and
+// a list of values spread over them, each of which one add() and one remove()
+// change and change back, so that the bitmap is the same after every pair.
+//   change=split: the middle of a run is removed (two runs) and added (one).
+//   change=end:   the first or last value of a run is removed and added.
+//   change=gap:   a run of one value is added in a gap and removed.
+//   change=none:  a value held is added, one not held is removed.
+// SharedRunAddRemoveOne does each pair on a copy of its own, so a bitmap that
+// shares its containers copies the run list first. Checksum = values held.
+// ------------------------------------------------------------------------
+enum class RunChange : std::uint8_t { split, end, gap, none };
+struct RunChangeShape {
+    char const *label;
+    RunChange change;
+};
+static constexpr RunChangeShape kRunChangeShapes[] = {
+    { "split", RunChange::split }, { "end", RunChange::end }, { "gap", RunChange::gap }, { "none", RunChange::none },
+};
+static constexpr std::uint32_t kRunChangeRuns[] = { 4, 64, 484, 1'500 };
+static constexpr std::size_t kRunChangePairs = 256;
+
+struct RunChangeValues {
+    std::uint32_t first;    // of the first call of the pair
+    std::uint32_t second;   // of the second: the same value, but for change=none
+};
+
+static std::vector<RunChangeValues> make_run_change_values(RunChange const change, std::uint32_t const runs) {
+    std::uint32_t const period = 65'536U / runs;
+    std::mt19937 rng{ 0x51461EU + runs };
+    std::vector<RunChangeValues> values;
+    for (std::size_t i = 0; i < kRunChangePairs; ++i) {
+        std::uint32_t const begin = (rng() % runs) * period;
+        std::uint32_t const middle = begin + period / 4;
+        std::uint32_t const gap = begin + period / 2 + period / 4;
+        switch (change) {
+            case RunChange::split: values.push_back({ middle, middle }); break;
+            case RunChange::end:   { std::uint32_t const at = i % 2 == 0 ? begin : begin + period / 2 - 1; values.push_back({ at, at }); break; }
+            case RunChange::gap:   values.push_back({ gap, gap }); break;
+            case RunChange::none:  values.push_back({ middle, gap }); break;
+        }
+    }
+    return values;
+}
+
+static void require_run_change_undone(char const *name, std::uint64_t const got, std::uint64_t const expected) {
+    if (got != expected) {
+        fprintf(stderr, "%s: %llu values, expected %llu\n", name, static_cast<unsigned long long>(got), static_cast<unsigned long long>(expected));
+        std::abort();
+    }
+}
+
+static std::string run_change_name(char const *const arm, bool const shared, RunChangeShape const &shape, std::uint32_t const runs) {
+    char buf[160];
+    snprintf(buf, sizeof(buf), "set_ops/%s%sRunAddRemoveOne/change=%s/runs=%u", arm, shared ? "Shared" : "", shape.label, runs);
+    return buf;
+}
+
+template <class Arm>
+struct register_frsr_run_change_registrar {
+    using TestBitmap32 = typename Arm::bitmap;
+    struct S {
+        TestBitmap32 base;
+        std::vector<RunChangeValues> values;
+    };
+    template <RunChange change>
+    static void pair(TestBitmap32 &bm, RunChangeValues const &v) {
+        if constexpr (change == RunChange::split || change == RunChange::end) {
+            std::ignore = bm.remove(v.first);
+            std::ignore = bm.add(v.second);
+        } else {
+            std::ignore = bm.add(v.first);
+            std::ignore = bm.remove(v.second);
+        }
+    }
+    template <RunChange change, bool shared>
+    static int64_t pairs(void *sv) {
+        auto *s = static_cast<S *>(sv);
+        std::size_t held = 0;
+        for (auto const &v : s->values) {
+            if constexpr (shared) {
+                TestBitmap32 work{ s->base };
+                pair<change>(work, v);
+                held += work.size();
+            } else {
+                pair<change>(s->base, v);
+            }
+        }
+        return static_cast<int64_t>(shared ? held / s->values.size() : s->base.size());
+    }
+    template <bool shared>
+    static int64_t (*pairs_of(RunChange const change))(void *) {
+        switch (change) {
+            case RunChange::split: return pairs<RunChange::split, shared>;
+            case RunChange::end:   return pairs<RunChange::end,   shared>;
+            case RunChange::gap:   return pairs<RunChange::gap,   shared>;
+            case RunChange::none:  return pairs<RunChange::none,  shared>;
+        }
+        std::unreachable();
+    }
+    static void run(RunChangeShape const &shape, std::uint32_t const runs, bool const shared) {
+        Entry e;
+        e.name        = run_change_name(Arm::label(), shared, shape, runs);
+        e.description = "frsr::roaring::bitmap<uint32_t> add() and remove() of one value in a single-chunk run container. "
+                        "Checksum = values held.";
+        e.setup = [shape, runs]() -> void * {
+            auto *s = new S;
+            std::uint32_t const period = 65'536U / runs;
+            for (std::uint32_t r = 0; r < runs; ++r) { s->base.add_closed_range(r * period, r * period + period / 2 - 1); }
+            s->base.optimize();
+            s->values = make_run_change_values(shape.change, runs);
+            std::ignore = pairs_of<false>(shape.change)(s);
+            require_run_change_undone("frsr run change", s->base.size(), std::uint64_t{ runs } * (period / 2));
+            return s;
+        };
+        e.run            = shared ? pairs_of<true>(shape.change) : pairs_of<false>(shape.change);
+        e.teardown       = [](void *sv) { delete static_cast<S *>(sv); };
+        e.ops_per_run    = kRunChangePairs;
+        e.inner_reps     = kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+};
+
+#if FRSR_ROARING_HAS_CROARING
+template <class Arm>
+struct register_cpp_run_change_registrar {
+    struct S {
+        roaring_bitmap_t *base{};
+        std::uint64_t base_cardinality{};
+        std::vector<RunChangeValues> values;
+        ~S() { if (base) roaring_bitmap_free(base); }
+    };
+    template <RunChange change, bool shared>
+    static int64_t pairs(void *sv) {
+        auto *s = static_cast<S *>(sv);
+        for (auto const &v : s->values) {
+            auto *const work = shared ? Arm::copy(s->base) : s->base;
+            if constexpr (change == RunChange::split || change == RunChange::end) {
+                roaring_bitmap_remove(work, v.first);
+                roaring_bitmap_add(work, v.second);
+            } else {
+                roaring_bitmap_add(work, v.first);
+                roaring_bitmap_remove(work, v.second);
+            }
+            if constexpr (shared) { roaring_bitmap_free(work); }
+        }
+        // CRoaring sums the runs on every cardinality query, so the timed calls return the one taken in setup.
+        return static_cast<int64_t>(s->base_cardinality);
+    }
+    template <bool shared>
+    static int64_t (*pairs_of(RunChange const change))(void *) {
+        switch (change) {
+            case RunChange::split: return pairs<RunChange::split, shared>;
+            case RunChange::end:   return pairs<RunChange::end,   shared>;
+            case RunChange::gap:   return pairs<RunChange::gap,   shared>;
+            case RunChange::none:  return pairs<RunChange::none,  shared>;
+        }
+        std::unreachable();
+    }
+    static void run(RunChangeShape const &shape, std::uint32_t const runs, bool const shared) {
+        Entry e;
+        e.name        = run_change_name(Arm::label(), shared, shape, runs);
+        e.description = "CRoaring roaring_bitmap_add() and roaring_bitmap_remove() of the same value in the same run container. "
+                        "[croaring-ref] deps/croaring/src/containers/run.c:run_container_add";
+        e.setup = [shape, runs]() -> void * {
+            auto *s = new S;
+            s->base = Arm::create();
+            std::uint32_t const period = 65'536U / runs;
+            for (std::uint32_t r = 0; r < runs; ++r) { roaring_bitmap_add_range_closed(s->base, r * period, r * period + period / 2 - 1); }
+            roaring_bitmap_run_optimize(s->base);
+            s->values = make_run_change_values(shape.change, runs);
+            s->base_cardinality = roaring_bitmap_get_cardinality(s->base);
+            std::ignore = pairs_of<false>(shape.change)(s);
+            require_run_change_undone("CRoaring run change", roaring_bitmap_get_cardinality(s->base), std::uint64_t{ runs } * (period / 2));
+            return s;
+        };
+        e.run            = shared ? pairs_of<true>(shape.change) : pairs_of<false>(shape.change);
+        e.teardown       = [](void *sv) { delete static_cast<S *>(sv); };
+        e.ops_per_run    = kRunChangePairs;
+        e.inner_reps     = kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+};
+#endif
+
 #if FRSR_ROARING_HAS_CROARING
 template <class Arm>
 struct register_cpp_bulk_add_registrar {
@@ -8292,6 +8481,16 @@ void register_benchmarks() {
 #if FRSR_ROARING_HAS_CROARING
                 arms::for_each_croaring<register_cpp_run_batch_registrar>(shape);
 #endif
+            }
+            for (bool const shared : { false, true }) {
+                for (auto const &shape : kRunChangeShapes) {
+                    for (auto const runs : kRunChangeRuns) {
+                        arms::for_each_frsr<register_frsr_run_change_registrar>(shape, runs, shared);
+#if FRSR_ROARING_HAS_CROARING
+                        arms::for_each_croaring<register_cpp_run_change_registrar>(shape, runs, shared);
+#endif
+                    }
+                }
             }
             for (auto const &shape : kBulkAddShapes) {
                 arms::for_each_frsr<register_frsr_bulk_add_registrar>(std::size_t{ 200'000 }, shape);
