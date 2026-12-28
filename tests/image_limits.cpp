@@ -362,11 +362,15 @@ TEST( ImageContents, FrozenPayloadThatIsNotAlignedIsRefused ) {
     EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
 }
 
-// Past the image, where the room left would come out as a huge number
+// Any of the chunks: just past the image, and so far that the end of the payload does not fit 32 bits
 TEST( ImageContents, FrozenPayloadThatStartsPastTheImageIsRefused ) {
-    auto i{ three_chunks() };
-    poke<std::uint32_t>( i, header + 2 * entry + e_offset, static_cast<std::uint32_t>( i.size + 64 ) );
-    EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
+    for ( std::size_t moved{ 0 }; moved < 3; ++moved ) {
+        for ( bool const far : { false, true } ) {
+            auto i{ three_chunks() };
+            poke<std::uint32_t>( i, header + moved * entry + e_offset, far ? 0xFFFF'FFFEU : static_cast<std::uint32_t>( ( i.size + 71 ) / 8 * 8 ) );
+            EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) ) << moved << ' ' << far;
+        }
+    }
 }
 
 // The first chunk's payload runs past the end
@@ -382,7 +386,7 @@ TEST( ImageContents, FrozenPayloadCountAboveItsBytesIsRefused ) {
     EXPECT_FALSE( B32::frozen_view_from( i.bytes() ) );
 }
 
-// The kinds are 1 to 3; the reader looks the limits of a kind up in a table
+// The kinds are 1 to 3
 TEST( FrozenImageLimits, AnUnknownKindOfContainerIsRefused ) {
     using Bitmap = bitmap_of<std::uint32_t>;
     Bitmap few;

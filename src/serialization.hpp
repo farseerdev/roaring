@@ -294,13 +294,7 @@ typename bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view b
         first_chunk = false;
         previous_chunk = entry.chunk;
 
-        if ( entry.payload_offset < payload_floor || entry.payload_offset > in.size() ) {
-            return {};
-        }
-        if ( entry.payload_bytes > in.size() - entry.payload_offset ) {
-            return {};
-        }
-        if ( !frozen_payload_is_legal( entry ) ) {
+        if ( entry.payload_offset < payload_floor || !frozen_payload_is_legal( entry ) ) {
             return {};
         }
         auto rank_end{ std::uint64_t{ entry.payload_offset } + entry.payload_bytes };
@@ -309,14 +303,16 @@ typename bitmap<Key, ContainerSet, CowPolicy, RunSelectionPolicy>::frozen_view b
                 return {};
             }
             rank_end += frozen_rank_bytes( static_cast<frozen_container_kind>( entry.container_kind ), entry.payload_count );
-            if ( rank_end > in.size() ) {
-                return {};
-            }
             payload_floor = rank_end;
         }
         image_end = std::max( image_end, rank_end );
         total_cardinality += entry.cardinality;
         any_empty |= ( entry.cardinality == 0 );
+    }
+    // The loop reads the index alone, so that one comparison tells whether all the payloads and rank blocks are inside the
+    // image: their ends are sums of 32-bit fields, which do not wrap round in 64 bits.
+    if ( image_end > in.size() ) {
+        return {};
     }
     // The chunks ascend, so the last tells whether each is one of the key type: the keys of any other would come out as
     // those of another chunk.
