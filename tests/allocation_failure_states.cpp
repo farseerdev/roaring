@@ -512,6 +512,54 @@ TYPED_TEST( AllocationFailureStates, AContainerSurvivesAFailedAssignment ) {
     EXPECT_FALSE( threw && to.shares_payload_with( from ) );
 }
 
+// A bulk_context is used again after an add through it failed: the adds that follow write the bitmap's own containers and
+// not one that a copy still shares.
+TYPED_TEST( AllocationFailureStates, ABulkContextWhoseAddFailedLeavesTheCopyAlone ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self        = TestFixture;
+    using key_type    = typename TypeParam::key_type;
+    using handle_type = typename self::handle_type;
+    std::pair<char const *, std::function<void( TypeParam & )>> const forms[]{
+        { "an array", []( TypeParam & b ) { self::spread( b, 0, 300, 7 ); } },
+        { "runs"    , []( TypeParam & b ) { self::blocks( b, 0, 10, 100, 500 ); b.optimize(); } },
+        { "a bitset", []( TypeParam & b ) { self::spread( b, 0, 5'000, 7 ); } },
+    };
+    constexpr key_type absent[]{ 100, 311 };   // in no form; 100 extends the run 0..99 where it is, so no new block hides the write
+    for ( auto const & [ name, make ] : forms ) {
+        std::uint32_t failures{ 0 };
+        for ( std::uint32_t fail_at{ 1 }; fail_at < 50; ++fail_at ) {
+            TypeParam target;
+            make( target );
+            TypeParam const copy{ target };
+            auto const held{ self::keys_of( copy ) };
+            std::vector<handle_type> blocks_taken;   // as in check(): a kept word block would be had without allocating
+            for ( int i{ 0 }; i < 16; ++i ) { blocks_taken.push_back( handle_type::make_bitset_zeroed() ); }
+            typename TypeParam::bulk_context context;
+            bool threw{ false };
+            alloc_fault::counter = 0;
+            try {
+                alloc_fault::armed const armed{ fail_at };
+                std::ignore = target.add_bulk( context, absent[ 0 ] );
+            } catch ( std::bad_alloc const & ) {
+                threw = true;
+            }
+            alloc_fault::counter = 0;
+            if ( !threw ) { break; }
+            ++failures;
+            auto const what{ std::string{ name } + ", failing allocation " + std::to_string( fail_at ) };
+            for ( auto const key : absent ) { EXPECT_TRUE( target.add_bulk( context, key ) ) << what; }
+            self::expect_valid( target, what );
+            self::expect_valid( copy, what + ", the copy" );
+            EXPECT_EQ( self::keys_of( copy ), held ) << what;
+            auto expected{ held };
+            expected.insert( expected.end(), std::begin( absent ), std::end( absent ) );
+            std::ranges::sort( expected );
+            EXPECT_EQ( self::keys_of( target ), expected ) << what;
+        }
+        if ( TypeParam::cow_policy::refcounted ) { EXPECT_NE( failures, 0U ) << name << ": the add allocates nothing"; }
+    }
+}
+
 // Clearing a bitmap allocates nothing it cannot do without: when the pool has no room for the payloads they are freed.
 TYPED_TEST( AllocationFailureStates, ClearingNeverFails ) {
     FRSR_TESTS_NEED_FAILING_ALLOCATIONS();

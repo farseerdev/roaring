@@ -2567,17 +2567,17 @@ private:
             }
         }
 
+        bool const added{ ( !value_fits_handle && new_chunk ) || detail::container_add( chunks_.slot( at ), low ) };
+        // The context is filled after the add, which makes the payload private or finds it so, and no copy can intervene
+        // before the next call on this context. An add that throws may leave the payload shared with a copy.
         if ( ctx != nullptr ) {
-            ctx->chunk      = chunk;
-            ctx->at         = at;
-            ctx->slot       = &chunks_.slot( at );
-            ctx->generation = chunks_.generation();
-            // The add below makes this payload private (or finds it so), and no copy can
-            // intervene before the next call on this context.
+            ctx->chunk           = chunk;
+            ctx->at              = at;
+            ctx->slot            = &chunks_.slot( at );
+            ctx->generation      = chunks_.generation();
             ctx->payload_private = true;
         }
-
-        if ( ( value_fits_handle || !new_chunk ) && !detail::container_add( chunks_.slot( at ), low ) ) { return false; }
+        if ( !added ) { return false; }
 
         ++size_;
         promote_if_needed( chunks_.slot( at ) );
