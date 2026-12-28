@@ -1011,10 +1011,11 @@ inline std::size_t difference_sorted_uint16(
 } // namespace x86_vp2
 #endif // FRSR_ROARING_VP2
 
-// A tail copy: both pointers may be null for an empty tail, which memmove does not allow.
+// A tail copy: both pointers may be null for an empty tail, which memmove does not allow. In an in-place merge the values
+// up to the first change are already where they belong.
 template <typename T>
 [[ gnu::always_inline ]] inline void move_tail( T * const to, T const * const from, std::size_t const count ) noexcept {
-    if ( count != 0 ) { std::memmove( to, from, count * sizeof( T ) ); }
+    if ( count != 0 && to != from ) { std::memmove( to, from, count * sizeof( T ) ); }
 }
 
 template <typename T>
