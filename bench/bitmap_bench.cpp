@@ -10430,6 +10430,26 @@ static void register_run_andnot() {
             }
         }
     }
+    // Four runs of 10'000 values, minus an array that takes one value out of each and has a thousand in the gap before it.
+    {
+        values32 runs, v;
+        for ( std::uint32_t start = 0; start < 64'000; start += 16'000 ) {
+            for ( std::uint32_t i = 0; i < 6'000; i += 6 ) { v.push_back( base + start + i ); }
+            v.push_back( base + start + 11'000 );
+            for ( std::uint32_t i = 6'000; i < 16'000; ++i ) { runs.push_back( base + start + i ); }
+        }
+        band d;
+        d.op = bop::andnot_inplace;
+        d.op_name = "RunAndNotInplaceKeepingRuns";
+        d.shape = "run_array/values_in_gaps=4000";
+        d.a = share( std::move( runs ) );
+        d.b = share( std::move( v ) );
+        d.run_encode_a = true;
+        d.inner_reps = 50;
+        d.keeping_runs = true;
+        d.description = "RunAndNotInplaceKeepingRuns: a chunk of four runs minus an array with 4000 values between the runs and one in each, on a copy sharing the runs of the receiver.";
+        arms::for_each_frsr<frsr_band_registrar>( d );
+    }
 }
 
 // The same with a bitset operand that has stretches of whole words of a graded length between words that are partly set:

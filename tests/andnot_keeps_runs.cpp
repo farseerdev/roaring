@@ -1101,6 +1101,92 @@ TEST( ManyRunsMinusFew, eight_bit_keys )     { many_runs_minus_few_case<bitmap<s
 TEST( ManyRunsMinusFew, sixteen_bit_keys )   { many_runs_minus_few_case<bitmap<std::uint16_t>>(); }
 TEST( ManyRunsMinusFew, sixty_four_bit_keys ){ many_runs_minus_few_case<bitmap<std::uint64_t>>(); }
 
+// Many short runs minus a sorted list of values: between two runs that lose values lies a stretch of none to forty runs
+// that is copied whole, and the values lie before a run, at its first value, inside it, at its last value, over all of
+// it and over it and both gaps beside it. Runs end at the last value of the chunk, which is taken out as well.
+template <typename Bitmap>
+void many_runs_minus_values_case() {
+    using key_t = typename Bitmap::key_type;
+    constexpr std::uint32_t domain{ std::numeric_limits<key_t>::digits == 8 ? 256U : 65'536U };
+    constexpr std::uint32_t period{ 8 };
+    constexpr std::uint32_t gap{ 3 };   // each run covers the last five values of its period
+    std::vector<key_t> left_values;
+    for ( std::uint32_t start{ 0 }; start < domain; start += period ) {
+        for ( auto value{ gap }; value < period; ++value ) { left_values.push_back( static_cast<key_t>( start + value ) ); }
+    }
+    Bitmap left;
+    left.add_many_sorted( { left_values.data(), left_values.size() } );
+    left.optimize_run_shaped( 1 );
+    ASSERT_EQ( left.statistics().run_containers, 1U );
+
+    constexpr std::pair<std::uint32_t, std::uint32_t> cuts[]{ { 1, 1 }, { gap, gap }, { 5, 5 }, { period - 1, period - 1 }, { gap, period - 1 }, { 0, period + gap - 1 }, { 4, 6 } };
+    constexpr std::uint32_t kept_stretches[]{ 0, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 40 };
+    for ( std::uint32_t first_period{ 0 }; first_period != 3; ++first_period ) {
+        // The list ends with the last cut, with the last value of the chunk, or in the gap before the last run.
+        for ( auto const & last_values : { std::vector<std::uint32_t>{}, { domain - 1U }, { domain - period, domain - period + 1U } } ) {
+            SCOPED_TRACE( ::testing::Message() << "first period " << first_period << ", " << last_values.size() << " last values" );
+            std::vector<key_t> cut;
+            std::uint32_t step{ first_period };
+            for ( auto start{ first_period * period }; start + 2U * period < domain; ++step ) {
+                auto const & [ first, last ]{ cuts[ step % std::size( cuts ) ] };
+                for ( auto value{ first }; value <= last; ++value ) { cut.push_back( static_cast<key_t>( start + value ) ); }
+                start += ( 2U + kept_stretches[ step % std::size( kept_stretches ) ] ) * period;
+            }
+            for ( auto const value : last_values ) { cut.push_back( static_cast<key_t>( value ) ); }
+            std::vector<key_t> expected;
+            std::ranges::set_difference( left_values, cut, std::back_inserter( expected ) );
+
+            Bitmap operand;
+            operand.add_many_sorted( { cut.data(), cut.size() } );
+            auto keeping{ left };
+            keeping.subtract_keeping_runs( operand );
+            EXPECT_EQ( keeping.validate(), nullptr );
+            EXPECT_TRUE( std::ranges::equal( keeping.to_vector(), expected ) ) << "subtract_keeping_runs";
+            EXPECT_EQ( keeping.size(), expected.size() );
+            auto removed{ left };
+            removed.remove_many_sorted( { cut.data(), cut.size() } );
+            EXPECT_EQ( removed.validate(), nullptr );
+            EXPECT_TRUE( std::ranges::equal( removed.to_vector(), expected ) ) << "remove_many_sorted";
+            EXPECT_EQ( removed.size(), expected.size() );
+            EXPECT_TRUE( std::ranges::equal( left.to_vector(), left_values ) ) << "the other holder";
+        }
+    }
+}
+TEST( ManyRunsMinusValues, eight_bit_keys )     { many_runs_minus_values_case<bitmap<std::uint8_t >>(); }
+TEST( ManyRunsMinusValues, sixteen_bit_keys )   { many_runs_minus_values_case<bitmap<std::uint16_t>>(); }
+TEST( ManyRunsMinusValues, sixty_four_bit_keys ){ many_runs_minus_values_case<bitmap<std::uint64_t>>(); }
+
+// A full chunk minus every other value leaves as many runs as a chunk can hold, half as many as it has values. The list
+// starts at the first or the second value of the chunk; near the end of the chunk it goes on with every other value, or
+// takes out every value from the last, the last but one or the last but two on.
+template <typename Bitmap>
+void most_runs_case() {
+    using key_t = typename Bitmap::key_type;
+    constexpr std::uint32_t domain{ std::numeric_limits<key_t>::digits == 8 ? 256U : 65'536U };
+    std::vector<key_t> all;
+    for ( std::uint32_t value{ 0 }; value < domain; ++value ) { all.push_back( static_cast<key_t>( value ) ); }
+    for ( std::uint32_t first{ 0 }; first != 2; ++first ) {
+        for ( std::uint32_t tail{ domain - 3U }; tail != domain + 1U; ++tail ) {
+            SCOPED_TRACE( ::testing::Message() << "first value " << first << ", every value from " << tail );
+            std::vector<key_t> cut;
+            for ( auto value{ first }; value < std::min( tail, domain ); value += 2U ) { cut.push_back( static_cast<key_t>( value ) ); }
+            for ( auto value{ tail }; value < domain; ++value ) { cut.push_back( static_cast<key_t>( value ) ); }
+            std::vector<key_t> expected;
+            std::ranges::set_difference( all, cut, std::back_inserter( expected ) );
+
+            Bitmap removed;
+            removed.add_closed_range( key_t{ 0 }, static_cast<key_t>( domain - 1U ) );
+            ASSERT_EQ( removed.statistics().run_containers, 1U );
+            removed.remove_many_sorted( { cut.data(), cut.size() } );
+            EXPECT_EQ( removed.validate(), nullptr );
+            EXPECT_TRUE( std::ranges::equal( removed.to_vector(), expected ) );
+        }
+    }
+}
+TEST( FullChunkMinusEveryOtherValue, eight_bit_keys )     { most_runs_case<bitmap<std::uint8_t >>(); }
+TEST( FullChunkMinusEveryOtherValue, sixteen_bit_keys )   { most_runs_case<bitmap<std::uint16_t>>(); }
+TEST( FullChunkMinusEveryOtherValue, sixty_four_bit_keys ){ most_runs_case<bitmap<std::uint64_t>>(); }
+
 // ---- an array against a long run list: values that skip from none to hundreds of runs --------------------------
 // A short run every `period` values over the whole chunk, the last one ending a few values before the chunk's end, and
 // a sparse array whose consecutive values lie zero to a few hundred runs apart: before, inside and after a run, a

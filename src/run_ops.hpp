@@ -570,41 +570,58 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     std::span<typename Layout::low_type const> const values,
     std::size_t const bitset_threshold
 ) {
+    using low_type = typename Layout::low_type;
+    using run_type = ::frsr::roaring::run<low_type>;
     auto result{ container_handle<Layout, CowPolicy>::make_run() };
     auto ref{ result.as_run() };
+    auto const * const left{ lhs.runs.data() };
+    std::size_t const left_size{ lhs.runs.size() };
     // Every value taken out splits at most one run in two, and disjoint runs that do not touch cannot be more than
     // half the domain.
     constexpr std::size_t most_runs{ Layout::low_domain_size / 2U };
-    ref.runs.resize_uninitialized( static_cast<std::uint32_t>( std::min<std::size_t>( lhs.runs.size() + values.size(), most_runs ) ) );
+    ref.runs.resize_uninitialized( static_cast<std::uint32_t>( std::min<std::size_t>( left_size + values.size(), most_runs ) ) );
     auto * const out{ ref.runs.data() };
     std::size_t n{ 0 };
+    std::size_t li{ 0 };
 
-    auto value_it{ values.begin() };
-    for ( auto const & run : lhs.runs ) {
-        while ( value_it != values.end() && *value_it < run.begin ) {
-            ++value_it;
+    std::size_t vi{ 0 };
+    for ( ; li != left_size && vi != values.size(); ++li ) {
+        auto const current{ left[ li ] };
+        // With many runs and few values most runs end before the next value: they are kept after this one test.
+        if ( current.end < values[ vi ] ) {
+            out[ n++ ] = current;
+            continue;
         }
-
-        auto current_begin{ run.begin };
-        auto exhausted{ false };
-        auto scan{ value_it };
-        while ( scan != values.end() && *scan <= run.end ) {
-            if ( current_begin < *scan ) {
-                auto const end{ static_cast<typename Layout::low_type>( *scan - 1U ) };
-                out[ n++ ] = ::frsr::roaring::run<typename Layout::low_type>{ current_begin, end };
+        // Values in the gap before the run take nothing out of it.
+        if ( values[ vi ] < current.begin ) {
+            vi = gallop_forward<false>( values.data(), vi, values.size(), current.begin );
+            if ( vi == values.size() || current.end < values[ vi ] ) {
+                out[ n++ ] = current;
+                continue;
             }
-            if ( *scan == std::numeric_limits<typename Layout::low_type>::max() ) {
-                exhausted = true;
-                break;
-            }
-            current_begin = static_cast<typename Layout::low_type>( *scan + 1U );
-            ++scan;
         }
-
-        value_it = scan;
-        if ( !exhausted && current_begin <= run.end ) {
-            out[ n++ ] = ::frsr::roaring::run<typename Layout::low_type>{ current_begin, run.end };
+        // What is left of the run begins here; one past the domain when the last value of the domain is taken out.
+        std::size_t begin{ current.begin };
+        std::size_t value{ values[ vi ] };
+        do {
+            // The piece before the value is written in any case and counted only when it is not empty: with many values in
+            // one run that test cannot be predicted. The write stays in the buffer because no value comes twice: at most one
+            // piece was counted for each run and each value before this one, and `most_runs` pieces leave no value to take
+            // out after them.
+            out[ n ] = run_type{ static_cast<low_type>( begin ), static_cast<low_type>( value - 1U ) };
+            n += static_cast<std::size_t>( begin < value );
+            begin = value + 1U;
+            ++vi;
+            value = vi != values.size() ? values[ vi ] : Layout::low_domain_size;   // past every run once there are no more
+        } while ( value <= current.end );
+        if ( begin <= current.end ) {
+            out[ n++ ] = run_type{ static_cast<low_type>( begin ), current.end };
         }
+    }
+    // The runs past the last value are kept whole, copied in one piece.
+    if ( li != left_size ) {
+        copy_few_runs( out + n, left + li, left_size - li );
+        n += left_size - li;
     }
     if ( n == 0 ) {
         return container_handle<Layout, CowPolicy>{};

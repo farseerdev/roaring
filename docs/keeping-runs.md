@@ -95,24 +95,19 @@ The gate lists these with their ceilings. `remove_many_sorted` is not among them
 pass over the runs and the sorted values, clears the bits of a bitset chunk in one pass and compacts an array chunk in
 one pass, and is 0.19x to 0.39x the time of CRoaring's `roaring_bitmap_remove_many` on all four doomed sets.
 
-* `KeepRunsRemove` (`-=`) with scattered singles, and with the mixed set that starts with them: 2.9x to 3.6x plain
-  CRoaring. This is the cost of keeping the smaller form rather than overhead around it. A run chunk that loses more than a few
-  hundred values to an array is, in CRoaring, converted to a bitset from the runs and cleared bit by bit
-  (`run_array_container_andnot`), which costs the same whatever the number of runs, and every later round on that
-  chunk is a bitset minus an array. frsr keeps the runs (a chunk of 190 holes is 760 bytes against 8 KB), so each round
-  is one merge of the chunk's runs (up to about a thousand after four rounds) against the doomed values. Per benchmark
-  iteration (four rounds), from the instruction counters, that is about 4.0 million instructions and 39 thousand mispredicted
-  branches against 1.7 million and 0.4 thousand, at 2.1 instructions per cycle against 3.0; the merge kernel
-  (`difference_run_values`) is more than half of the time, allocation under 1%, and the per-chunk work around it
-  about a fifth. The mispredictions are the data-dependent choice between taking the next run and the next value, and
-  a branch-free form of the same merge measured 2x to 5x slower (a load-latency chain per step). Against the arm that
-  re-optimizes after each deletion to stay as small, the same rounds are 3.6x to 4.8x faster.
-  Not every remedy of the merge helps: galloping over the runs to the one that holds the next doomed value and
-  copying the untouched runs between in one piece (the shape of the array-minus-runs kernel) was measured against the
-  loop, same session, minimum of 9, plain and 64-byte-aligned builds. The singles bands came out 3% to 7% slower
-  (`KeepRunsRemove` 1.06x to 1.07x, `KeepRunsRemoveAnd` 1.03x to 1.05x), mixed, ranges and dense chunks within 1%, the
-  single-chunk run-array and run-run bands within 5% either way, so the loop stays. The cost is therefore not in
-  stepping over untouched runs.
+* `KeepRunsRemove` with scattered singles, and with the mixed set that starts with them, when the deletion keeps the
+  runs (`subtract_keeping_runs()`, the `KeepingRuns` cells). The time buys the smaller form. In CRoaring, and with the
+  plain `-=` here, a run chunk that holds more values than an array can is expanded to a bitset and an array operand is
+  cleared from it bit by bit (`run_array_container_andnot`), which costs the same whatever the number of runs; every
+  later round on that chunk is a bitset minus an array. With the runs kept (a chunk of 190 runs takes 762 bytes, a
+  bitset 8 KB) each round is one merge of the runs with the doomed values.
+  That merge (`difference_run_values()`) tests the end of a run first: a run that ends before the next value is kept
+  after this one comparison, which is what most runs take when there are many runs and few values. Values that lie in
+  the gap before a run are skipped with a galloping search, so only values inside a run go through the steps that cut
+  it, and the runs past the last value are copied in one piece. Each value inside a run writes the piece before it and
+  counts it only if it is not empty: whether two values are neighbours cannot be predicted when many of them lie in
+  one run. `RunManySmallSubtractionsKeepingRuns` times many runs minus few values, and
+  `RunAndNotInplaceKeepingRuns/run_array/values_in_gaps=4000` few runs minus many values between them.
 * `KeepRunsRemove` with sub-ranges: 1.15x to 1.6x, and `KeepRunsRemoveAnd` with sub-ranges 1.1x to 1.2x. The first
   round's difference of an array chunk and the runs used to test every array value against the runs; it now gallops
   past the stretch a run covers and copies the stretch it keeps (the sub-ranges rows were 1.8x to 2.5x and 1.1x to
