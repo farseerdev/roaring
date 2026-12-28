@@ -413,16 +413,16 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
         auto const right_key{ other.chunks_.key( right ) };
         if ( left_key < right_key ) {
             auto const & left_container{ chunks_.slot( left ) };
-            if ( detail::container_size( left_container ) != 0 ) {
+            if ( auto const count{ detail::container_size( left_container ) }; count != 0 ) {
                 scratch.chunks_.push_back( left_key, left_container );
-                scratch.size_ += detail::container_size( left_container );
+                scratch.size_ += count;
             }
             ++left;
         } else if ( right_key < left_key ) {
             auto const & right_container{ other.chunks_.slot( right ) };
-            if ( detail::container_size( right_container ) != 0 ) {
+            if ( auto const count{ detail::container_size( right_container ) }; count != 0 ) {
                 scratch.chunks_.push_back( right_key, right_container );
-                scratch.size_ += detail::container_size( right_container );
+                scratch.size_ += count;
             }
             ++right;
         } else {
@@ -474,17 +474,17 @@ void FRSR_ROARING_BITMAP::union_into( bitmap const & other, bitmap & scratch ) c
 
     while ( left != chunks_.end() ) {
         auto const & left_container{ chunks_.slot( left ) };
-        if ( detail::container_size( left_container ) != 0 ) {
+        if ( auto const count{ detail::container_size( left_container ) }; count != 0 ) {
             scratch.chunks_.push_back( chunks_.key( left ), left_container );
-            scratch.size_ += detail::container_size( left_container );
+            scratch.size_ += count;
         }
         ++left;
     }
     while ( right != other.chunks_.end() ) {
         auto const & right_container{ other.chunks_.slot( right ) };
-        if ( detail::container_size( right_container ) != 0 ) {
+        if ( auto const count{ detail::container_size( right_container ) }; count != 0 ) {
             scratch.chunks_.push_back( other.chunks_.key( right ), right_container );
-            scratch.size_ += detail::container_size( right_container );
+            scratch.size_ += count;
         }
         ++right;
     }
@@ -534,9 +534,9 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
 
         if ( right == other.chunks_.end() || left_key < other.chunks_.key( right ) ) {
             auto const & left_container{ chunks_.slot( left ) };
-            if ( detail::container_size( left_container ) != 0 ) {
+            if ( auto const count{ detail::container_size( left_container ) }; count != 0 ) {
                 scratch.chunks_.push_back( left_key, left_container );
-                scratch.size_ += detail::container_size( left_container );
+                scratch.size_ += count;
             }
         } else {
             auto const & left_container { chunks_.slot( left ) };
