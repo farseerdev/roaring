@@ -17,12 +17,11 @@ import sys
 frsr = 'frsr-rc-lazy'
 plain = 'cpp-cow'
 optimized = 'cpp-cow-opt'
+keeping = 'KeepingRuns'
 families = ( 'KeepRuns', 'RunAndNot', 'AndAfterRunAndNot', 'AndInplaceAfterRunAndNot' )
 
-# Bands expected above 1.05x the plain CRoaring arm, and the ceiling of each. Every KeepRunsRemoveMany band is under
-# 1.0x and has no entry. The end-to-end rounds that keep runs are slower than plain CRoaring where its deletion leaves
-# the chunk a bitset that later rounds clear a word at a time; against the arm that runs run_optimize after each
-# deletion (the fair baseline) only the four-filter intersection is above 1.05x.
+# Bands expected above 1.05x the plain CRoaring arm, and the ceiling of each. Of the end-to-end
+# bands only the subtraction that keeps the runs is among them, with scattered singles.
 known_above = {
     'AndAfterRunAndNot/run_bitset/residue=dense': 1.39,
     'AndAfterRunAndNot/run_bitset/residue=nine_values': 1.22,
@@ -35,15 +34,9 @@ known_above = {
     'AndInplaceAfterRunAndNot/run_bitset/residue=nine_values': 1.18,
     'AndInplaceAfterRunAndNot/run_bitset/residue=three_stretches': 1.26,
     'AndInplaceAfterRunAndNot/run_run/one_cut': 1.25,
-    'KeepRunsRemove/dense_chunks': 1.31,
-    'KeepRunsRemove/mixed': 1.98,
-    'KeepRunsRemove/ranges': 1.75,
-    'KeepRunsRemove/singles': 3.93,
-    'KeepRunsRemoveAnd/mixed': 1.36,
-    'KeepRunsRemoveAnd/ranges': 1.34,
-    'KeepRunsRemoveAnd/singles': 2.89,
-    'KeepRunsRemoveAndMany/ranges': 1.19,
-    'KeepRunsRemoveAndMany/singles': 1.83,
+    'KeepRunsRemoveAndKeepingRuns/singles': 2.52,
+    'KeepRunsRemoveAndManyKeepingRuns/singles': 1.55,
+    'KeepRunsRemoveKeepingRuns/singles': 4.12,
     'RunAndNot/run_bitset/residue=dense': 1.28,
     'RunAndNot/run_bitset/residue=one_stretch': 1.17,
     'RunAndNot/run_run/one_cut': 1.19,
@@ -81,7 +74,8 @@ for name, t in times.items():
     band = parts[ 1 ][ len( frsr ) : ]
     if not any( band.startswith( f ) for f in families ):
         continue
-    ref = lambda arm: f'{parts[ 0 ]}/{arm}{band}/{parts[ 2 ]}'
+    # CRoaring has one way to subtract: both the plain and the run-keeping subtraction are compared with it.
+    ref = lambda arm: f'{parts[ 0 ]}/{arm}{band.replace( keeping, "" )}/{parts[ 2 ]}'
     p = times.get( ref( plain ) )
     o = times.get( ref( optimized ) )
     if p is None:
@@ -114,7 +108,7 @@ if check:
         if o is not None and t / o > known_above_optimized.get( band, margin ):
             print( f'over its ceiling against CRoaring + run_optimize: {band}  {t / o:.2f}x > {known_above_optimized.get( band, margin ):.2f}x', file = sys.stderr )
             failed += 1
-        if bf is not None and bo is not None and bf > bo:
+        if ( keeping in band or band.startswith( 'KeepRunsRemoveMany' ) ) and bf is not None and bo is not None and bf > bo:
             print( f'larger than CRoaring + run_optimize: {band}  {bf} > {bo} bytes', file = sys.stderr )
             failed += 1
     print( f'{failed} band checks failed', file = sys.stderr )

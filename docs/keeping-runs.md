@@ -1,8 +1,7 @@
 # Keeping runs under subtraction
 
-A run chunk that loses values stays a run chunk whenever that is its smallest form. `bitmap -= other`,
-`remove_many*`, `remove_closed_range` and the materialized difference `a - b` all settle through one rule
-(`choose_run_container_kind`):
+`bitmap.subtract_keeping_runs( other )`, `remove_many*` and `remove_closed_range` leave a run chunk that loses values a
+run chunk whenever that is its smallest form. They settle through one rule (`choose_run_container_kind`):
 
 | form | serialized size |
 |---|---|
@@ -15,9 +14,12 @@ result that is one run after a cut stays one run; a run chunk holed by a few tho
 values and stays runs; only when the holes outnumber what a run saves does it become an array or a bitset.
 
 The point is what happens next. A bitmap that is mostly long runs (ids allocated in blocks, ranges of dates, whole
-sub-trees of a hierarchy) and loses values in batches stays small, and the intersections that follow still walk runs,
-not values. CRoaring does not decide again after `roaring_bitmap_andnot_inplace`; its users call
-`roaring_bitmap_run_optimize` to get the smallest form back, which re-examines every container of the bitmap.
+sub-trees of a hierarchy) and loses values in batches stays small.
+
+`bitmap -= other` and `a - b` do what CRoaring does instead: a run chunk that an array is taken out of becomes an array
+up to the array limit and a bitset above it. That is the faster choice when time matters more than size. CRoaring does
+not decide again after `roaring_bitmap_andnot_inplace`; its users call `roaring_bitmap_run_optimize` to get the smallest
+form back, which looks at every container of the bitmap again.
 
 ## What is measured
 
@@ -34,7 +36,8 @@ not values. CRoaring does not decide again after `roaring_bitmap_andnot_inplace`
   (`KeepRunsRemoveAnd`), `-=` then the intersection of the bitmap with four run-heavy filters
   (`KeepRunsRemoveAndMany`; CRoaring has no n-ary intersection, so its arm is `and` then three `and_inplace`), and
   `remove_many` of the sorted doomed ids (`KeepRunsRemoveMany`). Every timed run starts from a copy of the bitmap in
-  every arm. The portable serialized size of the final bitmap is printed once per entry as a `#bytes` line.
+  every arm. The names that end in `KeepingRuns` are the same rounds with `subtract_keeping_runs()` for `-=`. The portable
+  serialized size of the final bitmap is printed once per entry as a `#bytes` line.
 
 Arms of the end-to-end bands: `frsr-rc-lazy` (the library as shipped), `cpp-cow` (CRoaring, nothing between the
 deletion and the intersection) and `cpp-cow-opt` (CRoaring with `roaring_bitmap_run_optimize` after each deletion,
@@ -47,60 +50,62 @@ ceiling for it. `bench/tools/band_ratios.py` pairs these bands with the plain CR
 
 ## Numbers
 
-Linux, AMD Zen 4, clang 23 and g++ 16, Release, `FRSR_ROARING_NO_SBO=1`, `-falign-functions=64`, CRoaring 5.3.0. One process per arm of a
-band, pinned to a core under SCHED_FIFO, minimum of five runs; four builds (clang and g++, glibc and mimalloc). Times
-are the clang/glibc build in microseconds for the whole four rounds; the ratio columns give the range over the four
-builds; below 1.0 is faster than CRoaring.
+Linux, a virtual machine with four AMD Zen 4 cores, clang 23 and g++ 16, Release, `FRSR_ROARING_NO_SBO=1`,
+`-falign-functions=64`, CRoaring 5.3.0. One process per arm, pinned to a core under SCHED_FIFO, minimum of five runs; four
+builds (clang and g++, glibc and mimalloc). Times are the clang/glibc build in microseconds for the whole four rounds; the
+ratio columns give the range over the four builds; below 1.0 is faster than CRoaring.
 
 | rounds of | doomed ids | frsr us | CRoaring us | CRoaring + run_optimize us | frsr / CRoaring | frsr / CRoaring + run_optimize | frsr bytes | CRoaring bytes | CRoaring + run_optimize bytes |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `-=` | singles | 256 | 86 | 915 | 2.91-3.57 | 0.21-0.28 | 245,989 | 635,934 | 245,989 |
-| `-=` | ranges | 27 | 22 | 54 | 1.15-1.59 | 0.26-0.50 | 115,517 | 115,517 | 115,517 |
-| `-=` | dense chunks | 8 | 9 | 70 | 0.88-1.19 | 0.05-0.12 | 244,825 | 244,825 | 244,825 |
-| `-=` | mixed | 51 | 38 | 184 | 1.22-1.80 | 0.18-0.28 | 184,223 | 636,878 | 184,223 |
-| `remove_many` of the sorted ids | singles | 308 | 870 | 915 | 0.34-0.39 | 0.33-0.35 | 245,989 | 245,989 | 245,989 |
-| `remove_many` of the sorted ids | ranges | 533 | 1547 | 1560 | 0.32-0.35 | 0.31-0.34 | 115,517 | 115,517 | 115,517 |
-| `remove_many` of the sorted ids | dense chunks | 1489 | 6707 | 6831 | 0.19-0.22 | 0.18-0.22 | 244,825 | 306,695 | 244,825 |
-| `remove_many` of the sorted ids | mixed | 696 | 2947 | 2929 | 0.20-0.24 | 0.20-0.24 | 184,223 | 193,557 | 184,223 |
-| `-=`, `&=` a filter | singles | 422 | 176 | 1010 | 2.39-2.63 | 0.29-0.42 | 171,843 | 617,234 | 171,843 |
-| `-=`, `&=` a filter | ranges | 126 | 116 | 147 | 1.08-1.22 | 0.64-0.91 | 95,915 | 95,915 | 95,915 |
-| `-=`, `&=` a filter | dense chunks | 132 | 158 | 212 | 0.79-0.91 | 0.41-0.66 | 187,225 | 187,225 | 187,225 |
-| `-=`, `&=` a filter | mixed | 201 | 166 | 342 | 1.18-1.23 | 0.39-0.59 | 142,301 | 602,872 | 142,301 |
-| `-=`, and-many of four filters | singles | 1068 | 517 | 1722 | 2.07-2.44 | 0.53-0.65 | 245,989 | 635,934 | 245,989 |
-| `-=`, and-many of four filters | ranges | 598 | 403 | 438 | 1.48-2.10 | 1.37-1.67 | 115,517 | 115,517 | 115,517 |
-| `-=`, and-many of four filters | dense chunks | 623 | 544 | 608 | 1.15-1.50 | 0.98-1.17 | 244,825 | 244,825 | 244,825 |
-| `-=`, and-many of four filters | mixed | 713 | 529 | 796 | 1.35-1.57 | 0.81-0.97 | 184,223 | 636,878 | 184,223 |
+| `-=` | singles | 85 | 96 | 1121 | 0.89-1.00 | 0.06-0.08 | 635,934 | 635,934 | 245,989 |
+| `-=` | ranges | 18 | 29 | 54 | 0.53-0.75 | 0.24-0.33 | 115,517 | 115,517 | 115,517 |
+| `-=` | dense chunks | 11 | 14 | 64 | 0.77-0.89 | 0.12-0.20 | 244,825 | 244,825 | 244,825 |
+| `-=` | mixed | 38 | 58 | 189 | 0.67-0.82 | 0.18-0.23 | 636,878 | 636,878 | 184,223 |
+| `subtract_keeping_runs()` | singles | 299 | 96 | 1121 | 3.01-3.74 | 0.23-0.27 | 245,989 | 635,934 | 245,989 |
+| `subtract_keeping_runs()` | ranges | 19 | 29 | 54 | 0.58-0.70 | 0.24-0.34 | 115,517 | 115,517 | 115,517 |
+| `subtract_keeping_runs()` | dense chunks | 11 | 14 | 64 | 0.77-0.86 | 0.12-0.18 | 244,825 | 244,825 | 244,825 |
+| `subtract_keeping_runs()` | mixed | 41 | 58 | 189 | 0.71-0.88 | 0.19-0.22 | 184,223 | 636,878 | 184,223 |
+| `remove_many` of the sorted ids | singles | 326 | 1438 | 1316 | 0.23-0.29 | 0.24-0.28 | 245,989 | 245,989 | 245,989 |
+| `remove_many` of the sorted ids | ranges | 357 | 1898 | 1897 | 0.14-0.19 | 0.13-0.20 | 115,517 | 115,517 | 115,517 |
+| `remove_many` of the sorted ids | dense chunks | 760 | 9449 | 9342 | 0.05-0.08 | 0.06-0.08 | 244,825 | 306,695 | 244,825 |
+| `remove_many` of the sorted ids | mixed | 428 | 3994 | 3906 | 0.08-0.11 | 0.08-0.11 | 184,223 | 193,557 | 184,223 |
+| `-=`, `&=` a filter | singles | 119 | 208 | 1250 | 0.57-0.71 | 0.10-0.10 | 617,234 | 617,234 | 171,843 |
+| `-=`, `&=` a filter | ranges | 62 | 133 | 162 | 0.39-0.49 | 0.34-0.38 | 95,915 | 95,915 | 95,915 |
+| `-=`, `&=` a filter | dense chunks | 72 | 193 | 234 | 0.32-0.40 | 0.27-0.31 | 187,225 | 187,225 | 187,225 |
+| `-=`, `&=` a filter | mixed | 81 | 236 | 395 | 0.34-0.52 | 0.20-0.24 | 602,872 | 602,872 | 142,301 |
+| `subtract_keeping_runs()`, `&=` a filter | singles | 409 | 208 | 1250 | 1.87-2.29 | 0.30-0.33 | 171,843 | 617,234 | 171,843 |
+| `subtract_keeping_runs()`, `&=` a filter | ranges | 61 | 133 | 162 | 0.39-0.49 | 0.34-0.38 | 95,915 | 95,915 | 95,915 |
+| `subtract_keeping_runs()`, `&=` a filter | dense chunks | 70 | 193 | 234 | 0.33-0.39 | 0.27-0.30 | 187,225 | 187,225 | 187,225 |
+| `subtract_keeping_runs()`, `&=` a filter | mixed | 126 | 236 | 395 | 0.53-0.64 | 0.28-0.32 | 142,301 | 602,872 | 142,301 |
+| `-=`, and-many of four filters | singles | 449 | 688 | 2196 | 0.65-0.76 | 0.20-0.20 | 635,934 | 635,934 | 245,989 |
+| `-=`, and-many of four filters | ranges | 169 | 499 | 514 | 0.32-0.40 | 0.32-0.36 | 115,517 | 115,517 | 115,517 |
+| `-=`, and-many of four filters | dense chunks | 267 | 673 | 723 | 0.40-0.52 | 0.37-0.46 | 244,825 | 244,825 | 244,825 |
+| `-=`, and-many of four filters | mixed | 421 | 747 | 977 | 0.56-0.72 | 0.43-0.50 | 636,878 | 636,878 | 184,223 |
+| `subtract_keeping_runs()`, and-many of four filters | singles | 828 | 688 | 2196 | 1.20-1.41 | 0.35-0.38 | 245,989 | 635,934 | 245,989 |
+| `subtract_keeping_runs()`, and-many of four filters | ranges | 171 | 499 | 514 | 0.32-0.41 | 0.32-0.37 | 115,517 | 115,517 | 115,517 |
+| `subtract_keeping_runs()`, and-many of four filters | dense chunks | 266 | 673 | 723 | 0.40-0.52 | 0.37-0.45 | 244,825 | 244,825 | 244,825 |
+| `subtract_keeping_runs()`, and-many of four filters | mixed | 386 | 747 | 977 | 0.52-0.61 | 0.39-0.40 | 184,223 | 636,878 | 184,223 |
 
 What it shows:
 
-* The bytes are CRoaring's best, without asking. Where the deletion leaves holes in run chunks (`singles`, `mixed`)
-  plain CRoaring ends at 2.6x to 4.2x the size (636 KB against 184 KB to 246 KB for `-=`; 603 KB against 142 KB with
-  the `&=` rounds); frsr ends at exactly the size CRoaring reaches after `run_optimize`, with no extra pass.
-* Against the fair baseline (CRoaring that re-optimizes after each deletion to stay that small) frsr is faster in
-  every `-=` row, by 2x to 20x, since `run_optimize` costs more than the deletion it follows; with a `&=` after each
-  deletion it is faster by 1.1x to 3.4x. With the four-filter intersection it is faster on singles, level to faster on
-  mixed, level to slower on dense chunks and slower on sub-ranges (see below).
-* `remove_many` of the sorted doomed ids is 3x to 5x faster than CRoaring's `roaring_bitmap_remove_many` (0.19x to
-  0.39x its time) on every doomed set, and ends at the same bytes or fewer (a dense chunk: 245 KB against 307 KB).
-* Against plain CRoaring the deletion by `-=` alone is slower with scattered singles and mixed doomed sets and with
-  sub-ranges (the time buys the size above); it is level on bitset-dense chunks.
-* The single-chunk bands, against the same bands before the runs were kept: a run minus a bitset is 1.2x to 4.7x faster
-  (the intersection after it up to 4.5x; a dense residue is unchanged), a run minus an array with a thousand holes is
-  1.4x to 1.9x faster, the intersection after that one (two run containers of a thousand runs each) is 5x to 8x faster and
-  now 0.4x to 0.5x CRoaring's time (it was 2.2x to 3.8x), and the other single-chunk bands are unchanged.
+* `-=` takes 0.5x to 1.0x the time of CRoaring and leaves the same bytes. With a `&=` or an intersection with four filters
+  after each deletion it takes 0.3x to 0.8x.
+* `remove_many` of the sorted ids takes 0.05x to 0.29x the time of CRoaring's `roaring_bitmap_remove_many`, and ends at the
+  same bytes or fewer (dense chunks: 245 KB against 307 KB). It cuts a run chunk in one merge pass over the runs and the
+  sorted values, clears the bits of a bitset chunk in one pass and compacts an array chunk in one pass.
+* `subtract_keeping_runs()` ends at exactly the size CRoaring reaches after `run_optimize`, with no extra pass. Where the
+  deletion leaves holes in run chunks (`singles`, `mixed`) that is 2.6x to 4.2x smaller than what `-=` and CRoaring leave.
+  Against CRoaring that calls `run_optimize` after each deletion to stay that small the rounds take 0.12x to 0.45x the time.
+* Against plain CRoaring `subtract_keeping_runs()` is slower only with scattered singles (see below).
 
-## Bands still above 1.0x CRoaring
+## Bands above 1.0x CRoaring
 
-The gate lists these with their ceilings. `remove_many_sorted` is not among them: it cuts a run chunk in one merge
-pass over the runs and the sorted values, clears the bits of a bitset chunk in one pass and compacts an array chunk in
-one pass, and is 0.19x to 0.39x the time of CRoaring's `roaring_bitmap_remove_many` on all four doomed sets.
-
-* `KeepRunsRemove` with scattered singles, and with the mixed set that starts with them, when the deletion keeps the
-  runs (`subtract_keeping_runs()`, the `KeepingRuns` cells). The time buys the smaller form. In CRoaring, and with the
-  plain `-=` here, a run chunk that holds more values than an array can is expanded to a bitset and an array operand is
-  cleared from it bit by bit (`run_array_container_andnot`), which costs the same whatever the number of runs; every
-  later round on that chunk is a bitset minus an array. With the runs kept (a chunk of 190 runs takes 762 bytes, a
-  bitset 8 KB) each round is one merge of the runs with the doomed values.
+* `subtract_keeping_runs()` with scattered singles: 3.0x to 3.7x the time of plain CRoaring, 1.9x to 2.3x with a `&=` after
+  each deletion and 1.2x to 1.4x with four filters. The time buys the smaller form. In CRoaring, and with `-=` here, a run
+  chunk that holds more values than an array can is expanded to a bitset and an array operand is cleared from it bit by
+  bit (`run_array_container_andnot`), which costs the same whatever the number of runs; every later round on that chunk is
+  a bitset minus an array. With the runs kept (a chunk of 190 runs takes 762 bytes, a bitset 8 KB) each round is one merge
+  of the runs with the doomed values.
   That merge (`difference_run_values()`) tests the end of a run first: a run that ends before the next value is kept
   after this one comparison, which is what most runs take when there are many runs and few values. Values that lie in
   the gap before a run are skipped with a galloping search, so only values inside a run go through the steps that cut
@@ -108,19 +113,6 @@ one pass, and is 0.19x to 0.39x the time of CRoaring's `roaring_bitmap_remove_ma
   counts it only if it is not empty: whether two values are neighbours cannot be predicted when many of them lie in
   one run. `RunManySmallSubtractionsKeepingRuns` times many runs minus few values, and
   `RunAndNotInplaceKeepingRuns/run_array/values_in_gaps=4000` few runs minus many values between them.
-* `KeepRunsRemove` with sub-ranges: 1.15x to 1.6x, and `KeepRunsRemoveAnd` with sub-ranges 1.1x to 1.2x. The first
-  round's difference of an array chunk and the runs used to test every array value against the runs; it now gallops
-  past the stretch a run covers and copies the stretch it keeps (the sub-ranges rows were 1.8x to 2.5x and 1.1x to
-  1.3x before).
-* `KeepRunsRemoveAnd` with singles and mixed doomed sets: the deletion above, plus the intersection with the filter.
-* `KeepRunsRemoveAndMany` (the intersection of the bitmap with four run-heavy filters): level with or faster than
-  CRoaring's chained `and` on `ranges`, `mixed` and `dense chunks` (0.5x to 1.0x), and 1.2x to 1.7x on `singles`,
-  where the bitmap that reaches the intersection holds its holed chunks as run lists of up to a thousand runs
-  (the smaller form; CRoaring holds them as bitsets). `KeepRunsAndMany` times the same intersection alone, on the
-  bitmap the four rounds of deletion leave. What made the intersection fast: a chunk whose smallest container is a
-  run container keeps its accumulator in run form while the operands met are run containers, and only becomes an
-  array or a bitset when it meets one (it used to be expanded to one of them at once and then pay a word-wise pass
-  per operand), and an array against a run list moves the values a run keeps in one loop.
 * Under 0.1 us per operation, `RunAndNot*` of a run minus a run (`run_run/one_cut`) and a few single-chunk bitset
   residues sit at 1.0x to 1.3x; at that size a few nanoseconds of timer and loop overhead move the ratio.
 
