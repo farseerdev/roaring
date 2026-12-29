@@ -1629,18 +1629,34 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
                 continue;
             }
         }
+        // A full run operand is the result as it is, whatever the accumulator chunk is, when the caller asked for the
+        // conversion.
+        // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, run: a full run operand)
+        if ( conversion == lazy_union_conversion::bitset && right_container.holds_run() && detail::container_is_known_full<layout_type, CowPolicy>( right_container ) ) {
+            left_container = right_container;
+            ++pos1;
+            ++pos2;
+            continue;
+        }
+        // Bitset accumulator, run operand: the run ranges are set in the accumulator's own
+        // block, and its count and endpoints stay stale until the repair. The mutable
+        // as_bitset() write barrier clones a shared block first, as for an array operand.
+        // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, run)
+        if ( left_container.holds_bitset() && right_container.holds_run() ) {
+            auto left_bitset{ left_container.as_bitset() };
+            auto & words{ left_bitset.words.as_array() };
+            detail::set_runs_in_words<layout_type>( words, right_container.as_run().runs );
+            left_bitset.mark_cardinality_stale();
+            left_bitset.mark_endpoints_stale();
+            ++pos1;
+            ++pos2;
+            continue;
+        }
         // The caller asked for the accumulator to become a bitset: a run chunk at its first fold, an array chunk when
         // the operand is a run chunk. The same two chunks are then looked at again, and the arms for a bitset accumulator
-        // OR the operand into it. A full run operand is the result as it is, whatever the accumulator chunk is.
+        // OR the operand into it.
         // [croaring-ref] deps/croaring/src/roaring.c:roaring_bitmap_lazy_or_inplace (container_to_bitset)
-        // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, run: a full run operand)
         if ( conversion == lazy_union_conversion::bitset ) {
-            if ( right_container.holds_run() && detail::container_is_known_full<layout_type, CowPolicy>( right_container ) ) {
-                left_container = right_container;
-                ++pos1;
-                ++pos2;
-                continue;
-            }
             // The slot is replaced as a whole: the old payload is read through a const view, which avoids the clone
             // a mutable view would make of a shared one.
             if ( left_container.holds_run() ) {
@@ -1659,20 +1675,6 @@ void FRSR_ROARING_BITMAP::bulk_or_inplace( bitmap const & other, lazy_union_conv
             // lazy OR left for non-bulk callers.
             detail::or_bitset_bitset_inplace_bulk<layout_type>( left_container.as_bitset(), right_container.as_bitset() );
             full_run_if_completed( left_container );
-            ++pos1;
-            ++pos2;
-            continue;
-        }
-        // Bitset accumulator, run operand: the run ranges are set in the accumulator's own
-        // block, and its count and endpoints stay stale until the repair. The mutable
-        // as_bitset() write barrier clones a shared block first, as for an array operand.
-        // [croaring-ref] include/roaring/containers/containers.h:container_lazy_ior (bitset, run)
-        if ( left_container.holds_bitset() && right_container.holds_run() ) {
-            auto left_bitset{ left_container.as_bitset() };
-            auto & words{ left_bitset.words.as_array() };
-            detail::set_runs_in_words<layout_type>( words, right_container.as_run().runs );
-            left_bitset.mark_cardinality_stale();
-            left_bitset.mark_endpoints_stale();
             ++pos1;
             ++pos2;
             continue;
