@@ -3555,13 +3555,24 @@ static void register_nway_union_sparse(std::size_t count) {
 // `count` bitmaps, each with 5 random values in each of 1024 chunks: the union holds about 5 * count values per
 // chunk (200 to 4000), so each of its containers is accumulated as a bitset and turned back into an array at the
 // end, the conversion the kernel BitsetToArray bands time alone.
+// OrManySingle: `count` bitmaps of one random value each, all in one chunk or spread over `chunks`: next to nothing
+// to merge per operand, so what an operand costs whatever it holds.
 static constexpr std::uint32_t kOrManySparseChunks{ 1024 };
 static constexpr std::size_t   kOrManySparsePer   { 5 };
 
-static std::vector<std::vector<std::uint32_t>> or_many_sparse_values(std::size_t const count) {
-    std::mt19937_64 rng{ 0x0E3A + count };
-    std::vector<std::vector<std::uint32_t>> bitmaps(count);
+struct OrManySparseShape {
+    std::size_t   count;
+    std::uint32_t single_chunks{ 0 };   // 0: OrManySparse
+};
+
+static std::vector<std::vector<std::uint32_t>> or_many_sparse_values(OrManySparseShape const shape) {
+    std::mt19937_64 rng{ 0x0E3A + shape.count };
+    std::vector<std::vector<std::uint32_t>> bitmaps(shape.count);
     for (auto &values : bitmaps) {
+        if (shape.single_chunks != 0) {
+            values.emplace_back(static_cast<std::uint32_t>(rng() % (std::uint64_t{ shape.single_chunks } << 16)));
+            continue;
+        }
         for (std::uint32_t chunk = 0; chunk < kOrManySparseChunks; ++chunk) {
             for (std::size_t j = 0; j < kOrManySparsePer; ++j) {
                 values.emplace_back((chunk << 16) | static_cast<std::uint32_t>(rng() & 0xFFFF));
@@ -3571,20 +3582,28 @@ static std::vector<std::vector<std::uint32_t>> or_many_sparse_values(std::size_t
     return bitmaps;
 }
 
-static std::string or_many_sparse_name(char const *const label, std::size_t const count) {
-    return std::string("set_ops/") + label + "OrManySparse/count=" + std::to_string(count) + "/per=" + std::to_string(kOrManySparsePer);
+static std::string or_many_sparse_name(char const *const label, OrManySparseShape const shape) {
+    auto const count{ "/count=" + std::to_string(shape.count) };
+    return std::string("set_ops/") + label + (shape.single_chunks != 0
+        ? "OrManySingle" + count + "/chunks=" + std::to_string(shape.single_chunks)
+        : "OrManySparse" + count + "/per="    + std::to_string(kOrManySparsePer));
+}
+
+static std::string or_many_sparse_description(char const *const call, OrManySparseShape const shape) {
+    return std::string(call) + " over `count` bitmaps of " + (shape.single_chunks != 0
+        ? "one random value in one of `chunks` chunks."
+        : "5 random values in each of 1024 chunks. [croaring-ref] deps/croaring/microbenchmarks/bitset_to_array_bench.cpp:OrMany");
 }
 
 template <class Arm>
 struct register_frsr_or_many_sparse_registrar {
-    static void run(std::size_t const count) {
+    static void run(OrManySparseShape const shape) {
         Entry e;
-        e.name        = or_many_sparse_name(Arm::label(), count);
-        e.description = "frsr::roaring::bitmap<uint32_t> or_many_in_place() into an empty bitmap over `count` bitmaps "
-                        "of 5 random values in each of 1024 chunks.";
-        e.setup = [count]() -> void * {
+        e.name        = or_many_sparse_name(Arm::label(), shape);
+        e.description = or_many_sparse_description("frsr::roaring::bitmap<uint32_t> or_many_in_place() into an empty bitmap", shape);
+        e.setup = [shape]() -> void * {
             auto *s = new FrsrNWayState<Arm>;
-            for (auto const &values : or_many_sparse_values(count)) { s->bitmaps.emplace_back().add_many(values); }
+            for (auto const &values : or_many_sparse_values(shape)) { s->bitmaps.emplace_back().add_many(values); }
             for (auto const &bm : s->bitmaps) { s->ptrs.emplace_back(&bm); }
             return s;
         };
@@ -3595,7 +3614,7 @@ struct register_frsr_or_many_sparse_registrar {
             return static_cast<int64_t>(s->accumulator.size());
         };
         e.teardown       = [](void *sv) { delete static_cast<FrsrNWayState<Arm> *>(sv); };
-        e.ops_per_run    = static_cast<int64_t>(count);
+        e.ops_per_run    = static_cast<int64_t>(shape.count);
         e.inner_reps     = 1;
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
@@ -3605,14 +3624,13 @@ struct register_frsr_or_many_sparse_registrar {
 #if FRSR_ROARING_HAS_CROARING
 template <class Arm>
 struct register_cpp_or_many_sparse_registrar {
-    static void run(std::size_t const count) {
+    static void run(OrManySparseShape const shape) {
         Entry e;
-        e.name        = or_many_sparse_name(Arm::label(), count);
-        e.description = "CRoaring roaring_bitmap_or_many() over `count` bitmaps of 5 random values in each of 1024 "
-                        "chunks. [croaring-ref] deps/croaring/microbenchmarks/bitset_to_array_bench.cpp:OrMany";
-        e.setup = [count]() -> void * {
+        e.name        = or_many_sparse_name(Arm::label(), shape);
+        e.description = or_many_sparse_description("CRoaring roaring_bitmap_or_many()", shape);
+        e.setup = [shape]() -> void * {
             auto *s = new CppNWayState<Arm>;
-            for (auto const &values : or_many_sparse_values(count)) {
+            for (auto const &values : or_many_sparse_values(shape)) {
                 auto *const bm{ s->bitmaps.emplace_back(Arm::create()) };
                 roaring_bitmap_add_many(bm, values.size(), values.data());
                 s->ptrs.emplace_back(bm);
@@ -3627,7 +3645,7 @@ struct register_cpp_or_many_sparse_registrar {
             return c;
         };
         e.teardown       = [](void *sv) { delete static_cast<CppNWayState<Arm> *>(sv); };
-        e.ops_per_run    = static_cast<int64_t>(count);
+        e.ops_per_run    = static_cast<int64_t>(shape.count);
         e.inner_reps     = 1;
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
@@ -8534,10 +8552,12 @@ void register_benchmarks() {
         register_r64_to_array64(shape);
 #endif
     }
-    for (std::size_t const count : { std::size_t{ 40 }, std::size_t{ 100 }, std::size_t{ 200 }, std::size_t{ 400 }, std::size_t{ 800 } }) {
-        arms::for_each_frsr<register_frsr_or_many_sparse_registrar>(count);
+    for (OrManySparseShape const shape : std::initializer_list<OrManySparseShape>{
+        { 40 }, { 100 }, { 200 }, { 400 }, { 800 }, { 100, 1 }, { 1000, 1 }, { 20'000, 1 }, { 100, 31 }, { 1000, 31 }, { 20'000, 31 }
+    }) {
+        arms::for_each_frsr<register_frsr_or_many_sparse_registrar>(shape);
 #if FRSR_ROARING_HAS_CROARING
-        arms::for_each_croaring<register_cpp_or_many_sparse_registrar>(count);
+        arms::for_each_croaring<register_cpp_or_many_sparse_registrar>(shape);
 #endif
     }
     for (std::size_t count : kCounts) {
