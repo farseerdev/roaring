@@ -3296,6 +3296,39 @@ struct register_frsr_binary_sparse_registrar {
         e.reusable_state = true;
         g_benchmarks.push_back(std::move(e));
     }
+    {
+        Entry e;
+        e.name        = fmt_so(Arm::label(), "DifferenceInplace", count, "sparse");
+        e.description  = "frsr::roaring::bitmap<uint32_t> operator-= over many small array chunks (copies a first).";
+        e.setup        = make_state;
+        e.run          = [](void *sv) -> int64_t {
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
+            TestBitmap32 tmp = s->a;
+            tmp -= s->b;
+            return static_cast<int64_t>(tmp.size());
+        };
+        e.teardown      = free_state;
+        e.ops_per_run   = 1;
+        e.inner_reps    = kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+    {
+        Entry e;
+        e.name        = fmt_so(Arm::label(), "Xor", count, "sparse");
+        e.description  = "frsr::roaring::bitmap<uint32_t> operator^ over many small array chunks.";
+        e.setup        = make_state;
+        e.run          = [](void *sv) -> int64_t {
+            auto *s = static_cast<FrsrBinaryState<Arm> *>(sv);
+            TestBitmap32 r = s->a ^ s->b;
+            return static_cast<int64_t>(r.size());
+        };
+        e.teardown      = free_state;
+        e.ops_per_run   = 1;
+        e.inner_reps    = kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
 }};
 template <class Arm> static void register_frsr_binary_sparse(std::size_t count, std::size_t b_chunk_offset) { register_frsr_binary_sparse_registrar<Arm>::run(count, b_chunk_offset); }
 
@@ -3357,6 +3390,43 @@ struct register_cpp_binary_sparse_registrar {
         e.run          = [](void *sv) -> int64_t {
             auto *s   = static_cast<CppBinaryState<Arm> *>(sv);
             auto *r   = roaring_bitmap_andnot(s->a, s->b);
+            int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
+            roaring_bitmap_free(r);
+            return c;
+        };
+        e.teardown      = free_state;
+        e.ops_per_run   = 1;
+        e.inner_reps    = kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+    {
+        Entry e;
+        e.name        = fmt_so(Arm::label(), "DifferenceInplace", count, "sparse");
+        e.description  = "CRoaring roaring_bitmap_andnot_inplace() over many small array containers (copies a first).";
+        e.setup        = make_state;
+        e.run          = [](void *sv) -> int64_t {
+            auto *s = static_cast<CppBinaryState<Arm> *>(sv);
+            auto *r = Arm::copy(s->a);
+            roaring_bitmap_andnot_inplace(r, s->b);
+            int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
+            roaring_bitmap_free(r);
+            return c;
+        };
+        e.teardown      = free_state;
+        e.ops_per_run   = 1;
+        e.inner_reps    = kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back(std::move(e));
+    }
+    {
+        Entry e;
+        e.name        = fmt_so(Arm::label(), "Xor", count, "sparse");
+        e.description  = "CRoaring roaring_bitmap_xor() over many small array containers.";
+        e.setup        = make_state;
+        e.run          = [](void *sv) -> int64_t {
+            auto *s = static_cast<CppBinaryState<Arm> *>(sv);
+            auto *r = roaring_bitmap_xor(s->a, s->b);
             int64_t c = static_cast<int64_t>(roaring_bitmap_get_cardinality(r));
             roaring_bitmap_free(r);
             return c;
