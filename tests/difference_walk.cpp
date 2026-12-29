@@ -1,7 +1,8 @@
 // An in-place difference (`-=`) walks the chunks of the left bitmap against those of the right one: a chunk the right
 // side does not hold stays where it is, a chunk that is subtracted away leaves the table, and once the right side
 // has no chunk left the rest of the left table is kept as it stands. The count of the bitmap stays exact through
-// all of them, for the narrow chunk keys of a flat table and the wide ones of a tree.
+// all of them, for the narrow chunk keys of a flat table and the wide ones of a tree. The difference written to a new
+// bitmap (`-`) has the same values and changes neither operand.
 
 #include "bitmap_definitions.hpp"
 
@@ -62,6 +63,15 @@ protected:
         auto const actual{ result.to_vector() };
         EXPECT_TRUE( std::ranges::equal( actual, expected ) ) << what;
         EXPECT_EQ( result.container_count(), bitmap_of( expected ).container_count() ) << what;
+
+        auto const source{ bitmap_of( left ) };
+        auto const difference{ source - operand };
+        EXPECT_EQ( difference.validate(), nullptr ) << what;
+        EXPECT_EQ( difference.size(), expected.size() ) << what;
+        EXPECT_TRUE( std::ranges::equal( difference.to_vector(), expected ) ) << what;
+        EXPECT_EQ( difference.container_count(), result.container_count() ) << what;
+        EXPECT_TRUE( std::ranges::equal( source .to_vector(), left  ) ) << what;
+        EXPECT_TRUE( std::ranges::equal( operand.to_vector(), right ) ) << what;
     }
 };
 
@@ -108,6 +118,29 @@ TYPED_TEST( DifferenceWalk, LongStretchesOfUntouchedChunksAreKept ) {
     auto partly{ test::values_of( { 6, 1200 }, 2, 9973 ) };
     partly.merge( test::values_of( { 300, 1794 }, 6, 9973 ) );
     test::expect_difference( left, partly, "chunks subtracted partly and wholly in turn" );
+}
+
+// Arrays of many sizes, each chunk emptied followed by one that keeps values, larger or smaller than it, with an array and
+// a bitset on the right side in turn: what an emptied chunk was written into is used again for the chunk after it.
+TYPED_TEST( DifferenceWalk, ArraysThatKeepValuesFollowArraysThatAreEmptied ) {
+    using test = DifferenceWalk<TypeParam>;
+    typename test::values_type left, right;
+    std::uint64_t const sizes[]{ 1, 40, 3, 4000, 7, 8, 300, 2, 2500, 5, 64, 1000 };
+    std::uint64_t key{ 0 };
+    for ( auto const size : sizes ) {
+        for ( auto const next_size : sizes ) {
+            auto const emptied{ test::values_of( { key }, size, 13 ) };
+            left .insert( emptied.begin(), emptied.end() );
+            right.insert( emptied.begin(), emptied.end() );
+            if ( key % 4 == 0 ) {
+                right.merge( test::values_of( { key }, 5000, 13 ) );
+            }
+            left .merge( test::values_of( { key + 1 }, next_size, 13 ) );
+            right.merge( test::values_of( { key + 1 }, key % 8 == 2 ? 5000 : 4, 26 ) );
+            key += 2;
+        }
+    }
+    test::expect_difference( left, right, "emptied chunks and chunks that keep values in turn" );
 }
 
 TYPED_TEST( DifferenceWalk, TheCountStaysExactAcrossChunksOfEveryKind ) {

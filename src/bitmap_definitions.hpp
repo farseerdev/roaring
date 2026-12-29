@@ -524,6 +524,25 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
         }
     } };
 
+    // The arms with an array on the left write their result straight into a new array. The payload of a result that turns
+    // out empty is kept for the next pair, so a run of pairs that leave nothing allocates once. A payload of more than
+    // twice what the left array can fill is not used: the result would keep all of it.
+    handle_type spare;
+    auto const push_array_result{ [ &scratch, &spare ]( chunk_type const key, std::uint32_t const left_count, auto const & write_values ) {
+        bool const spare_fits{ spare.spilled() && spare.template payload_capacity<low_type>() <= std::max( 2 * left_count, 16U ) };
+        handle_type container{ spare_fits ? std::move( spare ) : scratch.chunks_.take_retired( detail::container_kind::array ) };
+        auto array{ detail::as_array_already_private( container ) };
+        write_values( array.values );
+        if ( array.values.empty() ) {
+            spare = std::move( container );
+            return;
+        }
+        array.sync_header();
+        auto const count{ static_cast<size_type>( array.values.size() ) };
+        scratch.chunks_.push_back( key, std::move( container ) );
+        scratch.size_ += count;
+    } };
+
     auto left{ chunks_.begin() };
     auto right{ other.chunks_.begin() };
     while ( left != chunks_.end() ) {
@@ -545,19 +564,9 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
                 // Difference directly into the result array's storage: a\b ⊆ a is
                 // always an array (|result| ≤ |a| < bitset threshold), so skip the
                 // scratch buffer and the scratch→container copy (see intersect_into).
-                handle_type result_handle{ scratch.chunks_.take_retired( detail::container_kind::array ) };
-                auto result_array{ result_handle.as_array() };
-                detail::difference_array_array_to_vector<layout_type>(
-                    left_container.as_array(),
-                    right_container.as_array(),
-                    result_array.values
-                );
-                if ( !result_array.values.empty() ) {
-                    result_array.sync_header();
-                    auto const count{ static_cast<size_type>( result_array.values.size() ) };
-                    scratch.chunks_.push_back( left_key, std::move( result_handle ) );
-                    scratch.size_ += count;
-                }
+                push_array_result( left_key, static_cast<std::uint32_t>( left_container.count() ), [ & ]( auto & values ) {
+                    detail::difference_array_array_to_vector<layout_type>( left_container.as_array(), right_container.as_array(), values );
+                } );
                 ++left;
                 continue;
             }
@@ -572,24 +581,13 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
                 continue;
             }
             if ( left_container.holds_array() && right_container.holds_bitset() ) {
-                // array\bitset: result ⊆ array ⇒ write straight into a fresh/retired
-                // array handle (same D2a direct-fill as materializing array∩bitset
+                // array\bitset: result ⊆ array ⇒ write straight into the result array
+                // (same D2a direct-fill as materializing array∩bitset
                 // in combine). Without this arm every mixed pair fell through to
                 // combine_containers_for_policy's visit/scratch path.
-                handle_type result_handle{ scratch.chunks_.take_retired( detail::container_kind::array ) };
-                auto result_array{ result_handle.as_array() };
-                detail::filter_array_bitset_into<layout_type>(
-                    left_container.as_array(),
-                    right_container.as_bitset(),
-                    false,
-                    result_array.values
-                );
-                if ( !result_array.values.empty() ) {
-                    result_array.sync_header();
-                    auto const count{ static_cast<size_type>( result_array.values.size() ) };
-                    scratch.chunks_.push_back( left_key, std::move( result_handle ) );
-                    scratch.size_ += count;
-                }
+                push_array_result( left_key, static_cast<std::uint32_t>( left_container.count() ), [ & ]( auto & values ) {
+                    detail::filter_array_bitset_into<layout_type>( left_container.as_array(), right_container.as_bitset(), false, values );
+                } );
                 ++left;
                 continue;
             }

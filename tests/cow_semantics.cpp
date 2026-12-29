@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <new>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -326,6 +327,47 @@ TYPED_TEST( RefcountedCow, SoleReferentMutatesInPlace ) {
     EXPECT_EQ( payload_of( handle ), payload_before );
     ASSERT_TRUE( mutable_ref.remove( low_type{ 0 } ) );
     EXPECT_EQ( handle.cardinality(), 63U );
+}
+
+// A difference written to a new bitmap makes one payload for all the arrays it empties, however many they are.
+TYPED_TEST( RefcountedCow, ArraysADifferenceEmptiesShareOnePayload ) {
+    using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
+    auto const allocations_of{ []( std::uint32_t const chunks ) {
+        bitmap_type left;
+        for ( std::uint32_t i{ 0 }; i < chunks * 64U; ++i ) {
+            std::ignore = left.add( ( i / 64U ) * 65'536U + ( i % 64U ) * 3U );
+        }
+        bitmap_type right{ left };
+        std::ignore = right.add( chunks * 65'536U );   // so that the two do not share a table
+        auto const allocations_before{ g_total_allocations.load() };
+        auto const difference{ left - right };
+        EXPECT_TRUE( difference.empty() );
+        return g_total_allocations.load() - allocations_before;
+    } };
+    FRSR_EXPECT_ALLOC_EQ( allocations_of( 200 ), allocations_of( 20 ) );
+}
+
+// The small array after an array of 4000 values that is emptied does not get the payload of the large one: it has no room
+// for 1000 more values.
+TYPED_TEST( RefcountedCow, ASmallDifferenceDoesNotKeepThePayloadOfALargeEmptiedArray ) {
+    using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
+    bitmap_type left, right;
+    for ( std::uint32_t i{ 0 }; i < 4000; ++i ) {
+        std::ignore = left .add( i * 3 );
+        std::ignore = right.add( i * 3 );
+    }
+    for ( std::uint32_t i{ 0 }; i < 100; ++i ) {
+        std::ignore = left.add( 65'536 + i * 3 );
+    }
+    std::ignore = right.add( 65'536 );
+    auto difference{ left - right };
+    EXPECT_EQ( difference.size(), 99U );
+    auto const allocations_before{ g_total_allocations.load() };
+    for ( std::uint32_t i{ 100 }; i < 1100; ++i ) {
+        std::ignore = difference.add( 65'536 + i * 3 );
+    }
+    auto const grew{ g_total_allocations.load() != allocations_before };
+    FRSR_EXPECT_ALLOC_EQ( grew, true );
 }
 
 // Adding values an array holds, or removing values it does not hold, neither allocates nor ends the sharing.
