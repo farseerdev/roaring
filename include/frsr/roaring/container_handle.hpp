@@ -1273,6 +1273,47 @@ template <typename E>
     return first_not_below<gap>( carr, num_blocks, [ value ]( E const * const block ) noexcept { return block[ gap - 1 ] < value; } );
 }
 
+// Whether 16 ascending values hold `value`.
+template <typename E>
+[[nodiscard]] [[gnu::always_inline]] inline bool block_contains( E const * const blk, E const value ) noexcept {
+    // The whole point of the block search is to end on a BRANCHLESS 16-element
+    // probe: the scalar fallback below is an early-exit loop whose per-element
+    // compare is data-dependent and essentially unpredictable (~8 mispredicts
+    // per lookup), which costs more than the branchy binary search this
+    // algorithm is meant to beat. Every SIMD ISA we build for therefore needs
+    // its own arm here — leaving one on the scalar path silently makes that
+    // platform slower than plain binary search, which is exactly what happened
+    // on AArch64 (array-container contains ran 1.6-3.0x the CRoaring arm,
+    // while x86 sat at parity and dense/run-container shapes were unaffected).
+#if ( defined(_M_X64) || defined(__x86_64__) )
+    if constexpr ( sizeof( E ) == 2 ) {
+        __m128i const needle{ _mm_set1_epi16( static_cast<short>( value ) ) };
+        __m128i const v0{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( blk ) ) };
+        __m128i const v1{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( blk + 8 ) ) };
+        __m128i const hit{ _mm_or_si128( _mm_cmpeq_epi16( v0, needle ), _mm_cmpeq_epi16( v1, needle ) ) };
+        return _mm_movemask_epi8( hit ) != 0;
+    }
+#elif ( defined(__aarch64__) || defined(_M_ARM64) )
+    if constexpr ( sizeof( E ) == 2 ) {
+        // Mirrors the SSE2 arm: two 8-lane compares, OR'd, then a horizontal
+        // "any lane set" reduction. vmaxvq_u16 yields 0xFFFF iff some lane
+        // matched (vceqq produces all-ones lanes), and is AArch64-only --
+        // hence the __aarch64__/_M_ARM64 guard rather than __ARM_NEON.
+        uint16x8_t const needle{ vdupq_n_u16( static_cast<std::uint16_t>( value ) ) };
+        uint16x8_t const v0{ vld1q_u16( reinterpret_cast<std::uint16_t const *>( blk ) ) };
+        uint16x8_t const v1{ vld1q_u16( reinterpret_cast<std::uint16_t const *>( blk + 8 ) ) };
+        uint16x8_t const hit{ vorrq_u16( vceqq_u16( v0, needle ), vceqq_u16( v1, needle ) ) };
+        return vmaxvq_u16( hit ) != 0;
+    }
+#endif
+    for ( int32_t j = 0; j < 16; ++j ) {
+        if ( blk[ j ] >= value ) {
+            return blk[ j ] == value;
+        }
+    }
+    return false;
+}
+
 // SIMD block + branchless binary-search membership test over a sorted array.
 // Algorithm by Daniel Lemire, "You can beat the binary search"
 // (https://lemire.me/blog/2026/04/27/you-can-beat-the-binary-search/);
@@ -1296,44 +1337,9 @@ template <typename E>
     }
 
     auto const num_blocks{ cardinality / gap };
-    auto const * const blk{ first_block_reaching( carr, static_cast<std::size_t>( num_blocks ), value ) };
-    if ( blk != carr + static_cast<std::ptrdiff_t>( num_blocks * gap ) ) {
-        // The whole point of the block search is to end on a BRANCHLESS 16-element
-        // probe: the scalar fallback below is an early-exit loop whose per-element
-        // compare is data-dependent and essentially unpredictable (~8 mispredicts
-        // per lookup), which costs more than the branchy binary search this
-        // algorithm is meant to beat. Every SIMD ISA we build for therefore needs
-        // its own arm here — leaving one on the scalar path silently makes that
-        // platform slower than plain binary search, which is exactly what happened
-        // on AArch64 (array-container contains ran 1.6-3.0x the CRoaring arm,
-        // while x86 sat at parity and dense/run-container shapes were unaffected).
-#if ( defined(_M_X64) || defined(__x86_64__) )
-        if constexpr ( sizeof( E ) == 2 ) {
-            __m128i const needle{ _mm_set1_epi16( static_cast<short>( value ) ) };
-            __m128i const v0{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( blk ) ) };
-            __m128i const v1{ _mm_loadu_si128( reinterpret_cast<__m128i const *>( blk + 8 ) ) };
-            __m128i const hit{ _mm_or_si128( _mm_cmpeq_epi16( v0, needle ), _mm_cmpeq_epi16( v1, needle ) ) };
-            return _mm_movemask_epi8( hit ) != 0;
-        }
-#elif ( defined(__aarch64__) || defined(_M_ARM64) )
-        if constexpr ( sizeof( E ) == 2 ) {
-            // Mirrors the SSE2 arm: two 8-lane compares, OR'd, then a horizontal
-            // "any lane set" reduction. vmaxvq_u16 yields 0xFFFF iff some lane
-            // matched (vceqq produces all-ones lanes), and is AArch64-only --
-            // hence the __aarch64__/_M_ARM64 guard rather than __ARM_NEON.
-            uint16x8_t const needle{ vdupq_n_u16( static_cast<std::uint16_t>( value ) ) };
-            uint16x8_t const v0{ vld1q_u16( reinterpret_cast<std::uint16_t const *>( blk ) ) };
-            uint16x8_t const v1{ vld1q_u16( reinterpret_cast<std::uint16_t const *>( blk + 8 ) ) };
-            uint16x8_t const hit{ vorrq_u16( vceqq_u16( v0, needle ), vceqq_u16( v1, needle ) ) };
-            return vmaxvq_u16( hit ) != 0;
-        }
-#endif
-        for ( int32_t j = 0; j < gap; ++j ) {
-            if ( blk[ j ] >= value ) {
-                return blk[ j ] == value;
-            }
-        }
-        return false;
+    auto const block{ first_block_reaching( carr, static_cast<std::size_t>( num_blocks ), value ) };
+    if ( block != carr + static_cast<std::ptrdiff_t>( num_blocks * gap ) ) {
+        return block_contains( block, value );
     }
 
     for ( int32_t j = num_blocks * gap; j < cardinality; ++j ) {
@@ -1344,6 +1350,51 @@ template <typename E>
     }
     return false;
 }
+
+// Membership tests of ascending values in one sorted array of fewer than 16 values, none of them above the array's last.
+template <typename E>
+class ascending_short_array_lookup {
+public:
+    explicit ascending_short_array_lookup( E const * const values ) noexcept : at_{ values } {}
+
+    [[nodiscard]] [[gnu::always_inline]] bool contains( E const value ) noexcept {
+        while ( *at_ < value ) { ++at_; }
+        return *at_ == value;
+    }
+
+private:
+    E const * at_;
+};
+
+// The same for an array of at least 16 values. It keeps the block of 16 values the last test ended in, tries
+// that one and the one after it, and then searches the whole array again: a search that went on from the last one could not
+// begin before that one has ended, while the processor overlaps searches that do not depend on each other.
+template <typename E>
+class ascending_array_lookup {
+public:
+    static constexpr std::size_t gap{ 16 };
+
+    ascending_array_lookup( E const * const values, std::uint32_t const size ) noexcept : values_{ values }, size_{ size } {}
+
+    [[nodiscard]] [[gnu::always_inline]] bool contains( E const value ) noexcept {
+        assert( size_ >= gap && value <= values_[ size_ - 1 ] );
+        if ( values_[ at_ + gap - 1 ] < value ) {
+            // a block need not start at a multiple of 16: the last one ends with the array
+            auto const last{ size_ - gap };
+            at_ = std::min( at_ + gap, last );
+            if ( values_[ at_ + gap - 1 ] < value ) {
+                at_ = std::min( static_cast<std::size_t>( first_block_reaching( values_, size_ / gap, value ) - values_ ), last );
+            }
+        }
+        return block_contains( values_ + at_, value );
+    }
+
+private:
+    // As two 32-bit members, clang keeps size_ and at_ in one register, and the next search then waits for the last one.
+    E const *   values_;
+    std::size_t size_;
+    std::size_t at_{ 0 };
+};
 
 // The index of the first value of a sorted array that is not below `value` (size: there is none).
 template <typename E>

@@ -6,6 +6,7 @@
 #include <frsr/roaring/sorted_search.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -91,6 +92,38 @@ template <std::unsigned_integral LowType>
     auto const found{ interleaved_binary_search( runs, static_cast<std::int32_t>( count ), value ) };
     return static_cast<std::uint32_t>( found >= 0 ? found + 1 : -found - 1 );
 }
+
+// Membership tests of ascending values, none of them above the last run's end, in a list of runs. The run of the first value is
+// found with the search contains() uses, which answers soonest when its branches are predicted. A later value is looked for
+// in the run the one before it ended in, in the next one, and then in the whole list without branches: which run a value of
+// a short sequence falls into is hard to predict, and searches that do not depend on each other overlap.
+template <std::unsigned_integral LowType>
+class ascending_run_lookup {
+public:
+    ascending_run_lookup( run<LowType> const * const runs, std::uint32_t const count, LowType const first ) noexcept : runs_{ runs }, count_{ count }, at_{ runs } {
+        auto const up_to_first{ runs_beginning_up_to( runs, count, first ) };
+        if ( up_to_first != 0 ) { at_ += up_to_first - 1; }
+    }
+
+    [[nodiscard]] [[gnu::always_inline]] bool contains( LowType const value ) noexcept {
+        assert( value <= runs_[ count_ - 1 ].end );
+        if ( at_->end < value ) {
+            ++at_;
+            if ( at_->end < value ) { at_ = first_run_reaching( value ); }
+        }
+        return at_->begin <= value;
+    }
+
+private:
+    // The first run that does not end below `value`; there is one.
+    [[nodiscard]] [[gnu::always_inline]] run<LowType> const * first_run_reaching( LowType const value ) const noexcept {
+        return first_not_below( runs_, count_, [ value ]( run<LowType> const * const entry ) noexcept { return entry->end < value; } );
+    }
+
+    run<LowType> const * runs_;
+    std::size_t          count_;
+    run<LowType> const * at_;
+};
 
 // The runs from `at` on move by one place: up, with `run` in the place they leave, or down, over the run at `at`.
 template <typename Runs>

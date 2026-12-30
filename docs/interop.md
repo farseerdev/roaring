@@ -57,6 +57,8 @@ ever stored in a bitmap: what an operation keeps is built in fresh storage.
   it covers (a chunk it covers entirely is complemented without being read twice), as `flip_closed_range` does.
 * A **sorted range of keys** is grouped by chunk in a scratch array (or a bitset past the array limit);
   random-access ranges are searched by galloping, so a few keys against a large bitmap cost the keys.
+  `intersects` gathers nothing: it looks the keys up in the chunk's container one after the other, where they lie, and
+  stops at the first that is held.
 * An **unsorted range of keys** has three treatments. `intersects` and `is_superset_of` probe key by key (a
   binary search of the chunk table and one container lookup) at any size, since they stop at the first answer.
   `and_with` and `and_cardinality` probe below 2048 keys, where the cost follows the keys and not the bitmap;

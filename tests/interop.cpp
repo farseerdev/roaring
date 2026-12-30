@@ -320,6 +320,110 @@ TYPED_TEST( InteropTest, KeyOperands ) {
     }
 }
 
+// Whether ascending keys meet a bitmap: spans of keys it does not hold, with one it holds at the front, in the middle, at
+// the back or nowhere, against chunks of each container kind that hold their first and last key or not.
+TYPED_TEST( InteropTest, SortedKeysMeetEachContainerKind ) {
+    using Bitmap = TypeParam;
+    using key_type = typename Bitmap::key_type;
+    constexpr auto max{ domain<Bitmap>::max };
+    std::mt19937_64 rng{ 77 };
+    auto const check{ []( Bitmap const & bitmap, std::vector<key_type> const & keys, bool const expected ) {
+        ASSERT_EQ( std::ranges::any_of( keys, [ & ]( key_type const key ) { return bitmap.contains( key ); } ), expected );
+        EXPECT_EQ( bitmap.intersects( sorted_keys{ keys } ), expected );
+        EXPECT_EQ( bitmap.intersects( sorted_keys{ std::span{ keys } } ), expected );
+        EXPECT_EQ( bitmap.intersects( std::span{ keys } ), expected );   // found to ascend
+        EXPECT_EQ( bitmap.intersects( sorted_keys{ std::list<key_type>( keys.begin(), keys.end() ) } ), expected );
+    } };
+    for ( auto const kind : { shape::single, shape::sparse, shape::array, shape::runs, shape::dense_bitset, shape::full } ) {
+        for ( bool const ends_held : { false, true } ) {
+            // chunks 0, 1 and 3 hold keys, 2 and 4 do not
+            oracle_set content;
+            for ( std::uint64_t const chunk : { 0U, 1U, 3U } ) { fill_chunk( content, chunk, kind, rng, max ); }
+            for ( std::uint64_t const chunk : { 0U, 1U, 3U } ) {
+                for ( std::uint64_t const low : { std::uint64_t{ 0 }, std::min( max, std::uint64_t{ 65535 } ) } ) {
+                    auto const key{ ( chunk << 16 ) + low };
+                    if ( key > max ) { continue; }
+                    if ( ends_held ) { content.push_back( key ); } else { std::erase( content, key ); }
+                }
+            }
+            finalize( content );
+            auto const bitmap{ make_bitmap<Bitmap>( content, true ) };
+            SCOPED_TRACE( "shape " + std::to_string( static_cast<int>( kind ) ) + ( ends_held ? ", ends held" : ", ends not held" ) );
+            check( bitmap, {}, false );
+            check( Bitmap{}, { key_type{ 0 }, static_cast<key_type>( max ) }, false );
+
+            auto const top{ std::min( max, ( std::uint64_t{ 5 } << 16 ) - 1 ) };
+            for ( std::size_t const length : { 1U, 2U, 7U, 40U, 300U, 9000U } ) {
+                std::vector<key_type> absent;
+                for ( std::uint64_t const low : { std::uint64_t{ 0 }, std::uint64_t{ 65535 } } ) {
+                    for ( std::uint64_t chunk{ 0 }; chunk < 5; ++chunk ) {
+                        auto const key{ ( chunk << 16 ) + low };
+                        if ( key <= max && !std::ranges::binary_search( content, key ) ) { absent.push_back( static_cast<key_type>( key ) ); }
+                    }
+                }
+                for ( std::size_t tries{ 0 }; absent.size() < length && tries < 20 * length; ++tries ) {
+                    auto const key{ rng() % ( top + 1 ) };
+                    if ( !std::ranges::binary_search( content, key ) ) { absent.push_back( static_cast<key_type>( key ) ); }   // repeats happen
+                }
+                std::ranges::shuffle( absent, rng );
+                absent.resize( std::min( absent.size(), length ) );
+                std::ranges::sort( absent );
+                check( bitmap, absent, false );
+                if ( content.empty() ) { continue; }
+                for ( auto const held : { content.front(), content[ content.size() / 2 ], content[ rng() % content.size() ], content.back() } ) {
+                    auto keys{ absent };
+                    keys.insert( std::ranges::lower_bound( keys, static_cast<key_type>( held ) ), static_cast<key_type>( held ) );
+                    check( bitmap, keys, true );
+                }
+                if ( ::testing::Test::HasFailure() ) { return; }
+            }
+        }
+    }
+}
+
+// The same around the 16 values of an array that one step of its search takes in.
+TYPED_TEST( InteropTest, SortedKeysMeetArraysAroundOneBlock ) {
+    using Bitmap = TypeParam;
+    using key_type = typename Bitmap::key_type;
+    for ( unsigned size{ 14 }; size <= 33; ++size ) {
+        Bitmap bitmap;
+        std::vector<key_type> between;
+        for ( unsigned i{ 0 }; i < size; ++i ) {
+            bitmap.add( static_cast<key_type>( 3 * i + 1 ) );
+            between.push_back( static_cast<key_type>( 3 * i ) );
+            between.push_back( static_cast<key_type>( 3 * i + 2 ) );
+        }
+        EXPECT_FALSE( bitmap.intersects( sorted_keys{ between } ) ) << size;
+        for ( unsigned i{ 0 }; i < size; ++i ) {
+            auto keys{ between };
+            keys.insert( keys.begin() + 2 * i + 1, static_cast<key_type>( 3 * i + 1 ) );
+            EXPECT_TRUE( bitmap.intersects( sorted_keys{ keys } ) ) << size << ' ' << i;
+        }
+    }
+}
+
+#ifdef NDEBUG   // other builds assert the order
+// Keys wrongly declared sorted may give a wrong answer, but nothing outside the containers is read: a key of a lower chunk
+// follows one of the chunk looked at. (An address sanitizer build checks the reads.)
+TYPED_TEST( InteropTest, KeysWronglyDeclaredSortedReadNothingOutsideTheContainers ) {
+    using Bitmap = TypeParam;
+    using key_type = typename Bitmap::key_type;
+    if ( domain<Bitmap>::max <= 65535 ) { return; }
+    auto const high{ static_cast<key_type>( std::uint64_t{ 5 } << 16 ) };
+    std::vector<key_type> const keys{ high, static_cast<key_type>( ( std::uint64_t{ 1 } << 16 ) + 65535 ) };
+    for ( unsigned const size : { 1U, 12U, 40U } ) {
+        oracle_set values;
+        oracle_set runs;
+        for ( unsigned i{ 0 }; i < size; ++i ) {
+            values.push_back( high + 10 + 2 * i );
+            for ( unsigned at{ 0 }; at < 100; ++at ) { runs.push_back( high + 10 + 200 * i + at ); }
+        }
+        static_cast<void>( make_bitmap<Bitmap>( values, true ).intersects( sorted_keys{ keys } ) );
+        static_cast<void>( make_bitmap<Bitmap>( runs  , true ).intersects( sorted_keys{ keys } ) );
+    }
+}
+#endif
+
 // unsorted keys on both sides of the size where probing key by key gives way to sorting a copy and merging
 TYPED_TEST( InteropTest, UnsortedKeysAroundTheProbeLimit ) {
     using Bitmap = TypeParam;

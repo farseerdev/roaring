@@ -542,6 +542,27 @@ public:
         refresh();
     }
 
+    // Whether `container`, of the current chunk, holds one of the chunk's keys. In place of piece() and advance(): the keys
+    // are looked up where they lie, none is gathered, and the first one held ends the walk. Without one the source
+    // stands at the first key above all of the container's, which may be of the same chunk.
+    [[nodiscard]] bool any_held_or_pass( handle_type const & container ) {
+        switch ( container.kind() ) {
+            case container_kind::array : {
+                auto const values{ container.as_array().values };
+                using lookup = ascending_array_lookup<low_type>;
+                return values.size() < lookup::gap
+                    ? any_or_pass( ascending_short_array_lookup<low_type>{ values.data() }, values.back() )
+                    : any_or_pass( lookup{ values.data(), values.size() }, values.back() );
+            }
+            case container_kind::run   : {
+                auto const runs{ container.as_run().runs };
+                return any_or_pass( ascending_run_lookup<low_type>{ runs.data(), static_cast<std::uint32_t>( runs.size() ), Layout::low_key( static_cast<key_type>( *cur_ ) ) }, runs.back().end );
+            }
+            case container_kind::bitset: return any_or_pass( container.as_bitset(), std::numeric_limits<low_type>::max() );   // its last value would have to be looked for
+        }
+        std::unreachable();
+    }
+
     void seek( chunk_type const key ) {
         if ( at_end() || !( chunk_ < key ) ) { return; }
         built_ = false;
@@ -576,6 +597,24 @@ private:
 
     void refresh() {
         if ( !at_end() ) { chunk_ = Layout::chunk_key( static_cast<key_type>( *cur_ ) ); }
+    }
+
+    // any_held_or_pass() for one container kind: `held.contains( low )` is asked for the keys up to `last`, in order.
+    template <typename Held>
+    [[nodiscard, gnu::always_inline]] bool any_or_pass( Held held, low_type const last ) {
+        assert( !built_ );
+        auto const first_key{ Layout::chunk_base( chunk_ ) };
+        auto it{ cur_ };
+        for ( ; it != end_ && in_domain( *it ); ++it ) {
+            auto const key{ static_cast<key_type>( *it ) };
+            // The difference is large for a key below the chunk too, which keys that do not ascend can bring here: the lookups
+            // read past the container's end for a value above its last one.
+            if ( last < static_cast<key_type>( key - first_key ) ) { break; }
+            if ( held.contains( Layout::low_key( key ) ) ) { return true; }
+        }
+        cur_ = it;
+        refresh();
+        return false;
     }
 
     // The end of the current chunk's keys, without gathering them.
@@ -633,6 +672,11 @@ private:
     std::array<std::uint64_t, Layout::word_count>   words_;
     handle_type                                     piece_{};
 };
+
+template <typename Source>
+inline constexpr bool is_keys_source_v{ false };
+template <typename Layout, typename CowPolicy, typename It, typename Sent>
+inline constexpr bool is_keys_source_v<keys_source<Layout, CowPolicy, It, Sent>>{ true };
 
 // The pieces of a bit string in memory: bit i stands for the key `base + i`. A chunk that is covered by
 // whole, 8-byte aligned words of the string is viewed in place; every other chunk (a base that is not aligned

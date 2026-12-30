@@ -11,7 +11,8 @@
 // not visited one by one.
 //
 //   - A sorted range of keys is grouped by chunk into array pieces (bitset pieces when a chunk holds more keys
-//     than an array does) in a small scratch buffer.
+//     than an array does) in a small scratch buffer. Only intersects gathers nothing: it looks the keys up one after
+//     the other and stops at the first that is held.
 //   - A bit string is viewed in place when whole aligned words cover a chunk, and is assembled by shifts and
 //     masks into one scratch block otherwise.
 //   - A key interval is a run piece per chunk, produced on demand; a chunk it covers entirely is never
@@ -576,6 +577,33 @@ struct interop_engine {
         return found;
     }
 
+    // The same for sorted keys, none of which is gathered into a piece.
+    template <typename Source>
+    [[nodiscard]] static bool intersects_keys( Bitmap const & self, Source & source ) {
+        auto at{ self.chunks_.begin() };
+        if ( at == self.chunks_.end() || source.at_end() ) { return false; }
+        // Many keys over the whole bitmap mostly begin in its first chunk. The processor then goes on to the container at once,
+        // without waiting for a search of the chunk table.
+        if ( self.chunks_.key( at ) != source.key() ) {
+            // find() is the faster search, and mostly the bitmap has the chunk of the first key
+            at = self.chunks_.find( source.key() );
+            if ( at == self.chunks_.end() ) { at = self.chunks_.lower_bound( source.key() ); }
+        }
+        while ( at != self.chunks_.end() && !source.at_end() ) {
+            auto const key{ self.chunks_.key( at ) };
+            if ( key < source.key() ) {
+                at = self.chunks_.lower_bound( source.key(), at );
+            } else if ( source.key() < key ) {   // also when keys of the chunk just left remain
+                source.seek( key );
+            } else if ( source.any_held_or_pass( self.chunks_.slot( at ) ) ) {
+                return true;
+            } else {
+                ++at;
+            }
+        }
+        return false;
+    }
+
     template <typename Source>
     [[nodiscard]] [[ gnu::always_inline ]] static size_type and_cardinality_stream( Bitmap const & self, Source & source ) {
         size_type count{ 0 };
@@ -746,7 +774,9 @@ struct interop_engine {
     template <typename Operand>
     [[nodiscard]] static bool intersects( Bitmap const & self, Operand const & operand ) {
         return visit( operand, overloaded{
-            [ & ]( auto & source ) { return intersects_stream( self, source ); },
+            [ & ]<typename Source>( Source & source ) {
+                if constexpr ( is_keys_source_v<Source> ) { return intersects_keys( self, source ); } else { return intersects_stream( self, source ); }
+            },
             [ & ]( unsorted_keys_tag, auto const & keys ) { return intersects_probe( self, keys ); }
         } );
     }
