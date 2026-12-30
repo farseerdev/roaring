@@ -134,8 +134,9 @@ public:
     // - From five chunks on, a probe in the final chunk, the usual shape for a dense set or a miss just past the end, is
     //   answered by one compare of the last key, as the reference does. In a shorter table a probe spread over its chunks
     //   lands in the final one often enough for that branch to be mispredicted.
-    // - Up to 16 chunks: 16-bit keys are compared in one vector. A target without the vector compare takes a table of four
-    //   chunks through the unrolled halving of find_in_four() and the others through the loop.
+    // - Up to 16 chunks: 16-bit keys are compared in one vector, and up to 32 chunks in two (without the compare of the last
+    //   key before). A target without the vector compare takes a table of four chunks through the unrolled halving of
+    //   find_in_four() and the others through the loop.
     // - Up to two cache lines of keys: the halving (the keys are in cache after the first probe, so nothing is prefetched).
     // - Longer: the prefetching lower bound.
     // The compare of the last key is written once for each of the two larger size classes: shared between them, it makes a
@@ -155,6 +156,12 @@ public:
             if ( size_ == 4 ) { return find_in_four( key ); }
 #endif
         } else {
+#if FRSR_ROARING_NODE_SCAN_AVX2
+            if constexpr ( sizeof( chunk_type ) == sizeof( std::uint16_t ) ) {
+                // Unlikely only for the order of the machine code: a table of up to 16 chunks then keeps its path without a jump.
+                if ( size_ <= 2 * window_max_keys ) [[unlikely]] { return find_in_two_windows( key ); }
+            }
+#endif
             if ( keys_[ size_ - 1 ] == key ) { return last(); }
             if ( std::size_t{ size_ } * sizeof( chunk_type ) > resident_keys_bytes ) {
                 auto const at{ lower_bound( key ) };
@@ -599,6 +606,17 @@ private:
         auto const window{ _mm256_loadu_si256( reinterpret_cast<__m256i const *>( keys_ + size_ ) - 1 ) };
         auto const equal { _mm256_cmpeq_epi16( window, _mm256_set1_epi16( static_cast<short>( key ) ) ) };
         auto const found { static_cast<unsigned>( _mm256_movemask_epi8( equal ) ) >> ( 2 * ( window_max_keys - size_ ) ) };
+        return found != 0 ? cursor{ static_cast<index_type>( std::countr_zero( found ) / 2 ) } : end();
+    }
+
+    // The same for a table of up to twice as many keys: its first 16 and its last 16, which overlap in a table of less than 32.
+    [[nodiscard]] [[gnu::always_inline]] cursor find_in_two_windows( chunk_type const key ) const noexcept {
+        auto const last_window{ size_ - window_max_keys };
+        auto const wanted     { _mm256_set1_epi16( static_cast<short>( key ) ) };
+        auto const equal      { [ & ]( chunk_type const * const window ) noexcept {
+            return std::uint64_t{ static_cast<unsigned>( _mm256_movemask_epi8( _mm256_cmpeq_epi16( _mm256_loadu_si256( reinterpret_cast<__m256i const *>( window ) ), wanted ) ) ) };
+        } };
+        auto const found{ equal( keys_ ) | ( equal( keys_ + last_window ) << ( 2 * last_window ) ) };
         return found != 0 ? cursor{ static_cast<index_type>( std::countr_zero( found ) / 2 ) } : end();
     }
 #endif
