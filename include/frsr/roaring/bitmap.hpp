@@ -2676,6 +2676,9 @@ private:
     void interop_mutate( detail::interop_op op, detail::operand_view const & operand ) noexcept( detail::allocation_failure_terminates );
     [[nodiscard]] size_type interop_count( detail::interop_op op, detail::operand_view const & operand ) const;
     [[nodiscard]] bool interop_test( detail::interop_op op, detail::operand_view const & operand ) const;
+    // interop_test( intersects ) for declared sorted keys: for a few keys the choice of the operation and the operand would
+    // cost as much as the lookups.
+    [[nodiscard]] bool intersects_sorted( std::span<key_type const> keys ) const noexcept;
 
     // The number of keys of an operand whose size is known (the keys of an interval that the key type can hold).
     [[nodiscard]] static size_type operand_size( bitmap const & operand ) noexcept { return operand.size(); }
@@ -2769,6 +2772,8 @@ private:
                 self.interop_mutate( Op, view );
             } else if constexpr ( Op == detail::interop_op::and_cardinality || Op == detail::interop_op::xor_cardinality ) {
                 return self.interop_count( Op, view );
+            } else if constexpr ( Op == detail::interop_op::intersects && detail::is_sorted_keys_v<Operand> ) {
+                return self.intersects_sorted( operand.keys );
             } else {
                 return self.interop_test( Op, view );
             }

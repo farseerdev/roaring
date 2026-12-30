@@ -3045,6 +3045,11 @@ bool FRSR_ROARING_BITMAP::interop_test( detail::interop_op const op, detail::ope
 }
 
 FRSR_ROARING_BITMAP_TEMPLATE
+bool FRSR_ROARING_BITMAP::intersects_sorted( std::span<key_type const> const keys ) const noexcept {
+    return detail::interop_engine<bitmap>::intersects( *this, sorted_keys{ keys } );
+}
+
+FRSR_ROARING_BITMAP_TEMPLATE
 auto FRSR_ROARING_BITMAP::and_many_emit_blocks( handle_type const & acc, chunk_type const chunk, block_sink const & f ) -> void {
     constexpr std::size_t block{ and_many_block_values };
     constexpr bool        vector_decode{ std::is_same_v<key_type, std::uint32_t> };

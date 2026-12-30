@@ -1,4 +1,5 @@
-// Sequences of membership tests on a bitmap that does not change: contains(), and contains_bulk() with each of its two contexts.
+// Sequences of membership tests on a bitmap that does not change: contains(), and contains_bulk() with each of its two contexts;
+// and intersects() with sorted keys against the loop of contains_bulk() that stops at the first key held.
 //
 // usage: frsr_roaring_bulk_membership_bench [--cell substring] [--arm substring] [--reps R] [--min-ms M]
 //
@@ -8,7 +9,9 @@
 //   Bitset                        chunks of random values above the array limit, probed in order or at random
 //   OneChunk, OutsideOneChunk     a bitmap with one chunk, probed inside it or only outside
 //   ChunkProbe                    512 values in each of N chunks: ascending keys over all the chunks, or random keys
-// Output, tab separated: cell arm ns cycles instructions branch-misses, all per probe (the median of the repetitions; the
+//   Spans                         many short ascending spans of keys, each asked for a key the bitmap holds: the first, the
+//                                 middle or the last key of a span is held, or none is
+// Output, tab separated: cell arm ns cycles instructions branch-misses, all per probe, per span in the Spans cells (the median of the repetitions; the
 // counters are 0 where the system does not give them).
 #include <frsr/roaring/bitmap.hpp>
 
@@ -24,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -262,6 +266,118 @@ void chunk_probe() {
     }
 }
 
+// Spans of `length` ascending keys, one after the other in `keys`.
+struct key_spans {
+    std::vector<std::uint32_t> keys;
+    std::size_t                length;
+    [[nodiscard]] std::size_t count() const { return keys.size() / length; }
+    [[nodiscard]] std::uint32_t const * begin_of( std::size_t const i ) const { return keys.data() + i * length; }
+};
+
+[[gnu::noinline]] std::uint64_t pass_spans_intersects( bitmap32 const & bm, key_spans const & spans ) {
+    std::uint64_t hits{ 0 };
+    for ( std::size_t i{ 0 }; i < spans.count(); ++i ) {
+        hits += bm.intersects( frsr::roaring::sorted_keys{ std::span<std::uint32_t const>{ spans.begin_of( i ), spans.length } } );
+    }
+    return hits;
+}
+[[gnu::noinline]] std::uint64_t pass_spans_bulk( bitmap32 const & bm, key_spans const & spans ) {
+    std::uint64_t hits{ 0 };
+    for ( std::size_t i{ 0 }; i < spans.count(); ++i ) {
+        bitmap32::bulk_context ctx{};
+        for ( auto const * key{ spans.begin_of( i ) }; key != spans.begin_of( i + 1 ); ++key ) {
+            if ( bm.contains_bulk( ctx, *key ) ) { ++hits; break; }
+        }
+    }
+    return hits;
+}
+#ifdef FRSR_ROARING_HAS_CROARING
+[[gnu::noinline]] std::uint64_t pass_spans_reference_bulk( roaring_bitmap_t const * const bm, key_spans const & spans ) {
+    std::uint64_t hits{ 0 };
+    for ( std::size_t i{ 0 }; i < spans.count(); ++i ) {
+        roaring_bulk_context_t ctx{};
+        for ( auto const * key{ spans.begin_of( i ) }; key != spans.begin_of( i + 1 ); ++key ) {
+            if ( roaring_bitmap_contains_bulk( bm, &ctx, *key ) ) { ++hits; break; }
+        }
+    }
+    return hits;
+}
+[[gnu::noinline]] std::uint64_t pass_spans_reference_bitmap( roaring_bitmap_t const * const bm, key_spans const & spans ) {
+    std::uint64_t hits{ 0 };
+    for ( std::size_t i{ 0 }; i < spans.count(); ++i ) {
+        auto * const span{ roaring_bitmap_of_ptr( spans.length, spans.begin_of( i ) ) };
+        hits += roaring_bitmap_intersect( bm, span );
+        roaring_bitmap_free( span );
+    }
+    return hits;
+}
+#endif
+
+// `values` ascending, in the first `chunks` chunks.
+void span_cells( std::string const & name, std::vector<std::uint32_t> const & values, std::size_t const chunks ) {
+    bitmap32 bm;
+    bm.add_many( values );
+    bm.optimize();
+#ifdef FRSR_ROARING_HAS_CROARING
+    auto * const reference{ roaring_bitmap_of_ptr( values.size(), values.data() ) };
+    roaring_bitmap_run_optimize( reference );
+#endif
+    for ( std::size_t const length : { 1U, 4U, 16U, 64U, 300U, 4000U } ) {
+        for ( char const * const held : { "first", "middle", "last", "none" } ) {
+            if ( length == 1 && ( held[ 0 ] == 'm' || held[ 0 ] == 'l' ) ) { continue; }
+            auto const cell{ "Spans/" + name + "/chunks=" + std::to_string( chunks ) + "/length=" + std::to_string( length ) + "/held=" + held };
+            if ( !C.cell.empty() && !std::strstr( cell.c_str(), C.cell.c_str() ) ) { continue; }
+            std::mt19937_64 rng{ length };
+            key_spans spans{ {}, length };
+            for ( std::size_t left{ length > 1000 ? 16U : 256U }; left != 0; --left ) {
+                std::vector<std::uint32_t> span;
+                while ( span.size() < length ) {
+                    auto const key{ static_cast<std::uint32_t>( rng() % ( chunks * 65536 ) ) };
+                    if ( !std::ranges::binary_search( values, key ) ) { span.push_back( key ); }
+                }
+                std::ranges::sort( span );
+                if ( held[ 0 ] != 'n' ) {
+                    auto & key{ span[ held[ 0 ] == 'f' ? 0 : held[ 0 ] == 'm' ? length / 2 : length - 1 ] };
+                    auto const next{ std::ranges::lower_bound( values, key ) };
+                    key = next != values.end() ? *next : values.back();
+                    std::ranges::sort( span );
+                }
+                spans.keys.insert( spans.keys.end(), span.begin(), span.end() );
+            }
+            auto const expected{ held[ 0 ] != 'n' ? spans.count() : 0 };
+            measure( cell, "intersects"  , spans.count(), expected, [ & ] { return pass_spans_intersects( bm, spans ); } );
+            measure( cell, "bulk_context", spans.count(), expected, [ & ] { return pass_spans_bulk      ( bm, spans ); } );
+#ifdef FRSR_ROARING_HAS_CROARING
+            measure( cell, "croaring_bulk"  , spans.count(), expected, [ & ] { return pass_spans_reference_bulk  ( reference, spans ); } );
+            measure( cell, "croaring_bitmap", spans.count(), expected, [ & ] { return pass_spans_reference_bitmap( reference, spans ); } );
+#endif
+        }
+    }
+#ifdef FRSR_ROARING_HAS_CROARING
+    roaring_bitmap_free( reference );
+#endif
+}
+
+void key_spans_cells() {
+    for ( std::size_t const chunks : { 1U, 31U } ) {
+        std::mt19937_64 rng{ chunks };
+        auto const every{ [ & ]( std::uint64_t const nth ) {
+            std::vector<std::uint32_t> values;
+            for ( std::size_t v{ 0 }; v < chunks * 65536; ++v ) { if ( rng() % nth == 0 ) { values.push_back( static_cast<std::uint32_t>( v ) ); } }
+            return values;
+        } };
+        span_cells( "array=10"  , every( 6500 ), chunks );
+        span_cells( "array=200" , every( 330  ), chunks );
+        span_cells( "array=3300", every( 20   ), chunks );
+        span_cells( "bitset"    , every( 4    ), chunks );
+        // runs of equal length and gaps between them, each chunk half held
+        for ( std::size_t const runs : { 8U, 128U } ) {
+            auto const step{ 65536 / runs };
+            span_cells( "runs=" + std::to_string( runs ), make( chunks * 32768, [ & ]( std::size_t const i ) { return i / ( step / 2 ) * step + i % ( step / 2 ) + step / 4; } ), chunks );
+        }
+    }
+}
+
 } // namespace
 
 int main( int const argc, char const * const * const argv ) {
@@ -278,4 +394,5 @@ int main( int const argc, char const * const * const argv ) {
     bitsets();
     one_chunk();
     chunk_probe();
+    key_spans_cells();
 }
