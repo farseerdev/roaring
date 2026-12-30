@@ -1023,6 +1023,15 @@ template <typename T>
     return std::memcmp( a, b, 4 * sizeof( T ) ) == 0;
 }
 
+// Whether four values remain on each side of a merge and the next four are equal.
+template <typename T>
+[[ gnu::always_inline ]] inline bool equal_block_follows(
+    T const * const a, std::size_t const i, std::size_t const sa,
+    T const * const b, std::size_t const j, std::size_t const sb
+) noexcept {
+    return i + 4 <= sa && j + 4 <= sb && equal_blocks4( a + i, b + j );
+}
+
 // What a merge that keeps the long side's values does with a value of the short side: the union writes it, the
 // symmetric difference writes it when the long side lacks it, the long side minus the short one never writes it.
 enum class short_value_kept : std::uint8_t { always, when_absent, never };
@@ -1153,7 +1162,9 @@ template <typename T>
 // Hybrid branchless scalar merges of two sorted arrays. A branch per value mispredicts about once per value
 // on sets that interleave unpredictably, so while four values remain on each side the merge first looks for a
 // block of four to handle at once (all below the other side's current value, or equal to the other side's next
-// four), which is common and well predicted on clustered data; otherwise it takes four branchless steps.
+// four), which is common and well predicted on clustered data; otherwise it takes four branchless steps. With
+// kEqualBlocksInOwnLoop, equal blocks that follow each other are taken in an inner loop: the next block is then one
+// taken branch away, whether or not the compiler gives each case its own copy of the end of the outer loop.
 // The branchless steps carry a dependency from one value to the next, so they cost several cycles per value: when
 // one side is kSkewedMergeRatio times shorter than the other, from the start (the intersection only for its tail) or
 // once fewer than four values remain on one side, each value of the short side is instead placed in the long one by
@@ -1178,10 +1189,12 @@ template <bool MayGallop, bool CountOnly = false, typename T>
         } else if ( b[ j + 3 ] < a[ i ] ) {
             j += 4;
         } else if ( equal_blocks4( a + i, b + j ) ) {
-            if constexpr ( !CountOnly ) { std::memmove( out + k, a + i, 4 * sizeof( T ) ); }
-            k += 4;
-            i += 4;
-            j += 4;
+            do {
+                if constexpr ( !CountOnly ) { std::memmove( out + k, a + i, 4 * sizeof( T ) ); }
+                k += 4;
+                i += 4;
+                j += 4;
+            } while ( kEqualBlocksInOwnLoop && equal_block_follows( a, i, sa, b, j, sb ) );
         } else {
             for ( int step{ 0 }; step < 4; ++step ) {
                 T const x{ a[ i ] }, y{ b[ j ] };
@@ -1264,10 +1277,12 @@ template <bool MayGallop, typename T>
                 k += 4;
                 j += 4;
             } else if ( equal_blocks4( a + i, b + j ) ) {
-                std::memmove( out + k, a + i, 4 * sizeof( T ) );
-                k += 4;
-                i += 4;
-                j += 4;
+                do {
+                    std::memmove( out + k, a + i, 4 * sizeof( T ) );
+                    k += 4;
+                    i += 4;
+                    j += 4;
+                } while ( kEqualBlocksInOwnLoop && equal_block_follows( a, i, sa, b, j, sb ) );
             } else {
                 for ( int step{ 0 }; step < 4; ++step ) {
                     T const x{ a[ i ] }, y{ b[ j ] };
@@ -1339,8 +1354,10 @@ template <bool MayGallop, typename T>
             } else if ( b[ j + 3 ] < a[ i ] ) {
                 j += 4;
             } else if ( equal_blocks4( a + i, b + j ) ) {
-                i += 4;
-                j += 4;
+                do {
+                    i += 4;
+                    j += 4;
+                } while ( kEqualBlocksInOwnLoop && equal_block_follows( a, i, sa, b, j, sb ) );
             } else {
                 for ( int step{ 0 }; step < 4; ++step ) {
                     T const x{ a[ i ] }, y{ b[ j ] };
@@ -2103,8 +2120,10 @@ template <bool MayGallop, typename T>
                 k += 4;
                 j += 4;
             } else if ( equal_blocks4( a + i, b + j ) ) {
-                i += 4;
-                j += 4;
+                do {
+                    i += 4;
+                    j += 4;
+                } while ( kEqualBlocksInOwnLoop && equal_block_follows( a, i, sa, b, j, sb ) );
             } else {
                 for ( int step{ 0 }; step < 4; ++step ) {
                     T const x{ a[ i ] }, y{ b[ j ] };
