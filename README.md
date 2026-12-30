@@ -296,7 +296,8 @@ Operands that are not bitmaps work from outside the library, all of them from `b
 
 The library honours the toolchain's link-time optimization: set `CMAKE_INTERPROCEDURAL_OPTIMIZATION`
 (or `-flto` / `-flto=thin` in the flags, with the matching archiver) for the library and for the programs that
-link it, and calls into it inline across the boundary.
+link it, and calls into it inline across the boundary. The system linker of macOS then generates code at `-O2`; pass it
+`-Wl,-mllvm,-O3` for the code an `-O3` build without link-time optimization gets.
 
 The options that change the compiled code (`FRSR_ROARING_NO_SBO`, `FRSR_ROARING_COMBINE_STATS`,
 `FRSR_ROARING_CHECK_BULK_CONTEXTS`, the allocation policy, psi::vm containers and file-mapped serialization, `FRSR_ROARING_HAS_MIMALLOC`, the table sharing
@@ -351,7 +352,8 @@ make them fail; `.github/workflows/ci.yml` has the lanes.
 
 What the top-level build sets, for the library, the tests, the benchmarks and the CRoaring comparison target alike:
 
-- the linker: lld with Clang, the default linker with GCC; unused sections are dropped and identical functions merged;
+- the linker: lld with Clang, the default linker with GCC and on macOS; unused sections are dropped and identical functions
+  merged;
 - `-std=gnu++2c`, hidden symbol visibility, and psi.build's warning set;
 - `-O3` with the vectorizers in Release and DevRelease, and `-fno-rtti` in Release;
 - link-time optimization in Release and DevRelease: full on non-Windows Release, thin elsewhere; with GCC `-flto` with fat
