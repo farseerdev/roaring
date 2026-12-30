@@ -143,6 +143,16 @@ inline constexpr std::size_t kSkewedMergeMinTotal{ 64 };
     return x + y >= kSkewedMergeMinTotal || lengths_apart( kSkewedMergeRatio, x, y );
 }
 
+// Whether the scalar array merges take blocks of equal values that follow each other in an inner loop of their own instead
+// of going back to the start of the merge loop after each. On Apple cores (the only AArch64 ones measured) two arrays that
+// share most of their values merge in a half to two thirds of the time this way. On x86-64 it gains nothing, and with g++ the
+// difference of two sparse arrays took 4 % longer.
+#if defined( __aarch64__ ) || defined( _M_ARM64 )
+inline constexpr bool kEqualBlocksInOwnLoop{ true };
+#else
+inline constexpr bool kEqualBlocksInOwnLoop{ false };
+#endif
+
 // Route array ∩ array through the SSE4.2 cmpestrm vectorized kernel
 // (intersect_array_array_sse42, array_ops.hpp) instead of the scalar two-pointer merge.
 //
