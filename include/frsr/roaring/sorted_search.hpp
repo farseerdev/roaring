@@ -44,4 +44,25 @@ template <typename Below>
     return lo + 1;
 }
 
+// The first of `count` ascending entries (at least one), `stride` apart from `at` on, that is not below a bound, or the place after the
+// last one: `below( entry )` holds for the entries before it and for none from it on. Each step cuts the entries that are left to a
+// quarter with three compares that do not wait for each other, and nothing branches on a compare.
+template <std::size_t stride = 1, typename Entry, typename Below>
+[[ nodiscard, gnu::always_inline ]] inline Entry const * first_not_below( Entry const * at, std::size_t count, Below const below ) noexcept {
+    while ( count > 3 ) {
+        auto const quarter{ count / 4 };
+        auto const step   { quarter * stride };
+        auto const lower  { select_unpredictable( below( at +     step ), at +     step, at            ) };
+        auto const upper  { select_unpredictable( below( at + 3 * step ), at + 3 * step, at + 2 * step ) };
+        at = select_unpredictable( below( at + 2 * step ), upper, lower );
+        count -= 3 * quarter;
+    }
+    if ( count == 1 ) { return at + std::size_t{ below( at ) } * stride; }
+    // Two or three entries: `third` is 0 or 1. (A loop would end after a number of steps that differs from one container to the next,
+    // which is hard to predict.)
+    auto const last { count - 1 };
+    auto const third{ last  / 2 };
+    return at + ( std::size_t{ below( at ) } + std::size_t{ below( at + stride ) } + ( third & std::size_t{ below( at + last * stride ) } ) ) * stride;
+}
+
 } // namespace frsr::roaring::detail

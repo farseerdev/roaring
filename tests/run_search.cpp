@@ -2,6 +2,7 @@
 // random runs, runs of one value, runs that touch the ends of the value range and runs one value apart; probed with every value of the
 // range or with each begin and end and their neighbours. Then every lookup of a bitmap, with each order and without one: contains() and
 // contains_bulk() on containers of all kinds and on chunks that are not there, and the frozen view.
+// And the search of ascending entries that both the arrays and the runs use, for each number of entries and each answer.
 //
 // Each list is an allocation of exactly its own size, so an address sanitizer build sees a read outside of it.
 
@@ -18,6 +19,7 @@
 #include <random>
 #include <set>
 #include <span>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -94,6 +96,25 @@ void expect_agreement( std::vector<run16> const & source, std::vector<std::uint1
         ASSERT_EQ( detail::run_list_contains<lookup_order::ascending>( exact.get(), count, probe ), present ) << "count " << count << " probe " << probe;
         ASSERT_EQ( detail::run_list_contains<lookup_order::random   >( exact.get(), count, probe ), present ) << "count " << count << " probe " << probe;
     }
+}
+
+TEST( run_search, first_not_below_gives_each_answer ) {
+    auto const check{ []<std::size_t stride>( std::integral_constant<std::size_t, stride> ) {
+        for ( std::size_t count{ 1 }; count <= 300; ++count ) {
+            // An entry is a block of `stride` values, and its last value decides: a look at an entry after the last one is outside.
+            auto const size   { count * stride };
+            auto const entries{ std::make_unique<std::uint16_t[]>( size ) };
+            for ( std::size_t i{ 0 }; i < size; ++i ) { entries[ i ] = static_cast<std::uint16_t>( 2 * i + 1 ); }
+            for ( std::size_t answer{ 0 }; answer <= count; ++answer ) {
+                auto const bound{ answer == count ? 2 * size + 1 : 2 * ( ( answer + 1 ) * stride - 1 ) + 1 };
+                auto const below{ [ = ]( std::uint16_t const * const entry ) noexcept { return entry[ stride - 1 ] < bound; } };
+                auto const found{ detail::first_not_below<stride>( entries.get(), count, below ) };
+                ASSERT_EQ( found - entries.get(), static_cast<std::ptrdiff_t>( answer * stride ) ) << count << " entries, stride " << stride;
+            }
+        }
+    } };
+    check( std::integral_constant<std::size_t, 1>{} );
+    check( std::integral_constant<std::size_t, 16>{} );
 }
 
 TEST( run_search, agrees_with_a_scan_at_the_ends_of_every_run ) {

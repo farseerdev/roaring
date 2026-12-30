@@ -1265,31 +1265,12 @@ private:
 
 // ---- shared payload algorithms -----------------------------------------------
 
-// The first of the whole blocks of 16 values of a sorted array whose last value is not below `value` (num_blocks: there is
-// none). At least one block. The search of sorted_array_contains and sorted_array_lower_bound.
+// The first of the whole blocks of 16 values of a sorted array whose last value is not below `value`, or the end of the last
+// block if there is none. At least one block. The search of sorted_array_contains and sorted_array_lower_bound.
 template <typename E>
-[[nodiscard]] [[gnu::always_inline]] inline std::int32_t first_block_reaching( E const * const carr, std::int32_t const num_blocks, E const value ) noexcept {
-    const int32_t gap = 16;
-    int32_t base = 0;
-    int32_t n = num_blocks;
-    while ( n > 3 ) {
-        auto const quarter{ n >> 2 };
-        auto const k1{ carr[ ( base + quarter + 1 ) * gap - 1 ] };
-        auto const k2{ carr[ ( base + 2 * quarter + 1 ) * gap - 1 ] };
-        auto const k3{ carr[ ( base + 3 * quarter + 1 ) * gap - 1 ] };
-        auto const c1{ k1 < value };
-        auto const c2{ k2 < value };
-        auto const c3{ k3 < value };
-        base += ( c1 + c2 + c3 ) * quarter;
-        n -= 3 * quarter;
-    }
-    while ( n > 1 ) {
-        auto const half{ n >> 1 };
-        base = ( carr[ ( base + half + 1 ) * gap - 1 ] < value ) ? base + half : base;
-        n -= half;
-    }
-
-    return ( carr[ ( base + 1 ) * gap - 1 ] < value ) ? base + 1 : base;
+[[nodiscard]] [[gnu::always_inline]] inline E const * first_block_reaching( E const * const carr, std::size_t const num_blocks, E const value ) noexcept {
+    constexpr std::size_t gap{ 16 };
+    return first_not_below<gap>( carr, num_blocks, [ value ]( E const * const block ) noexcept { return block[ gap - 1 ] < value; } );
 }
 
 // SIMD block + branchless binary-search membership test over a sorted array.
@@ -1315,9 +1296,8 @@ template <typename E>
     }
 
     auto const num_blocks{ cardinality / gap };
-    auto const lo{ first_block_reaching( carr, num_blocks, value ) };
-    if ( lo < num_blocks ) {
-        auto const * blk{ carr + static_cast<std::ptrdiff_t>( lo * gap ) };
+    auto const * const blk{ first_block_reaching( carr, static_cast<std::size_t>( num_blocks ), value ) };
+    if ( blk != carr + static_cast<std::ptrdiff_t>( num_blocks * gap ) ) {
         // The whole point of the block search is to end on a BRANCHLESS 16-element
         // probe: the scalar fallback below is an early-exit loop whose per-element
         // compare is data-dependent and essentially unpredictable (~8 mispredicts
@@ -1369,11 +1349,10 @@ template <typename E>
 template <typename E>
 [[nodiscard]] [[gnu::always_inline]] inline std::uint32_t sorted_array_lower_bound( E const * const values, std::uint32_t const size, E const value ) noexcept {
     std::uint32_t constexpr gap{ 16 };
-    auto const blocks{ static_cast<std::int32_t>( size / gap ) };
-    auto const block { blocks != 0 ? first_block_reaching( values, blocks, value ) : 0 };
-    auto       at    { static_cast<std::uint32_t>( block ) * gap };
-    if ( block != blocks ) {
-        auto const * const in_block{ values + at };
+    auto const blocks{ size / gap };
+    auto const * const in_block{ blocks != 0 ? first_block_reaching( values, blocks, value ) : values };
+    auto at{ static_cast<std::uint32_t>( in_block - values ) };
+    if ( at != blocks * gap ) {
 #if ( defined(_M_X64) || defined(__x86_64__) )
         if constexpr ( sizeof( E ) == 2 ) {
             // A bit for each value that is not below the needle: the saturating needle - value is 0 for those.
