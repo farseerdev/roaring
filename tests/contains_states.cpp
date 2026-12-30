@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <span>
 #include <utility>
 
 namespace {
@@ -362,6 +363,32 @@ void every_key_over_neighbouring_kinds() {
 TEST( ContainsStates, EveryKeyOverNeighbouringKinds ) {
     every_key_over_neighbouring_kinds<std::uint32_t>();
     every_key_over_neighbouring_kinds<std::uint64_t>();
+}
+
+// Bitmaps of every small number of chunks, whose table is searched in a way that depends on its size: each chunk held is found and
+// none beside it, whether the chunks are neighbours or lie apart.
+template <typename Key>
+void every_table_size() {
+    for ( unsigned chunks{ 1 }; chunks <= 140; ++chunks ) {
+        for ( unsigned const stride : { 1U, 3U, 400U } ) {
+            bitmap<Key> bm;
+            for ( unsigned c{ 0 }; c < chunks; ++c ) { EXPECT_TRUE( bm.add( static_cast<Key>( Key{ ( c + 1 ) * stride } * 65536 + 7 ) ) ); }
+            std::size_t wrong{ 0 };
+            for ( unsigned at{ 0 }; at <= ( chunks + 1 ) * stride + 1; at += stride > 3 && at % stride == 1 ? stride - 2 : 1 ) {
+                auto const key { static_cast<Key>( Key{ at } * 65536 + 7 ) };
+                auto const held{ at != 0 && at % stride == 0 && at / stride <= chunks };
+                wrong += bm.contains( key ) != held;
+                wrong += bm.contains( static_cast<Key>( key + 1 ) );
+                wrong += bm.intersects( sorted_keys{ std::span{ &key, 1 } } ) != held;
+            }
+            EXPECT_EQ( wrong, 0U ) << chunks << " chunks, stride " << stride;
+        }
+    }
+}
+
+TEST( ContainsStates, EveryTableSize ) {
+    every_table_size<std::uint32_t>();
+    every_table_size<std::uint64_t>();
 }
 
 // A table of many entries (several leaves, and a directory over them, for 64-bit keys). The bitmap is moved and swapped
