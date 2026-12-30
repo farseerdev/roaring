@@ -126,6 +126,12 @@ if(FRSR_ROARING_USE_PSI_BUILD)
         if(APPLE)
             PSI_add_compile_options(DevRelease -flto)
             PSI_add_link_options   (DevRelease -flto)
+            # The system linker generates code at -O2 unless told otherwise, whatever level the objects were compiled at.
+            # (With lld psi.build passes --lto-CGO3.)
+            if(PSI_USE_LINKER STREQUAL "default")
+                PSI_add_link_options(Release    -Wl,-mllvm,-O3)
+                PSI_add_link_options(DevRelease -Wl,-mllvm,-O3)
+            endif()
         endif()
     endif()
 
