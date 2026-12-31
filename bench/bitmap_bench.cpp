@@ -7788,9 +7788,14 @@ struct register_cpp_run_batch_registrar {
 //   change=gap:   a run of one value is added in a gap and removed.
 //   change=none:  a value held is added, one not held is removed.
 // SharedRunAddRemoveOne does each pair on a copy of its own, so a bitmap that
-// shares its containers copies the run list first. Checksum = values held.
+// shares its containers copies the run list first. RunAddRemoveRange does the
+// same with one add_closed_range() and one remove_closed_range():
+//   change=split: a quarter of a run, inside it, is removed and added.
+//   change=gap:   a quarter of a gap, inside it, is added and removed.
+//   change=join:  a whole gap is added, which joins two runs, and removed.
+// Checksum = values held.
 // ------------------------------------------------------------------------
-enum class RunChange : std::uint8_t { split, end, gap, none };
+enum class RunChange : std::uint8_t { split, end, gap, none, join };
 struct RunChangeShape {
     char const *label;
     RunChange change;
@@ -7798,12 +7803,16 @@ struct RunChangeShape {
 static constexpr RunChangeShape kRunChangeShapes[] = {
     { "split", RunChange::split }, { "end", RunChange::end }, { "gap", RunChange::gap }, { "none", RunChange::none },
 };
+static constexpr RunChangeShape kRunRangeChangeShapes[] = {
+    { "split", RunChange::split }, { "gap", RunChange::gap }, { "join", RunChange::join },
+};
 static constexpr std::uint32_t kRunChangeRuns[] = { 4, 64, 484, 1'500 };
 static constexpr std::size_t kRunChangePairs = 256;
 
 struct RunChangeValues {
     std::uint32_t first;    // of the first call of the pair
     std::uint32_t second;   // of the second: the same value, but for change=none
+    std::uint32_t length;   // of the range that starts there, for the calls that take one
 };
 
 static std::vector<RunChangeValues> make_run_change_values(RunChange const change, std::uint32_t const runs) {
@@ -7814,11 +7823,13 @@ static std::vector<RunChangeValues> make_run_change_values(RunChange const chang
         std::uint32_t const begin = (rng() % runs) * period;
         std::uint32_t const middle = begin + period / 4;
         std::uint32_t const gap = begin + period / 2 + period / 4;
+        std::uint32_t const part = period / 8;
         switch (change) {
-            case RunChange::split: values.push_back({ middle, middle }); break;
-            case RunChange::end:   { std::uint32_t const at = i % 2 == 0 ? begin : begin + period / 2 - 1; values.push_back({ at, at }); break; }
-            case RunChange::gap:   values.push_back({ gap, gap }); break;
-            case RunChange::none:  values.push_back({ middle, gap }); break;
+            case RunChange::split: values.push_back({ middle, middle, part }); break;
+            case RunChange::end:   { std::uint32_t const at = i % 2 == 0 ? begin : begin + period / 2 - 1; values.push_back({ at, at, 1 }); break; }
+            case RunChange::gap:   values.push_back({ gap, gap, part }); break;
+            case RunChange::none:  values.push_back({ middle, gap, 1 }); break;
+            case RunChange::join:  { std::uint32_t const at = begin + period / 2; values.push_back({ at, at, period - period / 2 }); break; }
         }
     }
     return values;
@@ -7831,14 +7842,14 @@ static void require_run_change_undone(char const *name, std::uint64_t const got,
     }
 }
 
-static std::string run_change_name(char const *const arm, bool const shared, RunChangeShape const &shape, std::uint32_t const runs) {
+static std::string run_change_name(char const *const arm, bool const shared, bool const ranges, RunChangeShape const &shape, std::uint32_t const runs) {
     char buf[160];
-    snprintf(buf, sizeof(buf), "set_ops/%s%sRunAddRemoveOne/change=%s/runs=%u", arm, shared ? "Shared" : "", shape.label, runs);
+    snprintf(buf, sizeof(buf), "set_ops/%s%sRunAddRemove%s/change=%s/runs=%u", arm, shared ? "Shared" : "", ranges ? "Range" : "One", shape.label, runs);
     return buf;
 }
 
-template <class Arm>
-struct register_frsr_run_change_registrar {
+template <class Arm, bool ranges>
+struct frsr_run_change_registrar {
     using TestBitmap32 = typename Arm::bitmap;
     struct S {
         TestBitmap32 base;
@@ -7846,7 +7857,16 @@ struct register_frsr_run_change_registrar {
     };
     template <RunChange change>
     static void pair(TestBitmap32 &bm, RunChangeValues const &v) {
-        if constexpr (change == RunChange::split || change == RunChange::end) {
+        if constexpr (ranges) {
+            std::uint32_t const last = v.first + v.length - 1;
+            if constexpr (change == RunChange::split) {
+                bm.remove_closed_range(v.first, last);
+                bm.add_closed_range(v.first, last);
+            } else {
+                bm.add_closed_range(v.first, last);
+                bm.remove_closed_range(v.first, last);
+            }
+        } else if constexpr (change == RunChange::split || change == RunChange::end) {
             std::ignore = bm.remove(v.first);
             std::ignore = bm.add(v.second);
         } else {
@@ -7876,13 +7896,14 @@ struct register_frsr_run_change_registrar {
             case RunChange::end:   return pairs<RunChange::end,   shared>;
             case RunChange::gap:   return pairs<RunChange::gap,   shared>;
             case RunChange::none:  return pairs<RunChange::none,  shared>;
+            case RunChange::join:  return pairs<RunChange::join,  shared>;
         }
         std::unreachable();
     }
     static void run(RunChangeShape const &shape, std::uint32_t const runs, bool const shared) {
         Entry e;
-        e.name        = run_change_name(Arm::label(), shared, shape, runs);
-        e.description = "frsr::roaring::bitmap<uint32_t> add() and remove() of one value in a single-chunk run container. "
+        e.name        = run_change_name(Arm::label(), shared, ranges, shape, runs);
+        e.description = "frsr::roaring::bitmap<uint32_t> add() and remove() of one value (or of one range) in a single-chunk run container. "
                         "Checksum = values held.";
         e.setup = [shape, runs]() -> void * {
             auto *s = new S;
@@ -7904,8 +7925,8 @@ struct register_frsr_run_change_registrar {
 };
 
 #if FRSR_ROARING_HAS_CROARING
-template <class Arm>
-struct register_cpp_run_change_registrar {
+template <class Arm, bool ranges>
+struct cpp_run_change_registrar {
     struct S {
         roaring_bitmap_t *base{};
         std::uint64_t base_cardinality{};
@@ -7917,7 +7938,16 @@ struct register_cpp_run_change_registrar {
         auto *s = static_cast<S *>(sv);
         for (auto const &v : s->values) {
             auto *const work = shared ? Arm::copy(s->base) : s->base;
-            if constexpr (change == RunChange::split || change == RunChange::end) {
+            if constexpr (ranges) {
+                std::uint32_t const last = v.first + v.length - 1;
+                if constexpr (change == RunChange::split) {
+                    roaring_bitmap_remove_range_closed(work, v.first, last);
+                    roaring_bitmap_add_range_closed(work, v.first, last);
+                } else {
+                    roaring_bitmap_add_range_closed(work, v.first, last);
+                    roaring_bitmap_remove_range_closed(work, v.first, last);
+                }
+            } else if constexpr (change == RunChange::split || change == RunChange::end) {
                 roaring_bitmap_remove(work, v.first);
                 roaring_bitmap_add(work, v.second);
             } else {
@@ -7936,13 +7966,14 @@ struct register_cpp_run_change_registrar {
             case RunChange::end:   return pairs<RunChange::end,   shared>;
             case RunChange::gap:   return pairs<RunChange::gap,   shared>;
             case RunChange::none:  return pairs<RunChange::none,  shared>;
+            case RunChange::join:  return pairs<RunChange::join,  shared>;
         }
         std::unreachable();
     }
     static void run(RunChangeShape const &shape, std::uint32_t const runs, bool const shared) {
         Entry e;
-        e.name        = run_change_name(Arm::label(), shared, shape, runs);
-        e.description = "CRoaring roaring_bitmap_add() and roaring_bitmap_remove() of the same value in the same run container. "
+        e.name        = run_change_name(Arm::label(), shared, ranges, shape, runs);
+        e.description = "CRoaring roaring_bitmap_add() and roaring_bitmap_remove() of the same value (or range) in the same run container. "
                         "[croaring-ref] deps/croaring/src/containers/run.c:run_container_add";
         e.setup = [shape, runs]() -> void * {
             auto *s = new S;
@@ -7964,6 +7995,13 @@ struct register_cpp_run_change_registrar {
         g_benchmarks.push_back(std::move(e));
     }
 };
+#endif
+
+template <class Arm> using register_frsr_run_change_registrar       = frsr_run_change_registrar<Arm, false>;
+template <class Arm> using register_frsr_run_range_change_registrar = frsr_run_change_registrar<Arm, true>;
+#if FRSR_ROARING_HAS_CROARING
+template <class Arm> using register_cpp_run_change_registrar        = cpp_run_change_registrar<Arm, false>;
+template <class Arm> using register_cpp_run_range_change_registrar  = cpp_run_change_registrar<Arm, true>;
 #endif
 
 #if FRSR_ROARING_HAS_CROARING
@@ -8506,6 +8544,14 @@ void register_benchmarks() {
                         arms::for_each_frsr<register_frsr_run_change_registrar>(shape, runs, shared);
 #if FRSR_ROARING_HAS_CROARING
                         arms::for_each_croaring<register_cpp_run_change_registrar>(shape, runs, shared);
+#endif
+                    }
+                }
+                for (auto const &shape : kRunRangeChangeShapes) {
+                    for (auto const runs : kRunChangeRuns) {
+                        arms::for_each_frsr<register_frsr_run_range_change_registrar>(shape, runs, shared);
+#if FRSR_ROARING_HAS_CROARING
+                        arms::for_each_croaring<register_cpp_run_range_change_registrar>(shape, runs, shared);
 #endif
                     }
                 }
@@ -12784,6 +12830,107 @@ static void register_array_skew() {
 
 } // namespace array_skew
 
+// ---- the intersection of bitmaps whose chunks meet and share nothing ------------------------
+// Two bitmaps of `chunks` array chunks under the same keys, the values of the one even and of the other odd: every pair of
+// chunks is intersected and leaves nothing. AndNothingInplace intersects a copy of the left one in place.
+namespace and_nothing {
+
+struct band {
+    std::size_t chunks, values;
+    bool inplace;
+};
+
+[[nodiscard]] static values32 side( band const & b, std::uint32_t const parity ) {
+    values32 result;
+    result.reserve( b.chunks * b.values );
+    auto const step = static_cast<std::uint32_t>( 65536 / b.values ) & ~1U;
+    for ( std::uint32_t c = 0; c < b.chunks; ++c ) {
+        for ( std::uint32_t v = 0; v < b.values; ++v ) { result.push_back( ( c << 16 ) + v * step + parity ); }
+    }
+    return result;
+}
+
+[[nodiscard]] static std::string band_name( char const * const label, band const & b ) {
+    return "kernel/" + std::string( label ) + "AndNothing" + ( b.inplace ? "Inplace" : "" ) + "/chunks=" + std::to_string( b.chunks ) + "/values=" + std::to_string( b.values );
+}
+
+template <class Arm>
+struct frsr_registrar {
+    using Bitmap = typename Arm::bitmap;
+    struct state { Bitmap left, right; };
+    static void run( band const & b ) {
+        Entry e;
+        e.name        = band_name( Arm::label(), b );
+        e.description = "frsr::roaring::bitmap<uint32_t>: the empty intersection of two bitmaps with the same chunk keys.";
+        e.setup       = [b]() -> void * {
+            auto * const s = new state;
+            s->left .add_many( side( b, 0 ) );
+            s->right.add_many( side( b, 1 ) );
+            return s;
+        };
+        e.run = b.inplace ? +[]( void * sv ) -> int64_t {
+            auto * const s = static_cast<state *>( sv );
+            Bitmap t{ s->left };
+            t &= s->right;
+            return static_cast<std::int64_t>( t.size() );
+        } : +[]( void * sv ) -> int64_t {
+            auto * const s = static_cast<state *>( sv );
+            Bitmap const r{ s->left & s->right };
+            return static_cast<std::int64_t>( r.size() );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = 1;
+        e.inner_reps     = set_ops::kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+template <class Arm>
+struct cpp_registrar {
+    struct state { croaring_handle left{ Arm::create() }, right{ Arm::create() }; };
+    static void run( band const & b ) {
+        Entry e;
+        e.name        = band_name( Arm::label(), b );
+        e.description = "CRoaring roaring_bitmap_t counterpart: the empty intersection of two bitmaps with the same chunk keys.";
+        e.setup       = [b]() -> void * {
+            auto * const s = new state;
+            auto const left = side( b, 0 ), right = side( b, 1 );
+            roaring_bitmap_add_many( s->left .r, left .size(), left .data() );
+            roaring_bitmap_add_many( s->right.r, right.size(), right.data() );
+            return s;
+        };
+        e.run = b.inplace ? +[]( void * sv ) -> int64_t {
+            auto * const s = static_cast<state *>( sv );
+            croaring_handle const t{ Arm::copy( s->left.r ) };
+            roaring_bitmap_and_inplace( t.r, s->right.r );
+            return static_cast<std::int64_t>( roaring_bitmap_get_cardinality( t.r ) );
+        } : +[]( void * sv ) -> int64_t {
+            auto * const s = static_cast<state *>( sv );
+            croaring_handle const r{ roaring_bitmap_and( s->left.r, s->right.r ) };
+            return static_cast<std::int64_t>( roaring_bitmap_get_cardinality( r.r ) );
+        };
+        e.teardown       = []( void * sv ) { delete static_cast<state *>( sv ); };
+        e.ops_per_run    = 1;
+        e.inner_reps     = set_ops::kBinaryInnerReps;
+        e.reusable_state = true;
+        g_benchmarks.push_back( std::move( e ) );
+    }
+};
+
+static void register_and_nothing() {
+    for ( bool const inplace : { false, true } ) {
+        for ( std::size_t const chunks : { 1, 16 } ) {
+            for ( std::size_t const values : { 10, 100, 2000 } ) {
+                arms::for_each_frsr<frsr_registrar>( band{ chunks, values, inplace } );
+                arms::for_each_croaring<cpp_registrar>( band{ chunks, values, inplace } );
+            }
+        }
+    }
+}
+
+} // namespace and_nothing
+
 static void register_benchmarks() {
     register_run_shaped_listed();
     register_array_run();
@@ -12809,6 +12956,7 @@ static void register_benchmarks() {
     deserialize_runs::register_deserialize_runs();
     register_random_contains_bands();
     array_skew::register_array_skew();
+    and_nothing::register_and_nothing();
 }
 
 } // namespace kernel_bands
