@@ -720,6 +720,12 @@ if(FRSR_ROARING_BUILD_BENCHMARKS)
         )
         target_link_libraries(frsr_roaring_symmetric_difference_bench PRIVATE frsr_roaring roaring)
         frsr_roaring_cxx_standard(frsr_roaring_symmetric_difference_bench)
+
+        add_executable(frsr_roaring_union_of_many_bench
+            bench/union_of_many_bench.cpp
+        )
+        target_link_libraries(frsr_roaring_union_of_many_bench PRIVATE frsr_roaring roaring)
+        frsr_roaring_cxx_standard(frsr_roaring_union_of_many_bench)
     endif()
 
     add_executable(frsr_roaring_bulk_membership_bench

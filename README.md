@@ -102,7 +102,8 @@ rows.and_any_in_place( operands );       // rows &= ( a | b | c )
 
 They look only at the chunks that `rows` holds, and leave a chunk as soon as nothing of it is left or all of it is
 covered. For each chunk they apply the operands' containers one after the other or gather them in one block on the stack
-first, whichever costs less.
+first, whichever costs less. `bench/union_of_many_bench.cpp` compares them with subtracting one by one and with making
+the union first.
 
 ## Exceptions
 
