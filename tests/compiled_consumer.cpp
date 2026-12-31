@@ -159,6 +159,14 @@ void exercise() {
     std::array<Bitmap const *, 3> const many{ &lhs, &rhs, &mutated };
     EXPECT_EQ( Bitmap::and_many_cardinality( many ), ( lhs & rhs & mutated ).size() );
     EXPECT_EQ( Bitmap::xor_many( many ).size(), ( lhs ^ rhs ^ mutated ).size() );
+
+    std::span<Bitmap const * const> const last_two{ many.data() + 1, 2 };
+    Bitmap left{ lhs };
+    left.andnot_many_in_place( last_two );
+    EXPECT_EQ( left.size(), ( lhs - ( rhs | mutated ) ).size() );
+    left = lhs;
+    left.and_any_in_place( last_two );
+    EXPECT_EQ( left.size(), ( lhs & ( rhs | mutated ) ).size() );
 }
 
 // The set of touched chunks and the run-shaped pass over it, through the compiled instantiations only.

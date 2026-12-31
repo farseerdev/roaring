@@ -3323,5 +3323,7 @@ void FRSR_ROARING_BITMAP::promote_array( handle_type & slot ) {
 
 } // namespace frsr::roaring
 
+#include "union_of_many.hpp"
+
 #undef FRSR_ROARING_BITMAP_TEMPLATE
 #undef FRSR_ROARING_BITMAP

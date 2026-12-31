@@ -1535,6 +1535,17 @@ public:
     // (they end up after the operands).
     [[ gnu::hot ]] void and_many_sorted_in_place( std::span<bitmap const *> others ) noexcept( detail::allocation_failure_terminates );
 
+    // `this -= ( *others[ 0 ] | *others[ 1 ] | ... )` and `this &= ( *others[ 0 ] | *others[ 1 ] | ... )`, without making
+    // the union as a bitmap: only the chunks this bitmap holds are looked at in the operands, and a chunk is done as soon as
+    // nothing of it is left (andnot) or all of it is covered (and). Null entries are skipped, an entry may be this bitmap
+    // itself, and with no entries andnot changes nothing and and leaves nothing. The operands must be finished (not in the
+    // middle of a fold) and are only read, their reference counts included, so other threads may read them at the same time.
+    // A run container stays one where the operands hold ranges, or few values, and runs are the smallest form of what is left;
+    // where they hold many single values and no range, it becomes a bitset or an array, as with `-=` and `&=`. If an
+    // allocation fails the bitmap is valid, holds no key it did not hold, and still holds every key of the result.
+    [[ gnu::hot ]] void andnot_many_in_place( std::span<bitmap const * const> others ) noexcept( detail::allocation_failure_terminates );
+    [[ gnu::hot ]] void and_any_in_place    ( std::span<bitmap const * const> const others ) noexcept( detail::allocation_failure_terminates );
+
     // ---- n-way AND ------------------------------------------------------------------------------
     //
     // The AND of N bitmaps, answered one chunk at a time. Operands are only read: never reordered,
@@ -1760,6 +1771,10 @@ private:
             ++at;
         }
     }
+
+    // The operands of andnot_many_in_place and and_any_in_place (src/union_of_many.hpp).
+    class union_of_many;
+    [[nodiscard]] std::optional<std::size_t> chunks_of_operands( std::span<bitmap const * const> others ) const noexcept;
 
     static void and_many_seed_bitset( and_many_scratch & scratch, handle_type const & source );
 

@@ -89,6 +89,21 @@ not look at the values. A bitmap read from bytes of unknown origin has to pass `
 asked of it: that refuses values and runs that are out of order, runs that overlap, runs that touch and should have been
 one, and counts that are not those of the values. See [docs/frozen-format.md](docs/frozen-format.md).
 
+## Many operands at once
+
+`or_many_in_place`, `xor_many_in_place` and `and_many_sorted_in_place` apply a whole list of bitmaps. Two more calls
+take the union of a list without making it as a bitmap:
+
+```cpp
+bitmap const * const operands[]{ &a, &b, &c };
+rows.andnot_many_in_place( operands );   // rows -= ( a | b | c )
+rows.and_any_in_place( operands );       // rows &= ( a | b | c )
+```
+
+They look only at the chunks that `rows` holds, and leave a chunk as soon as nothing of it is left or all of it is
+covered. For each chunk they apply the operands' containers one after the other or gather them in one block on the stack
+first, whichever costs less.
+
 ## Exceptions
 
 An operation that can allocate (`add`, `add_many`, the set operations and their `_with` forms, `optimize`, copying)
@@ -109,10 +124,10 @@ What never allocates is always `noexcept`: `clear`, `swap`, moves, the destructo
 When an allocation does throw, a bitmap stays valid. A materializing set operation never touches its operands. An
 in-place set operation that fails part way (`|=`, `&=`, `-=`, `or_with`, `and_with`, `andnot_with`) leaves its left
 side with the operation applied to part of it: a union still holds every key it held, an intersection or a difference
-holds no key it did not hold. `or_many_in_place` and the operations that add or remove a list of keys or a range do the
-same. An in-place `^=`, `xor_with` or `xor_many_in_place`, and a flip of a range, leave the bitmap valid with
-unspecified contents. An operation that only changes the form of the containers (`optimize` and its variants) leaves
-the keys as they were.
+holds no key it did not hold. `or_many_in_place`, `andnot_many_in_place`, `and_any_in_place` and the operations that add
+or remove a list of keys or a range do the same. An in-place `^=`, `xor_with` or `xor_many_in_place`, and a flip of a
+range, leave the bitmap valid with unspecified contents. An operation that only changes the form of the containers
+(`optimize` and its variants) leaves the keys as they were.
 
 `add_closed_range` and `remove_closed_range` change a chunk's container only once every allocation its result needs has
 succeeded (a range over several chunks can still stop between two of them). A change of the container's form that only

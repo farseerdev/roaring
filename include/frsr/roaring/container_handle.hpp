@@ -599,6 +599,11 @@ public:
         }
     }
 
+    // Starts fetching the payload for a read that comes a little later.
+    void prefetch_payload() const noexcept {
+        if ( spilled() ) { __builtin_prefetch( spill().data ); }
+    }
+
     // The reference count of a spilled payload under a refcounted policy; 0 for an inline payload, for a
     // borrowed one, and under a policy without counts. A diagnostic for tests that pin down which operations
     // leave a published payload's count alone.
