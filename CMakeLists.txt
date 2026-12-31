@@ -555,6 +555,7 @@ if(FRSR_ROARING_BUILD_TESTS)
         tests/in_place_allocation_failure.cpp
         tests/table_sharing.cpp
         tests/shared_bitmap.cpp
+        tests/union_of_many.cpp
     )
     target_link_libraries(frsr_roaring_tests
         PRIVATE

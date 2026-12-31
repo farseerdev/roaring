@@ -74,6 +74,8 @@ struct checks {
     static_assert( noexcept( std::declval<Bitmap const &>().difference_into( std::declval<Bitmap const &>(), std::declval<Bitmap &>() ) ) == terminates );
     static_assert( noexcept( std::declval<Bitmap &>().or_many_in_place( std::declval<std::span<Bitmap const * const>>() ) ) == terminates );
     static_assert( noexcept( std::declval<Bitmap &>().xor_many_in_place( std::declval<std::span<Bitmap const * const>>() ) ) == terminates );
+    static_assert( noexcept( std::declval<Bitmap &>().andnot_many_in_place( std::declval<std::span<Bitmap const * const>>() ) ) == terminates );
+    static_assert( noexcept( std::declval<Bitmap &>().and_any_in_place( std::declval<std::span<Bitmap const * const>>() ) ) == terminates );
     static_assert( noexcept( std::declval<Bitmap &>().and_many_sorted_in_place( std::declval<std::span<Bitmap const *>>() ) ) == terminates );
 
     // against operands that are not bitmaps: the operand's own handling must not throw either

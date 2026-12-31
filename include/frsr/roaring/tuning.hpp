@@ -212,6 +212,13 @@ inline constexpr bool kSimdArrayIntersect{ true };
 inline constexpr std::size_t kAndDemoteLimit       { FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS         == 1 ? 4096 : FRSR_ROARING_AND_DEMOTES_SPARSE_BITSETS         };
 inline constexpr std::size_t kAndInplaceDemoteLimit{ FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS == 1 ? 4096 : FRSR_ROARING_AND_INPLACE_DEMOTES_SPARSE_BITSETS };
 
+// andnot_many_in_place and and_any_in_place (src/union_of_many.hpp): so many array values and runs that several operands hold
+// for one chunk are sorted and applied as one container.
+inline constexpr std::size_t union_of_many_gathered_entries{ 32 };
+// What the ways to apply more than those cost, in units of the time in which the bit of one array value is set in a block:
+inline constexpr std::size_t union_of_many_block_cost { 160 };   // one pass over the words of a block
+inline constexpr std::size_t union_of_many_search_cost{  20 };   // finding a value in a container that is not a bitset
+
 // How many of the 8 KB word blocks of bitset containers each thread keeps, instead of freeing them, for the
 // bitsets it makes next (spare_word_block, container_handle.hpp). An operation that makes a bitmap of bitset
 // containers and drops it again, over and over, then takes its blocks from here and stays out of the

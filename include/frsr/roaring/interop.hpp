@@ -258,7 +258,11 @@ struct interop_engine {
 
     // ---- container level --------------------------------------------------------------------------------
 
-    [[nodiscard]] static bool is_full( handle_type const & piece ) noexcept { return piece.cardinality() == chunk_capacity; }
+    [[nodiscard]] static bool is_full( auto const & piece ) noexcept { return piece.cardinality() == chunk_capacity; }
+    // For assertions: whether a container that `piece` was applied to is its own. A piece that stands for several containers
+    // may leave a container that loses nothing as it is, shared.
+    [[nodiscard]] static bool owns_its_payload( handle_type const & slot, handle_type const & piece ) noexcept { return slot.payload_is_unshared() && !slot.shares_payload_with( piece ); }
+    [[nodiscard]] static bool owns_its_payload( handle_type const &, auto const & ) noexcept { return true; }
 
     // Whether a bitset that an operation leaves below the array limit becomes an array. A difference's always does. An
     // intersection's does against bit words, keys or a key range, as the reference leaves it; against the chunks of a
@@ -285,6 +289,9 @@ struct interop_engine {
     // do so (bitset against bitset, an array filtered by a bitset or a run, small array against array, a bitset
     // lessened by an array); everything else is computed into fresh storage.
     static void combine_into( Bitmap & self, handle_type & slot, handle_type const & piece, set_operation const op, bool const and_demotes );
+    // The same for a piece that stands for several containers and applies itself (union_of_many).
+    template <typename Piece>
+    static void combine_into( Bitmap & self, handle_type & slot, Piece & piece, set_operation const op, bool ) requires requires { piece.combine_into( self, slot, op ); } { piece.combine_into( self, slot, op ); }
 
     // `slot = slot | piece` and `slot = slot ^ piece` for the containers of one key (the bitmap's own kernels, which the
     // library holds: they are not callable from a program that does not have their bodies).
@@ -342,7 +349,7 @@ struct interop_engine {
             } else if ( source_key < self_key ) {
                 source.seek( self_key );
             } else {
-                auto const & piece{ source.piece() };
+                auto & piece{ source.piece() };
                 if ( piece.cardinality() != 0 && !visit( at, piece ) ) { return; }
                 ++at;
                 source.advance();
@@ -369,7 +376,7 @@ struct interop_engine {
             rewrite.finish();
             self.size_ = new_size;
         } };
-        leapfrog( self, source, [ & ]( cursor const at, handle_type const & piece ) {
+        leapfrog( self, source, [ & ]( cursor const at, auto & piece ) {
             current = at;
             auto & slot{ self.chunks_.slot( at ) };
             if ( is_full( piece ) ) {
@@ -377,7 +384,7 @@ struct interop_engine {
                 rewrite.keep( at );
             } else {
                 combine_into( self, slot, piece, set_operation::bit_and, and_demotes_sparse_bitsets<Source> );
-                assert( slot.payload_is_unshared() && !slot.shares_payload_with( piece ) && "an intersection keeps its operand's container" );
+                assert( owns_its_payload( slot, piece ) && "an intersection keeps its operand's container" );
                 if ( slot.cardinality() != 0 ) {
                     new_size += slot.cardinality();
                     rewrite.keep( at );
@@ -444,11 +451,11 @@ struct interop_engine {
             keep_nonempty_chunks( self, drop );
             self.repair_cardinality();
         } };
-        leapfrog( self, source, [ & ]( cursor const at, handle_type const & piece ) {
+        leapfrog( self, source, [ & ]( cursor const at, auto & piece ) {
             auto & slot{ self.chunks_.slot( at ) };
             auto const before{ slot.cardinality() };
             if ( is_full( piece ) ) { slot = handle_type{}; } else { combine_into( self, slot, piece, set_operation::bit_andnot, true ); }
-            assert( slot.payload_is_unshared() && !slot.shares_payload_with( piece ) && "a difference keeps its operand's container" );
+            assert( owns_its_payload( slot, piece ) && "a difference keeps its operand's container" );
             self.size_ -= before - slot.cardinality();
             any_empty |= slot.cardinality() == 0;
             return true;
