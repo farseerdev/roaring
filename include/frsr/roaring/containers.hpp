@@ -992,7 +992,8 @@ template <typename Layout, typename CowPolicy>
 );
 
 // Applies add/remove/flip of the closed range [begin, end] to one chunk's
-// container (an empty handle for an absent chunk). An allocation the result needs
+// container (an empty handle for an absent chunk), except for an add or a remove on a run
+// container that holds values: apply_range_to_runs() does that in place. An allocation the result needs
 // (a copy of shared values, growth, the words of a range that reaches the bitset
 // threshold) fails before the container changes. A change of form that an add or
 // remove makes after editing in place only saves space, and is left out when it

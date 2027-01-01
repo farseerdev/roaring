@@ -149,73 +149,29 @@ bool run_ref<Layout, CowPolicy>::remove_from( container_handle<Layout, CowPolicy
 }
 
 template <typename Layout, typename CowPolicy>
-void run_ref<Layout, CowPolicy>::remove_closed_range( low_type const begin, low_type const end ) {
-    if ( begin > end || runs.empty() ) {
-        return;
-    }
-
-    ::frsr::roaring::detail::heap_vector<run_type> updated;
-    updated.reserve( static_cast<std::uint32_t>( runs.size() + 1U ) );
-    for ( auto const & current : runs ) {
-        if ( current.end < begin || end < current.begin ) {
-            updated.push_back( current );
-            continue;
-        }
-
-        if ( current.begin < begin ) {
-            updated.push_back( run_type{ current.begin, static_cast<low_type>( begin - 1U ) } );
-        }
-        if ( end < current.end && end != std::numeric_limits<low_type>::max() ) {
-            updated.push_back( run_type{ static_cast<low_type>( end + 1U ), current.end } );
-        }
-    }
-
-    runs.assign( { updated.data(), updated.size() } );
-    sync_header();
-}
-
-template <typename Layout, typename CowPolicy>
-void run_ref<Layout, CowPolicy>::add_closed_range( low_type const begin, low_type const end ) {
+void run_ref<Layout, CowPolicy>::add_range_to( container_handle<Layout, CowPolicy> & handle, low_type const begin, low_type const end ) {
     if ( begin > end ) {
         return;
     }
-
-    ::frsr::roaring::detail::heap_vector<run_type> merged;
-    merged.reserve( static_cast<std::uint32_t>( runs.size() + 1U ) );
-
-    auto new_begin{ begin };
-    auto new_end{ end };
-    auto inserted{ false };
-    auto const separated_before{ []( run_type const & current, low_type const next_begin ) noexcept {
-        return static_cast<std::size_t>( current.end ) + 1U < static_cast<std::size_t>( next_begin );
-    } };
-    auto const separated_after{ []( low_type const previous_end, run_type const & current ) noexcept {
-        return static_cast<std::size_t>( previous_end ) + 1U < static_cast<std::size_t>( current.begin );
-    } };
-
-    for ( auto const & current : runs ) {
-        if ( separated_before( current, begin ) ) {
-            merged.push_back( current );
-            continue;
-        }
-        if ( separated_after( end, current ) ) {
-            if ( !inserted ) {
-                merged.push_back( run_type{ new_begin, new_end } );
-                inserted = true;
-            }
-            merged.push_back( current );
-            continue;
-        }
-        new_begin = std::min( new_begin, current.begin );
-        new_end = std::max( new_end, current.end );
+    payload_vector<Layout, run_type, CowPolicy> runs{ handle };
+    if ( auto const added{ add_range_to_runs( runs, begin, end ) }; added != 0 ) {
+        handle.adjust_cardinality( static_cast<std::int32_t>( added ) );
+        handle.set_endpoints( runs.front().begin, runs.back().end );
     }
+}
 
-    if ( !inserted ) {
-        merged.push_back( run_type{ new_begin, new_end } );
+template <typename Layout, typename CowPolicy>
+std::size_t run_ref<Layout, CowPolicy>::remove_range_from( container_handle<Layout, CowPolicy> & handle, low_type const begin, low_type const end ) {
+    if ( begin > end ) {
+        return 0;
     }
-
-    runs.assign( { merged.data(), merged.size() } );
-    sync_header();
+    payload_vector<Layout, run_type, CowPolicy> runs{ handle };
+    auto const removed{ remove_range_from_runs( runs, begin, end ) };
+    if ( removed != 0 ) {
+        handle.adjust_cardinality( -static_cast<std::int32_t>( removed ) );
+        if ( !runs.empty() ) { handle.set_endpoints( runs.front().begin, runs.back().end ); }
+    }
+    return removed;
 }
 
 template <typename Layout, typename CowPolicy>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 
 namespace frsr::roaring::detail {
@@ -63,6 +64,28 @@ template <std::size_t stride = 1, typename Entry, typename Below>
     auto const last { count - 1 };
     auto const third{ last  / 2 };
     return at + ( std::size_t{ below( at ) } + std::size_t{ below( at + stride ) } + ( third & std::size_t{ below( at + last * stride ) } ) ) * stride;
+}
+
+// std::partition_point for a position expected near the front: probes at doubling distances from `first`
+// and bisects only the span the last probe bracketed, so the cost follows the distance moved rather than
+// the length of the range (a forward walk over a monotone sequence of queries then costs O(1) per step
+// when the steps are short and O(log n) when they are long).
+template <typename It, typename Pred>
+[[nodiscard]] inline It gallop_partition_point( It first, It const last, Pred const pred ) noexcept {
+    auto step{ std::ptrdiff_t{ 1 } };
+    while ( first != last && pred( *first ) ) {
+        ++first;
+        auto const remaining{ last - first };
+        if ( remaining <= step ) {
+            return std::partition_point( first, last, pred );
+        }
+        if ( !pred( first[ step - 1 ] ) ) {
+            return std::partition_point( first, first + step - 1, pred );
+        }
+        first += step;
+        step  *= 2;
+    }
+    return first;
 }
 
 } // namespace frsr::roaring::detail

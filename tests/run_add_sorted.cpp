@@ -370,6 +370,23 @@ TYPED_TEST( RunEdit, OneValueAllocatesNothingWhileThereIsRoom ) {
     EXPECT_EQ( allocations, 0U );
 }
 
+TYPED_TEST( RunEdit, ARangeAllocatesNothingWhileThereIsRoom ) {
+    ranges_t ranges;
+    for ( low_type begin{ 0 }; ranges.size() < 40; begin += 4 ) { ranges.emplace_back( begin, static_cast<low_type>( begin + 1 ) ); }
+    auto handle{ TestFixture::make( ranges ) };
+    handle.as_run().runs.reserve( 41 );
+    auto const allocations{ kernel_test::alloc_fault::allocations_during( [ & ] {
+        auto runs{ handle.as_run() };
+        runs.add_closed_range   ( 200, 210 );   // a run of its own
+        runs.add_closed_range   (   2,  21 );   // joins the first six
+        runs.remove_closed_range(   8,   9 );   // cuts the joined one in two
+        runs.remove_closed_range(  40,  63 );   // drops six
+    } ) };
+    EXPECT_EQ( allocations, 0U );
+    EXPECT_EQ( handle.count(), 31U );
+    EXPECT_EQ( handle.cardinality(), 80U + 11U + 10U - 2U - 12U );
+}
+
 TYPED_TEST( RunEdit, OfACopyLeavesTheOriginalAlone ) {
     ranges_t ranges;
     for ( low_type begin{ 100 }; ranges.size() < 40; begin += 50 ) { ranges.emplace_back( begin, static_cast<low_type>( begin + 20 ) ); }
@@ -418,6 +435,26 @@ TEST( RunContainerEdit, OneValueGivesTheRunsOfAHandle ) {
                 else                                          { ASSERT_EQ( standalone.remove( value ), handle.as_run().remove( value ) ) << step; }
                 auto const runs{ std::as_const( handle ).as_run().runs };
                 ASSERT_TRUE( std::ranges::equal( standalone.runs, runs, []( auto const & a, auto const & b ) { return a.begin == b.begin && a.end == b.end; } ) ) << step;
+                ASSERT_EQ( standalone.size(), handle.cardinality() ) << step;
+            }
+        }
+    }
+}
+
+TEST( RunContainerEdit, ARangeGivesTheRunsOfAHandle ) {
+    std::mt19937 rng{ 0xED19 };
+    for ( std::uint32_t const universe : { 60U, 2'000U } ) {
+        // At the bottom of the domain, and at its top.
+        for ( std::uint32_t const offset : { 0U, 65'536U - universe } ) {
+            frsr::roaring::run_container<std::uint32_t> standalone;
+            auto handle{ container_handle<layout>::make_run() };
+            for ( int step{ 0 }; step < 3'000; ++step ) {
+                auto const begin{ static_cast<low_type>( offset + rng() % universe ) };
+                auto const end  { static_cast<low_type>( std::min<std::uint32_t>( 65'535U, begin + rng() % 20 ) ) };
+                if ( rng() % 2 == 0 ) { standalone.add_closed_range   ( begin, end ); handle.as_run().add_closed_range   ( begin, end ); }
+                else                  { standalone.remove_closed_range( begin, end ); handle.as_run().remove_closed_range( begin, end ); }
+                auto const runs{ std::as_const( handle ).as_run().runs };
+                ASSERT_TRUE( std::ranges::equal( standalone.runs, runs, []( run<low_type> const & a, run<low_type> const & b ) { return a.begin == b.begin && a.end == b.end; } ) ) << step;
                 ASSERT_EQ( standalone.size(), handle.cardinality() ) << step;
             }
         }

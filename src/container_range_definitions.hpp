@@ -381,6 +381,43 @@ template <typename Layout, typename CowPolicy, typename Convert>
     }
 }
 
+// Adds [ begin, end ] to a run container that holds values, or removes it, where the container lies, and settles its form.
+// The runs are edited in place by the sole holder and on a copy for a shared one; a removal that touches no run leaves the
+// container (shared or not) as it is, and one that takes every value leaves an empty container.
+// [croaring-ref] deps/croaring/include/roaring/containers/containers.h:container_add_range, container_remove_range
+template <typename Layout, typename CowPolicy>
+inline void apply_range_to_runs(
+    container_handle<Layout, CowPolicy> & container,
+    typename Layout::low_type const begin,
+    typename Layout::low_type const end,
+    range_operation const op,
+    std::size_t const bitset_threshold
+) {
+    assert( container.holds_run() && container.cardinality() != 0 && op != range_operation::flip );
+    if ( op == range_operation::remove ) {
+        if ( !container.payload_is_unshared() ) {
+            // looked up first, so that a copy is made only for a range that has something to take
+            using run_type = ::frsr::roaring::run<typename Layout::low_type>;
+            auto const view{ std::as_const( container ).as_run().runs };
+            std::span<run_type const> const runs{ view.data(), view.size() };
+            auto const first{ std::ranges::lower_bound( runs, begin, {}, &run_type::end ) };
+            if ( first == runs.end() || first->begin > end ) { return; }
+        }
+        if ( container.as_run().remove_closed_range( begin, end ) == 0 ) { return; }
+        if ( container.cardinality() == 0 ) {
+            container = container_handle<Layout, CowPolicy>{};
+            return;
+        }
+    } else {
+        container.as_run().add_closed_range( begin, end );
+    }
+    if ( !run_is_settled( container, bitset_threshold ) ) {
+        container = convert_if_memory_allows( std::move( container ), [ bitset_threshold ]( container_handle<Layout, CowPolicy> && runs ) {
+            return settle_run_result<Layout, CowPolicy>( std::move( runs ), bitset_threshold );
+        } );
+    }
+}
+
 template <typename Layout, typename CowPolicy, typename RunSelectionPolicy>
 inline container_handle<Layout, CowPolicy> apply_range_to_container(
     container_handle<Layout, CowPolicy> && container,
@@ -391,40 +428,19 @@ inline container_handle<Layout, CowPolicy> apply_range_to_container(
 ) {
     using handle_type = container_handle<Layout, CowPolicy>;
     using low_type    = typename Layout::low_type;
-    auto const settle_runs{ [ bitset_threshold ]( handle_type && runs ) { return settle_run_result<Layout, CowPolicy>( std::move( runs ), bitset_threshold ); } };
-    if ( op == range_operation::remove && container.cardinality() != 0 && container.kind() == container_kind::run ) {
-        // The runs are clipped on the range's two sides, in place by the sole holder and on a copy for a shared
-        // one; a range that touches no run leaves the container (shared or not) as it is.
-        using run_type = ::frsr::roaring::run<low_type>;
-        auto const view{ std::as_const( container ).as_run().runs };
-        std::span<run_type const> const runs{ view.data(), view.size() };
-        auto const first{ std::ranges::lower_bound( runs, begin, {}, &run_type::end ) };
-        if ( first == runs.end() || first->begin > end ) {
-            return container;
-        }
-        container.as_run().remove_closed_range( begin, end );
-        if ( container.cardinality() == 0 ) {
-            return handle_type{};
-        }
-        return convert_if_memory_allows( std::move( container ), settle_runs );
-    }
-    if ( op == range_operation::add && ( container.cardinality() == 0 || container.kind() == container_kind::run ) ) {
-        // A range is a run: an absent chunk takes it as one (the two values an array holds apart), and a run
-        // container merges it into its runs, in place by the sole holder and on a copy for a shared one.
+    assert( op == range_operation::flip || !container.holds_run() || container.cardinality() == 0 );   // apply_range_to_runs() takes the others
+    if ( op == range_operation::add && container.cardinality() == 0 ) {
+        // A range is a run: an absent chunk takes it as one (the two values an array holds apart).
         // [croaring-ref] deps/croaring/include/roaring/containers/containers.h:container_add_range
-        if ( container.cardinality() == 0 ) {
-            if ( static_cast<std::size_t>( end ) - begin < 2U ) {
-                std::array<low_type, 2> const values{ begin, end };
-                return handle_type::make_array_from_sorted( { values.data(), begin == end ? 1U : 2U } );
-            }
-            auto result{ handle_type::make_run() };
-            auto ref{ result.as_run() };
-            ref.runs.push_back( ::frsr::roaring::run<low_type>{ begin, end } );
-            ref.sync_header();
-            return result;
+        if ( static_cast<std::size_t>( end ) - begin < 2U ) {
+            std::array<low_type, 2> const values{ begin, end };
+            return handle_type::make_array_from_sorted( { values.data(), begin == end ? 1U : 2U } );
         }
-        container.as_run().add_closed_range( begin, end );
-        return convert_if_memory_allows( std::move( container ), settle_runs );
+        auto result{ handle_type::make_run() };
+        auto ref{ result.as_run() };
+        ref.runs.push_back( ::frsr::roaring::run<low_type>{ begin, end } );
+        ref.sync_header();
+        return result;
     }
     if ( op != range_operation::flip && container.holds_array() ) {
         // An array that stays below the bitset threshold is edited as an array: the values the range covers give way
