@@ -184,6 +184,15 @@ template <typename Layout, typename CowPolicy = cow_value_semantics, typename Ru
     }, lhs, rhs );
 }
 
+// Whether the payload of the empty array `empty` is of use for a result whose kernel asks for room for `room` values. A
+// smaller one would be grown, at least to twice its size, which saves no allocation; of one more than twice as
+// large (or 16 elements, for the smallest results) the result would keep what it does not need.
+template <typename Layout, typename CowPolicy>
+[[nodiscard]] inline bool fits_result( container_handle<Layout, CowPolicy> const & empty, std::uint32_t const room ) noexcept {
+    auto const capacity{ empty.template payload_capacity<typename Layout::low_type>() };
+    return room <= capacity && capacity <= std::max( 2U * room, 16U );
+}
+
 // The group form of container_remove(), one pass over the container for the whole sorted, duplicate-free group.
 // An array compacts in place, a bitset clears its bits, and a run container is replaced by the runs minus the
 // values, merged in one walk and settled to the smallest form (the container it replaces may be shared, so it is
