@@ -441,10 +441,13 @@ public:
     // The in-place rewrite of the table by the walk that is consuming it (the shrinking set
     // operations, &= and -=): the walk visits the entries in key order and, for each, either
     // keeps it (put back as it is, or as the walk modified it in place) or replaces it; every
-    // entry it does not mention is dropped. The payloads that would be freed are retired for
-    // take_retired() instead (a payload the pool has no room for is freed). Whatever the rewrite needs from the
-    // allocator is taken when it begins (a table of a wide chunk key reserves its index), so no step after that
-    // can fail. finish() ends a rewrite that has written anything, once; one that has not may be dropped as it is.
+    // entry it does not mention is dropped. An intersection (ParkDropped) builds its results in payloads of
+    // dropped entries, in this call or in the next one of a fold: they are retired for take_retired(), and one the
+    // pool has no room for is freed. A walk that takes values out changes most containers where they lie, and seldom has a
+    // use for such a payload, while the first one parked makes the pool allocate: it frees what it drops. Whatever the
+    // rewrite needs from the allocator is taken when it begins (a table of a wide chunk key reserves its index), so no step
+    // after that can fail. finish() ends a rewrite that has written anything, once; one that has not may be dropped as it is.
+    template <bool ParkDropped>
     class rewriter {
     public:
         explicit rewriter( chunk_store & store ) : store_{ &store }, inner_{ store.live_, retire_into{ &store } } {}
@@ -482,7 +485,10 @@ public:
     private:
         struct retire_into {
             chunk_store * store;
-            void operator()( handle_type && handle ) const noexcept { store->try_retire( std::move( handle ) ); }
+            // A handle that is not moved from is destroyed or overwritten by the table it lies in, which frees its payload.
+            void operator()( handle_type && handle ) const noexcept {
+                if constexpr ( ParkDropped ) { store->try_retire( std::move( handle ) ); }
+            }
         };
 
         chunk_store *                                          store_;
