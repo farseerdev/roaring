@@ -372,6 +372,61 @@ TYPED_TEST( RefcountedCow, ChunksEmptiedInPlaceAreFreedAndAllocateNothing ) {
     }
 }
 
+// An intersection makes one payload for all the chunks of arrays that have nothing in common, however many they are and
+// whichever bitmap the result goes to. For chunks of runs it makes at most one each.
+TYPED_TEST( RefcountedCow, ChunksWithNothingInCommonShareOnePayload ) {
+    using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
+    auto const allocations_of{ []( std::uint32_t const chunks, bool const runs, bool const in_place ) {
+        bitmap_type left, right;
+        for ( std::uint32_t chunk{ 0 }; chunk < chunks; ++chunk ) {
+            for ( std::uint32_t i{ 0 }; i < 64; ++i ) {
+                auto const first{ chunk * 65'536U + i * 32U };
+                left .add_closed_range( first     , first      + ( runs ? 9U : 0U ) );
+                right.add_closed_range( first + 16, first + 16 + ( runs ? 9U : 0U ) );
+            }
+        }
+        left .optimize();
+        right.optimize();
+        auto const other_holder{ left };   // so that the receiver of &= cannot be filtered where it lies
+        auto receiver{ left };
+        std::ignore = receiver.add( chunks * 65'536U );   // its table is its own
+        auto const allocations_before{ g_total_allocations.load() };
+        if ( in_place ) {
+            receiver &= right;
+            EXPECT_TRUE( receiver.empty() );
+        } else {
+            EXPECT_TRUE( ( left & right ).empty() );
+        }
+        return g_total_allocations.load() - allocations_before;
+    } };
+    for ( bool const in_place : { false, true } ) {
+        FRSR_EXPECT_ALLOC_EQ( allocations_of( 200, false, in_place ), allocations_of( 20, false, in_place ) );
+        EXPECT_LE( allocations_of( 200, true, in_place ), allocations_of( 20, true, in_place ) + 180 );
+    }
+}
+
+// The payload of an intersection that came out empty is not given to a much smaller one after it, which would keep it.
+TYPED_TEST( RefcountedCow, ASmallIntersectionDoesNotKeepThePayloadOfALargeEmptyOne ) {
+    using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
+    bitmap_type left, right;
+    for ( std::uint32_t i{ 0 }; i < 4000; ++i ) {
+        std::ignore = left .add( i * 4 );
+        std::ignore = right.add( i * 4 + 2 );
+    }
+    for ( std::uint32_t i{ 0 }; i < 100; ++i ) {
+        std::ignore = left .add( 65'536 + i * 3 );
+        std::ignore = right.add( 65'536 + i * 3 );
+    }
+    auto common{ left & right };
+    EXPECT_EQ( common.size(), 100U );
+    auto const allocations_before{ g_total_allocations.load() };
+    for ( std::uint32_t i{ 100 }; i < 1100; ++i ) {
+        std::ignore = common.add( 65'536 + i * 3 );
+    }
+    auto const grew{ g_total_allocations.load() != allocations_before };
+    FRSR_EXPECT_ALLOC_EQ( grew, true );
+}
+
 // The small array after an array of 4000 values that is emptied does not get the payload of the large one: it has no room
 // for 1000 more values.
 TYPED_TEST( RefcountedCow, ASmallDifferenceDoesNotKeepThePayloadOfALargeEmptiedArray ) {
@@ -399,24 +454,29 @@ TYPED_TEST( RefcountedCow, ASmallDifferenceDoesNotKeepThePayloadOfALargeEmptiedA
 // result would keep that.
 TYPED_TEST( RefcountedCow, AnArrayAfterASmallerEmptiedOneGetsTheRoomItNeeds ) {
     using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
-    auto const check{ []( bitmap_type result, char const * const what ) {
-        SCOPED_TRACE( what );
-        EXPECT_EQ( result.size(), 110U );
-        auto const allocations_before{ g_total_allocations.load() };
-        for ( std::uint32_t i{ 110 }; i < 150; ++i ) {
-            std::ignore = result.add( 65'536 + i * 3 );
+    // 110 values do not fit the payload made for 100; 104 do, but not with the room a vector kernel of 16 values asks for
+    for ( std::uint32_t const count : { 110U, 104U } ) {
+        auto const check{ [ count ]( bitmap_type result, char const * const what ) {
+            SCOPED_TRACE( ::testing::Message() << what << " of " << count );
+            EXPECT_EQ( result.size(), count );
+            auto const allocations_before{ g_total_allocations.load() };
+            for ( std::uint32_t i{ count }; i < count + 40; ++i ) {
+                std::ignore = result.add( 65'536 + i * 3 );
+            }
+            auto const grew{ g_total_allocations.load() != allocations_before };
+            FRSR_EXPECT_ALLOC_EQ( grew, true );
+        } };
+        bitmap_type left, same_then_other, other_then_same;   // `left` holds 100 values in the first chunk and `count` in the second
+        for ( std::uint32_t i{ 0 }; i < 100 + count; ++i ) {
+            auto const first { i < 100 };
+            auto const value{ first ? i * 3 : 65'536 + ( i - 100 ) * 3 };
+            std::ignore = left           .add( value );
+            std::ignore = same_then_other.add( value + ( first ? 0 : 1 ) );
+            std::ignore = other_then_same.add( value + ( first ? 1 : 0 ) );
         }
-        auto const grew{ g_total_allocations.load() != allocations_before };
-        FRSR_EXPECT_ALLOC_EQ( grew, true );
-    } };
-    bitmap_type left, same_then_other;   // `left` holds 100 values in the first chunk and 110 in the second
-    for ( std::uint32_t i{ 0 }; i < 210; ++i ) {
-        auto const first { i < 100 };
-        auto const value{ first ? i * 3 : 65'536 + ( i - 100 ) * 3 };
-        std::ignore = left           .add( value );
-        std::ignore = same_then_other.add( value + ( first ? 0 : 1 ) );
+        check( left - same_then_other, "difference" );
+        check( left & other_then_same, "intersection" );
     }
-    check( left - same_then_other, "difference" );
 }
 
 // Adding values an array holds, or removing values it does not hold, neither allocates nor ends the sharing.

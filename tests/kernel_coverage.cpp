@@ -274,7 +274,6 @@ TEST( KernelCoverage, KernelsPickedAtStartup ) {
 #endif
 }
 
-#if FRSR_ROARING_VP2 || FRSR_ROARING_NEON_ARRAY_INTERSECT
 // Calls check( a, b, expected, description ) for pairs of arrays of lengths below and around the blocks of a kernel, from
 // values that mostly coincide to values spread wide, with the lowest and the highest value of the domain on either side.
 template <typename Check>
@@ -315,7 +314,46 @@ void for_each_intersection_case( Check const check ) {
     if ( !std::all_of( begin + static_cast<std::ptrdiff_t>( room ), out.end(), is_canary ) )             { return ::testing::AssertionFailure() << "wrote past the output"; }
     return ::testing::AssertionSuccess();
 }
+
+// An output that is exactly as large as the intersection asks for, with other memory on both sides.
+struct exact_output {
+    static constexpr std::size_t   guard{ 64 };
+    static constexpr std::uint16_t canary{ 0xCAFE };
+    std::vector<std::uint16_t> memory;
+    std::size_t room { 0 };
+    std::size_t count{ 0 };
+    [[nodiscard]] std::uint16_t * data() noexcept { return memory.data() + guard; }
+    void resize( std::size_t const values ) noexcept { count = values; }
+    friend void resize_uninitialized( exact_output & self, std::size_t const values ) {
+        self.room = values;
+        self.memory.assign( guard + values + guard, canary );
+    }
+};
+
+// Whichever kernel the lengths and the CPU choose: it asks for the room that intersection_room() names, and stores nothing past it.
+TEST( KernelCoverage, AnIntersectionStaysInTheRoomItAsksFor ) {
+    using layout = Bitmap32::layout_type;
+    using handle = detail::container_handle<layout, cow_value_semantics>;
+    std::set<std::size_t> extra_room;
+    for_each_intersection_case( [ & ]( auto const & a, auto const & b, auto const & expected ) {
+        auto const left { handle::make_array_from_sorted( a ) };
+        auto const right{ handle::make_array_from_sorted( b ) };
+        exact_output out;
+        detail::combine_array_array_into<layout>( left.as_array(), right.as_array(), detail::set_operation::bit_and, out );
+        EXPECT_EQ( out.room, detail::intersection_room<layout>( left.count(), right.count() ) );
+        ASSERT_EQ( out.count, expected.size() );
+        EXPECT_TRUE( holds_only( out.memory, exact_output::guard, expected, out.room, exact_output::canary ) );
+        extra_room.insert( out.room - std::min( a.size(), b.size() ) );
+    } );
+    std::set<std::size_t> kernels{ 0 };   // what each kernel of this build and CPU asks for past the shorter length
+#if defined( __SSE4_2__ ) || FRSR_ROARING_NEON_ARRAY_INTERSECT
+    kernels.insert( 8 );
 #endif
+#if FRSR_ROARING_VP2
+    if ( detail::have_vp2intersect() ) { kernels.insert( 16 ); }
+#endif
+    EXPECT_EQ( extra_room, kernels );
+}
 
 #if FRSR_ROARING_VP2
 TEST( KernelCoverage, Vp2IntersectionAcrossBlockEdges ) {
