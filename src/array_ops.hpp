@@ -1117,8 +1117,8 @@ template <typename T>
     return false;
 }
 
-// Whether two sorted arrays share a value. An array many times shorter than the other is looked up in it value by
-// value (sorted_arrays_intersect_skewed); otherwise the two are walked in step, each side in a loop of its own that
+// Whether two sorted arrays share a value. An array kSkewedIntersectsRatio times shorter than the other is looked up in it
+// value by value (sorted_arrays_intersect_skewed); otherwise the two are walked in step, each side in a loop of its own that
 // tests only its own end.
 // [croaring-ref] deps/croaring/src/containers/array.c:array_container_intersect
 // [croaring-ref] deps/croaring/src/array_util.c:intersect_uint16_nonempty
@@ -1127,10 +1127,10 @@ template <typename T>
     T const * a, std::size_t const sa,
     T const * b, std::size_t const sb
 ) noexcept {
-    if ( shorter_by( kSkewedIntersectRatioThreshold, sa, sb ) ) {
+    if ( shorter_by( kSkewedIntersectsRatio, sa, sb ) ) {
         return sorted_arrays_intersect_skewed( a, sa, b, sb );
     }
-    if ( shorter_by( kSkewedIntersectRatioThreshold, sb, sa ) ) {
+    if ( shorter_by( kSkewedIntersectsRatio, sb, sa ) ) {
         return sorted_arrays_intersect_skewed( b, sb, a, sa );
     }
     if ( sa == 0 || sb == 0 ) {
