@@ -424,6 +424,37 @@ TYPED_TEST( AllocationFailureStates, AResultOfManyChunksIsCounted ) {
     check_results_of( "chunks past the other's, on the left", past, even, false );
 }
 
+// Chunks with something in common after chunks with nothing: a result takes over the payload of an empty one before it, or
+// not, and an allocation fails while such a payload is held.
+TYPED_TEST( AllocationFailureStates, AnIntersectionWithEmptyChunksIsCounted ) {
+    FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
+    using self     = TestFixture;
+    using all      = typename self::bitmaps;
+    using key_type = typename TypeParam::key_type;
+    using enum keeps;
+    auto const side{ []( bool const right ) {
+        TypeParam bitmap;
+        for ( key_type chunk{ 0 }; chunk < 12; ++chunk ) {
+            auto const     first{ chunk * 65'536 + ( right && chunk % 3 != 2 ? 20 : 0 ) };   // every third chunk is in both
+            key_type const count{ chunk % 4 == 0 ? 500U : 60U };
+            key_type const width{ chunk % 2 == 0 ? 1U : 12U };                               // arrays and runs
+            for ( key_type i{ 0 }; i < count; ++i ) {
+                bitmap.add_closed_range( static_cast<key_type>( first + i * 40 ), static_cast<key_type>( first + i * 40 + width - 1 ) );
+            }
+        }
+        bitmap.optimize();
+        return bitmap;
+    } };
+    auto const left { side( false ) };
+    auto const right{ side( true  ) };
+    typename self::scenario const scenarios[]{
+        { "intersect_into",       [ & ]( all & b ) { b.first = left; b.second = right; }, []( all & b ) { b.first.intersect_into( b.second, b.result ); }, neither },
+        { "&= of a shared chunk", [ & ]( all & b ) { b.target = left; b.first = right; }, []( all & b ) { TypeParam const holder{ b.target }; b.target &= b.first; }, only_what_it_held },
+    };
+    self::check( scenarios );
+    EXPECT_EQ( ( left & right ).size(), ( left.size() + right.size() - ( left | right ).size() ) );
+}
+
 TYPED_TEST( AllocationFailureStates, ABatchIsCounted ) {
     FRSR_TESTS_NEED_FAILING_ALLOCATIONS();
     using self     = TestFixture;

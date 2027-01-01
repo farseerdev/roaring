@@ -1431,6 +1431,26 @@ inline std::size_t union_sorted_uint16_small(
 } // namespace x86_v4
 #endif
 
+// The elements that combine_array_array_into() asks its output to have room for when it intersects arrays of `sa` and `sb`
+// values: the shorter length, and what the vector kernel it chooses writes past the last value.
+template <typename Layout>
+[[nodiscard]] inline std::uint32_t intersection_room( std::uint32_t const sa, std::uint32_t const sb ) noexcept {
+    auto const most{ std::min( sa, sb ) };
+    if ( shorter_by( kSkewedIntersectRatioThreshold, most, std::max( sa, sb ) ) ) { return most; }
+    if constexpr ( kSimdArrayIntersect && std::is_same_v<typename Layout::low_type, std::uint16_t> ) {
+#if FRSR_ROARING_VP2
+        if ( most >= x86_vp2::intersect_min_side && have_vp2intersect() ) { return most + 16U; }
+#endif
+#if defined( __SSE4_2__ )
+        if ( most >= sse42_intersect_min_side ) { return most + 8U; }
+#endif
+    }
+#if !defined( __SSE4_2__ ) && FRSR_ROARING_NEON_ARRAY_INTERSECT
+    if constexpr ( std::is_same_v<typename Layout::low_type, std::uint16_t> ) { return most + 8U; }
+#endif
+    return most;
+}
+
 // OutVector: a small_array_values scratch or a handle's payload_vector (direct write).
 template <typename Layout, typename OutVector, typename CowPolicy = cow_value_semantics>
 [[ gnu::hot ]] inline void combine_array_array_into(

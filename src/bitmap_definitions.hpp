@@ -910,10 +910,18 @@ public:
     static constexpr auto op                 { Op };
     static constexpr auto in_place           { InPlace };
     static constexpr auto keep_unmatched_left{ Op == detail::set_operation::bit_andnot };
+    // Only the intersection opens results that come out empty one after another: the difference in place opens one for
+    // a shared left payload only.
+    static constexpr auto keeps_empty_results{ Op == detail::set_operation::bit_and };
 
     // `result` is the bitmap the combined containers go to: `self` when the walk rewrites it in place.
     combine_walk( bitmap & self, bitmap & result ) : rewrite{ self.chunks_ }, result_{ &result } {}
     combine_walk( combine_walk const & ) = delete;
+    ~combine_walk() {
+        if constexpr ( keeps_empty_results ) {
+            if ( empty_result_ != nullptr ) { free_empty_result(); }
+        }
+    }
 
     // The in-place rewrite of the walked bitmap's own table (see chunk_store::rewriter).
     typename chunk_store_type::template rewriter<op == detail::set_operation::bit_and> rewrite;
@@ -1028,6 +1036,12 @@ private:
     // rewrites the already-consumed prefix of our own chunk table; materializing
     // mode appends to the (pre-reserved) destination.
     void emit( chunk_type const key, handle_type && container, size_type const count ) {
+        clear_next_slot();
+        store( key, std::move( container ), count );
+    }
+
+    // The part of emit() after clear_next_slot(), for an arm that has called that itself.
+    void store( chunk_type const key, handle_type && container, size_type const count ) {
         settle( container );
 #if FRSR_ROARING_COMBINE_STATS
         detail::combine_stats().record_result( container );
@@ -1051,11 +1065,14 @@ private:
     // builds in `staged_` and emit() moves the finished result into the
     // rewritten prefix. An opened slot stays put until committed, since nothing
     // appends to the destination's live table in between (retire() and
-    // demote_sparse_bitset() push only to its retired table). `staged_` owns no
-    // payload while no result is open, so it is bare storage: each opened result
-    // constructs a handle in it, and none is ever destroyed there (a committed
-    // result is moved out and an abandoned one emptied), which keeps a handle
-    // construction and destruction off every call that opens no result.
+    // demote_sparse_bitset() push only to its retired table). `staged_` is bare
+    // storage: each opened result constructs a handle in it, and none is ever
+    // destroyed there (a committed result is moved out, and the payload of an
+    // abandoned one is freed or used again), which keeps a handle construction
+    // and destruction off every call that opens no result.
+    //
+    // An intersection keeps the payload of an array result that turns out empty for the next one it opens, so that
+    // arrays with nothing in common, chunk after chunk, cost one allocation and not one each.
     union staged_storage {
         handle_type handle;
         staged_storage() noexcept {}
@@ -1064,19 +1081,67 @@ private:
 
     // Owns the result under construction until commit_result() hands it on.
     // Leaving scope uncommitted (an empty result, or a kernel whose payload
-    // growth threw) empties it, so no payload is left in a slot past the
-    // destination's size, nor in `staged_`.
+    // growth threw) frees its payload, or, in a walk that keeps empty results,
+    // leaves it where it lies as `empty_result_`. The walk frees that one when it
+    // ends at the latest: no payload is left in a slot past the destination's
+    // size, nor in `staged_`.
     struct result_under_construction {
-        handle_type * handle;
-        explicit result_under_construction( handle_type & result ) noexcept : handle{ &result } {}
+        combine_walk * walk;
+        handle_type *  handle;
+        result_under_construction( combine_walk & owner, handle_type & result ) noexcept : walk{ &owner }, handle{ &result } {}
         result_under_construction( result_under_construction const & ) = delete;
         ~result_under_construction() noexcept {
-            if ( handle != nullptr ) { *handle = handle_type{}; }
+            if ( handle == nullptr ) { return; }
+            if constexpr ( keeps_empty_results ) { walk->empty_result_ = handle; } else { *handle = handle_type{}; }
         }
     };
 
-    [[nodiscard]] result_under_construction open_result( detail::container_kind const kind ) {
-        return result_under_construction{ result_->chunks_.take_retired_into( in_place ? &staged_.handle : result_->chunks_.open_back(), kind ) };
+    [[ gnu::noinline ]] void free_empty_result() noexcept { *std::exchange( empty_result_, nullptr ) = handle_type{}; }
+
+    // Frees the payload of an empty result that lies in the destination's next slot, which another container is about
+    // to be written to.
+    [[ gnu::always_inline ]] void clear_next_slot() noexcept {
+        if constexpr ( keeps_empty_results && !in_place ) {
+            if ( empty_result_ != nullptr ) { free_empty_result(); }
+        }
+    }
+
+    // Makes the empty result an empty array with the payload it has, if that is an array's and fits a result whose
+    // kernel asks for room for `room` elements (see fits_result()); frees the payload otherwise.
+    [[ nodiscard, gnu::noinline ]] bool reuse_empty_result( std::uint32_t const room ) noexcept {
+        if ( !empty_result_->spilled() || !empty_result_->holds_array() || !detail::fits_result( *empty_result_, room ) ) {
+            free_empty_result();
+            return false;
+        }
+        std::exchange( empty_result_, nullptr )->reset_for_array_reuse();
+        return true;
+    }
+
+    // Where the next result is built (see staged_storage).
+    [[nodiscard]] handle_type * result_place() {
+        return in_place ? &staged_.handle : result_->chunks_.open_back();
+    }
+
+    // An empty array for a result whose kernel asks for room for `room()` elements: one with the payload of the empty
+    // result before it, else one with a retired payload, else one with none. Its payload, if it has one, is its own.
+    template <typename Room>
+    [[ nodiscard, gnu::always_inline ]] result_under_construction open_array_result( Room const & room ) {
+        auto * const place{ result_place() };
+        if constexpr ( keeps_empty_results ) {
+            if ( empty_result_ != nullptr ) {
+                assert( empty_result_ == place );   // nothing went into its place since
+                if ( reuse_empty_result( room() ) ) { return { *this, *place }; }
+            }
+        }
+        return { *this, result_->chunks_.take_retired_into( place, detail::container_kind::array ) };
+    }
+
+    // An empty run container. It starts with no payload: the pool parks those of arrays and bitsets only.
+    [[ nodiscard, gnu::always_inline ]] result_under_construction open_run_result() {
+        if constexpr ( keeps_empty_results ) {
+            if ( empty_result_ != nullptr ) { free_empty_result(); }
+        }
+        return { *this, *std::construct_at( result_place(), handle_type::make_run() ) };
     }
 
     void commit_result( chunk_type const key, result_under_construction & result, size_type const count ) {
@@ -1124,12 +1189,16 @@ private:
             }
             return;
         }
-        // A retired payload is offered by kind, and only the array and bitset kinds are
-        // parked, so a run result starts from an empty run handle.
-        result_under_construction result{ *std::construct_at( in_place ? &staged_.handle : result_->chunks_.open_back(), handle_type::make_run() ) };
+        intersect_runs( left_key, lhs, right_container );
+    }
+
+    // run_run() for two sides that are not full, a function of its own so that sharing a payload does not pay for its frame.
+    [[ gnu::noinline ]] void intersect_runs( chunk_type const left_key, handle_type const & lhs, handle_type const & right_container ) {
+        auto result{ open_run_result() };
         auto result_run{ result.handle->as_run() };
         auto const cardinality{ detail::intersect_run_run_into<layout_type>( lhs.as_run(), right_container.as_run(), result_run.runs ) };
         if ( cardinality == 0 ) {
+            *std::exchange( result.handle, nullptr ) = handle_type{};   // the walk keeps the payloads of arrays only
             return;
         }
         auto const run_count{ result_run.runs.size() };
@@ -1218,8 +1287,8 @@ private:
             // std::as_const avoids an unneeded write-barrier clone under a
             // refcounted CowPolicy. Seeding from a retired scratch slot makes
             // the inline write land in a reused payload (scratch-reuse path).
-            auto result{ open_result( detail::container_kind::array ) };
-            auto result_array{ result.handle->as_array() };
+            auto result{ open_array_result( [ & ] { return detail::intersection_room<layout_type>( left_container.count(), right_container.count() ); } ) };
+            auto result_array{ detail::as_array_already_private( *result.handle ) };
             detail::combine_array_array_into<layout_type>(
                 std::as_const( left_container ).as_array(),
                 right_container.as_array(),
@@ -1240,8 +1309,8 @@ private:
         } else {
             // array \ array with a shared left payload: write the survivors into
             // a fresh handle (what difference_into does for every pair).
-            auto result{ open_result( detail::container_kind::array ) };
-            auto result_array{ result.handle->as_array() };
+            auto result{ open_array_result( [ & ] { return left_container.count(); } ) };
+            auto result_array{ detail::as_array_already_private( *result.handle ) };
             detail::difference_array_array_to_vector<layout_type>(
                 std::as_const( left_container ).as_array(),
                 right_container.as_array(),
@@ -1270,6 +1339,7 @@ private:
                 rewrite.keep( left );
             }
         } else {
+            clear_next_slot();   // here and not in emit(): the test takes less time before the kernel than after it
             // Direct-init (not assignment into a pre-declared handle): the prvalue
             // return is elided straight into `container`, halving the
             // copy_fields_from traffic vs move-assigning into an already-live handle.
@@ -1289,7 +1359,7 @@ private:
                 return fused;
             }() };
             if ( auto const bitset_size{ detail::container_size( container ) }; bitset_size != 0 ) {
-                emit( left_key, std::move( container ), bitset_size );
+                store( left_key, std::move( container ), bitset_size );
             }
         }
     }
@@ -1359,8 +1429,8 @@ private:
             }
             return;
         }
-        auto result{ open_result( detail::container_kind::array ) };
-        auto result_array{ result.handle->as_array() };
+        auto result{ open_array_result( [ & ] { return array_side.count(); } ) };
+        auto result_array{ detail::as_array_already_private( *result.handle ) };
         detail::filter_array_bitset_into<layout_type>(
             array_side.as_array(),
             bitset_side.as_bitset(),
@@ -1393,8 +1463,8 @@ private:
             }
             return;
         }
-        auto result{ open_result( detail::container_kind::array ) };
-        auto result_array{ result.handle->as_array() };
+        auto result{ open_array_result( [ & ] { return array_side.count(); } ) };
+        auto result_array{ detail::as_array_already_private( *result.handle ) };
         detail::filter_array_run_into<layout_type>( array_side.as_array(), run_side.as_run(), result_array.values );
         if ( !result_array.values.empty() ) {
             result_array.sync_header();
@@ -1439,6 +1509,7 @@ private:
 
     bitmap *       result_;
     staged_storage staged_;
+    handle_type *  empty_result_{ nullptr };   // the last result opened, when it came out empty and lies where it was opened
 };
 
 FRSR_ROARING_BITMAP_TEMPLATE
