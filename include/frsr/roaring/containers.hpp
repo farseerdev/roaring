@@ -507,9 +507,10 @@ template <typename Layout, typename CowPolicy = cow_value_semantics>
     return result;
 }
 
-// A run handle holding the whole low domain as its one run.
+// A run handle holding the whole low domain as its one run. Out of line: a walk seldom needs it, and g++ lifts the setup of its
+// view out of the loop of the walk it is inlined into, where every call of the walk pays for that.
 template <typename Layout, typename CowPolicy = cow_value_semantics>
-[[nodiscard]] inline container_handle<Layout, CowPolicy> full_run_handle() {
+[[ nodiscard, gnu::noinline ]] inline container_handle<Layout, CowPolicy> full_run_handle() {
     using low_type = typename Layout::low_type;
     auto result{ container_handle<Layout, CowPolicy>::make_run() };
     auto ref{ result.as_run() };

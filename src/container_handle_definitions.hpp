@@ -127,24 +127,24 @@ auto array_ref<Layout, CowPolicy>::add_out_of_order( low_type const value ) -> b
 }
 
 template <typename Layout, typename CowPolicy>
-auto run_ref<Layout, CowPolicy>::add( low_type const value ) -> bool {
+bool run_ref<Layout, CowPolicy>::add_to( container_handle<Layout, CowPolicy> & handle, low_type const value ) {
+    payload_vector<Layout, run_type, CowPolicy> runs{ handle };
     if ( !add_to_runs( runs, value ) ) {
         return false;
     }
-    handle_->adjust_cardinality( 1 );
-    handle_->set_endpoints( runs.front().begin, runs.back().end );
+    handle.adjust_cardinality( 1 );
+    handle.set_endpoints( runs.front().begin, runs.back().end );
     return true;
 }
 
 template <typename Layout, typename CowPolicy>
-auto run_ref<Layout, CowPolicy>::remove( low_type const value ) -> bool {
+bool run_ref<Layout, CowPolicy>::remove_from( container_handle<Layout, CowPolicy> & handle, low_type const value ) {
+    payload_vector<Layout, run_type, CowPolicy> runs{ handle };
     if ( !remove_from_runs( runs, value ) ) {
         return false;
     }
-    handle_->adjust_cardinality( -1 );
-    if ( !runs.empty() ) {
-        handle_->set_endpoints( runs.front().begin, runs.back().end );
-    }
+    handle.adjust_cardinality( -1 );
+    if ( !runs.empty() ) { handle.set_endpoints( runs.front().begin, runs.back().end ); }
     return true;
 }
 

@@ -1178,7 +1178,7 @@ public:
 
     void reserve( std::uint32_t const n ) { handle_->template ensure_payload_capacity<E>( n ); }
 
-    void push_back( E const value ) {
+    [[ gnu::always_inline ]] void push_back( E const value ) {
         auto const n{ size() };
         handle_->template ensure_payload_capacity<E>( n + 1U );
         data()[ n ] = value;
@@ -1817,7 +1817,7 @@ public:
     }
 
     // One value: the run it joins is changed where it is, or the runs above it move by one place.
-    [[nodiscard]] bool add( low_type const value );
+    [[ nodiscard, gnu::always_inline ]] bool add( low_type const value ) { return add_to( *handle_, value ); }
 
     // std::partition_point for a position expected near the front: probes at doubling distances from `first`
     // and bisects only the span the last probe bracketed, so the cost follows the distance moved rather than
@@ -1858,7 +1858,7 @@ public:
     std::size_t add_sorted( std::span<low_type const> const sorted_values );
 
     // One value, in place as add() is.
-    [[nodiscard]] bool remove( low_type const value );
+    [[ nodiscard, gnu::always_inline ]] bool remove( low_type const value ) { return remove_from( *handle_, value ); }
 
     void add_closed_range( low_type const begin, low_type const end );
 
@@ -1901,6 +1901,11 @@ public:
     header_cardinality_proxy<Layout, CowPolicy> cardinality;
 
 private:
+    // The small edits are functions of the handle, and each makes a view of its own: a view handed to an out-of-line function
+    // is written to memory, and all that the function does with the runs waits for that to be read back.
+    [[nodiscard]] static bool add_to     ( container_handle<Layout, CowPolicy> & handle, low_type value );
+    [[nodiscard]] static bool remove_from( container_handle<Layout, CowPolicy> & handle, low_type value );
+
     container_handle<Layout, CowPolicy> * handle_;
 };
 
