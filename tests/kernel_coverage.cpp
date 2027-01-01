@@ -629,7 +629,7 @@ void skewed_merges_case() {
         in_place( a, b, subtract, expected_ab, "a -= b" );
         in_place( b, a, subtract, expected_ba, "b -= a" );
     } };
-    constexpr std::size_t ratios[]{ detail::kSkewedMergeRatio, detail::kSkewedVectorMergeRatio, detail::kSkewedIntersectRatioThreshold, detail::kSkewedVectorDifferenceRatio };
+    constexpr std::size_t ratios[]{ detail::kSkewedMergeRatio, detail::kSkewedIntersectsRatio, detail::kSkewedVectorMergeRatio, detail::kSkewedIntersectRatioThreshold, detail::kSkewedVectorDifferenceRatio };
     for ( std::size_t const longer : { std::size_t{ 256 }, std::size_t{ 1000 }, std::size_t{ 2000 }, std::size_t{ 4000 } } ) {
         for ( std::size_t const ratio : ratios ) {
             for ( std::size_t const shorter : { longer / ratio - 1, longer / ratio, longer / ratio + 1 } ) {

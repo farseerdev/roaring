@@ -98,8 +98,8 @@ inline constexpr std::size_t run_decode_block_bytes{ FRSR_ROARING_RUN_DECODE_BLO
 inline constexpr std::size_t lazy_xor_array_bound{ 1024 };
 
 // Two sorted arrays this many times apart in length are crossed by searching the longer one for each value of the
-// shorter one instead of walking both in step: the array intersection, the nonempty-intersection test and the sorted
-// batch removed from an array (a batch of adjacent values, the usual removal, loses at a lower ratio).
+// shorter one instead of walking both in step: the array intersection and the sorted batch removed from an array (a
+// batch of adjacent values, the usual removal, loses at a lower ratio).
 // [croaring-ref] deps/croaring/src/containers/array.c:array_container_intersection (`const int threshold = 64;`)
 inline constexpr std::size_t kSkewedIntersectRatioThreshold{ 64 };
 
@@ -110,6 +110,11 @@ inline constexpr std::size_t kSkewedIntersectRatioThreshold{ 64 };
 // sorted batch added to an array, and with it the scalar in-place array union, likewise.
 // [croaring-ref] deps/croaring/include/roaring/array_util.h:CROARING_SKEWED_MERGE_RATIO
 inline constexpr std::size_t kSkewedMergeRatio{ 8 };
+
+// The test whether two sorted arrays share a value looks the shorter one up in the longer one when that is more than this
+// many times longer. The test has no vector kernel, so the search pays from a lower ratio than in the intersection; in an
+// array of up to 16 values a few steps find the place of one value sooner than the call to the search.
+inline constexpr std::size_t kSkewedIntersectsRatio{ 16 };
 
 // The vectorized array union and symmetric difference move several values per cycle, so they give way to the
 // galloping scalar merge only when the sides differ by more than this.
