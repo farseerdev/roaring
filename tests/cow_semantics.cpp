@@ -370,6 +370,30 @@ TYPED_TEST( RefcountedCow, ASmallDifferenceDoesNotKeepThePayloadOfALargeEmptiedA
     FRSR_EXPECT_ALLOC_EQ( grew, true );
 }
 
+// A payload too small for the array after the one it was made for is not grown for it: growing at least doubles it, and the
+// result would keep that.
+TYPED_TEST( RefcountedCow, AnArrayAfterASmallerEmptiedOneGetsTheRoomItNeeds ) {
+    using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
+    auto const check{ []( bitmap_type result, char const * const what ) {
+        SCOPED_TRACE( what );
+        EXPECT_EQ( result.size(), 110U );
+        auto const allocations_before{ g_total_allocations.load() };
+        for ( std::uint32_t i{ 110 }; i < 150; ++i ) {
+            std::ignore = result.add( 65'536 + i * 3 );
+        }
+        auto const grew{ g_total_allocations.load() != allocations_before };
+        FRSR_EXPECT_ALLOC_EQ( grew, true );
+    } };
+    bitmap_type left, same_then_other;   // `left` holds 100 values in the first chunk and 110 in the second
+    for ( std::uint32_t i{ 0 }; i < 210; ++i ) {
+        auto const first { i < 100 };
+        auto const value{ first ? i * 3 : 65'536 + ( i - 100 ) * 3 };
+        std::ignore = left           .add( value );
+        std::ignore = same_then_other.add( value + ( first ? 0 : 1 ) );
+    }
+    check( left - same_then_other, "difference" );
+}
+
 // Adding values an array holds, or removing values it does not hold, neither allocates nor ends the sharing.
 TYPED_TEST( RefcountedCow, ARangeThatChangesNothingAllocatesNothing ) {
     auto const original{ make_spilled_array<TypeParam>( 300 ) };   // 0, 3, ..., 897

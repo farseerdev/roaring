@@ -525,11 +525,10 @@ void FRSR_ROARING_BITMAP::difference_into_as( bitmap const & other, bitmap & scr
     } };
 
     // The arms with an array on the left write their result straight into a new array. The payload of a result that turns
-    // out empty is kept for the next pair, so a run of pairs that leave nothing allocates once. A payload of more than
-    // twice what the left array can fill is not used: the result would keep all of it.
+    // out empty is kept for the next pair, so a run of pairs that leave nothing allocates once (see fits_result()).
     handle_type spare;
     auto const push_array_result{ [ &scratch, &spare ]( chunk_type const key, std::uint32_t const left_count, auto const & write_values ) {
-        bool const spare_fits{ spare.spilled() && spare.template payload_capacity<low_type>() <= std::max( 2 * left_count, 16U ) };
+        bool const spare_fits{ spare.spilled() && detail::fits_result( spare, left_count ) };   // both kernels ask for the left array's length
         handle_type container{ spare_fits ? std::move( spare ) : scratch.chunks_.take_retired( detail::container_kind::array ) };
         auto array{ detail::as_array_already_private( container ) };
         write_values( array.values );
