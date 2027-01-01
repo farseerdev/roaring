@@ -2947,7 +2947,11 @@ void FRSR_ROARING_BITMAP::apply_chunk_range_operation( chunk_type const chunk, l
     {
         auto & slot{ chunks_.slot( at ) };
         size_reconciliation const counted{ size_, slot };   // a conversion into a container set of its own can fail with the range applied
-        slot = detail::apply_range_to_container<layout_type, CowPolicy, RunSelectionPolicy>( std::move( slot ), low_begin, low_end, operation, array_to_bitset_threshold );
+        if ( operation != detail::range_operation::flip && slot.holds_run() && slot.cardinality() != 0 ) {
+            detail::apply_range_to_runs( slot, low_begin, low_end, operation, array_to_bitset_threshold );   // the container stays in its slot
+        } else {
+            slot = detail::apply_range_to_container<layout_type, CowPolicy, RunSelectionPolicy>( std::move( slot ), low_begin, low_end, operation, array_to_bitset_threshold );
+        }
         if constexpr ( !uses_default_container_set ) {
             slot = optimize_container_for_policy( std::move( slot ) );
         }

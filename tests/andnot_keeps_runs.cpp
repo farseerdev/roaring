@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -720,6 +721,18 @@ TYPED_TEST( AndnotKeepsRuns, a_range_that_misses_the_runs_keeps_the_shared_runs 
     auto copy{ receiver };
     copy.remove_closed_range( 61'000, 62'000 );
     TestFixture::expect_result( copy, receiver_members(), shape::run, "range past the runs" );
+}
+
+// The same for the only holder of the runs, which keeps them even where an array would be smaller.
+TYPED_TEST( AndnotKeepsRuns, a_range_that_misses_the_runs_keeps_runs_that_an_array_would_hold_in_less ) {
+    // The portable form of one chunk with the run { 5 }.
+    std::array<unsigned char, 15> const image{ 0x3B, 0x30, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 0 };
+    auto receiver{ TypeParam::portable_deserialize( std::as_bytes( std::span{ image } ) ) };
+    ASSERT_TRUE( receiver.has_value() );
+    ASSERT_EQ( TestFixture::shape_of( *receiver ), shape::run );
+    receiver->remove_closed_range( 100, 200 );
+    EXPECT_EQ( TestFixture::shape_of( *receiver ), shape::run );
+    EXPECT_EQ( receiver->size(), 1U );
 }
 
 // ---- the reference's own run-minus-bitset cases, on bare containers ------------------------------------------

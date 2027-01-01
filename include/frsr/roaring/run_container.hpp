@@ -190,6 +190,67 @@ template <typename Runs, std::unsigned_integral LowType>
     return true;
 }
 
+// The values of the runs [ first, last ).
+template <std::unsigned_integral LowType>
+[[nodiscard]] inline std::size_t values_in_runs( run<LowType> const * first, run<LowType> const * const last ) noexcept {
+    std::size_t total{ 0 };
+    for ( ; first != last; ++first ) { total += std::size_t{ first->end } - first->begin + 1U; }
+    return total;
+}
+
+// The runs [ first, last ) of the list give way to the runs of `with`, and the runs above them move once. A list that must
+// grow does so before anything changes.
+template <typename Runs>
+inline void replace_runs( Runs & runs, std::size_t const first, std::size_t const last, std::span<typename Runs::value_type const> const with ) {
+    using size_type = decltype( runs.size() );
+    auto const held  { static_cast<std::size_t>( runs.size() ) };
+    auto const result{ first + with.size() + ( held - last ) };
+    if ( result > held ) { runs.resize( static_cast<size_type>( result ) ); }
+    auto * const place{ runs.data() + first };
+    if ( result != held ) { std::memmove( place + with.size(), runs.data() + last, ( held - last ) * sizeof( *place ) ); }
+    std::ranges::copy( with, place );
+    if ( result < held ) { runs.resize( static_cast<size_type>( result ) ); }
+}
+
+// The values [ begin, end ] added to a sorted list of runs, in place as add_to_runs() adds one: the runs the range overlaps
+// or touches become one run with it. How many values the list lacked.
+// [croaring-ref] deps/croaring/include/roaring/containers/run.h:run_container_add_range
+template <typename Runs, std::unsigned_integral LowType>
+[[nodiscard]] inline std::size_t add_range_to_runs( Runs & runs, LowType const begin, LowType const end ) {
+    using run_type = run<LowType>;
+    run_type const * const list { runs.data() };
+    run_type const * const above{ list + runs.size() };
+    auto const next { runs_beginning_up_to( list, static_cast<std::uint32_t>( runs.size() ), begin ) };
+    auto const first{ list + next - ( next != 0 && begin <= std::size_t{ list[ next - 1U ].end } + 1U ) };
+    auto const last { gallop_partition_point( list + next, above, [ end ]( run_type const & current ) noexcept { return current.begin <= std::size_t{ end } + 1U; } ) };
+    run_type joined{ begin, end };
+    if ( first != last ) { joined = { std::min( begin, first->begin ), std::max( end, last[ -1 ].end ) }; }
+    auto const added{ values_in_runs( &joined, &joined + 1 ) - values_in_runs( first, last ) };
+    if ( added != 0 ) { replace_runs( runs, static_cast<std::size_t>( first - list ), static_cast<std::size_t>( last - list ), { &joined, 1 } ); }
+    return added;
+}
+
+// The values [ begin, end ] taken out of a sorted list of runs, in place: of the runs the range meets, the part of the first one
+// below it and the part of the last one above it are left. How many values the list held.
+// [croaring-ref] deps/croaring/include/roaring/containers/run.h:run_container_remove_range
+template <typename Runs, std::unsigned_integral LowType>
+[[nodiscard]] inline std::size_t remove_range_from_runs( Runs & runs, LowType const begin, LowType const end ) {
+    using run_type = run<LowType>;
+    run_type const * const list { runs.data() };
+    run_type const * const above{ list + runs.size() };
+    auto const next { runs_beginning_up_to( list, static_cast<std::uint32_t>( runs.size() ), begin ) };
+    auto const first{ list + next - ( next != 0 && begin <= list[ next - 1U ].end ) };
+    auto const last { gallop_partition_point( list + next, above, [ end ]( run_type const & current ) noexcept { return current.begin <= end; } ) };
+    if ( first == last ) { return 0; }
+    run_type    left[ 2 ];
+    std::size_t count{ 0 };
+    if ( first->begin < begin          ) { left[ count++ ] = { first->begin, static_cast<LowType>( begin - 1U ) }; }
+    if ( end          < last[ -1 ].end ) { left[ count++ ] = { static_cast<LowType>( end + 1U ), last[ -1 ].end }; }
+    auto const removed{ values_in_runs( first, last ) - values_in_runs( left, left + count ) };
+    replace_runs( runs, static_cast<std::size_t>( first - list ), static_cast<std::size_t>( last - list ), { left, count } );
+    return removed;
+}
+
 } // namespace detail
 
 template <std::unsigned_integral Key>
@@ -221,71 +282,11 @@ struct run_container {
     }
 
     void add_closed_range( low_type const begin, low_type const end ) {
-        if ( begin > end ) {
-            return;
-        }
-
-        detail::heap_vector<run_type> merged;
-        merged.reserve( static_cast<std::uint32_t>( runs.size() + 1U ) );
-
-        auto new_begin{ begin };
-        auto new_end{ end };
-        auto inserted{ false };
-        auto const separated_before{ []( run_type const & current, low_type const next_begin ) noexcept {
-            return static_cast<std::size_t>( current.end ) + 1U < static_cast<std::size_t>( next_begin );
-        } };
-        auto const separated_after{ []( low_type const previous_end, run_type const & current ) noexcept {
-            return static_cast<std::size_t>( previous_end ) + 1U < static_cast<std::size_t>( current.begin );
-        } };
-
-        for ( auto const & current : runs ) {
-            if ( separated_before( current, begin ) ) {
-                merged.push_back( current );
-                continue;
-            }
-            if ( separated_after( end, current ) ) {
-                if ( !inserted ) {
-                    merged.push_back( run_type{ new_begin, new_end } );
-                    inserted = true;
-                }
-                merged.push_back( current );
-                continue;
-            }
-            new_begin = std::min( new_begin, current.begin );
-            new_end = std::max( new_end, current.end );
-        }
-
-        if ( !inserted ) {
-            merged.push_back( run_type{ new_begin, new_end } );
-        }
-
-        runs.swap( merged );
-        recalculate_cardinality();
+        if ( begin <= end ) { cardinality += static_cast<cardinality_type>( detail::add_range_to_runs( runs, begin, end ) ); }
     }
 
     void remove_closed_range( low_type const begin, low_type const end ) {
-        if ( begin > end || runs.empty() ) {
-            return;
-        }
-
-        detail::heap_vector<run_type> updated;
-        updated.reserve( static_cast<std::uint32_t>( runs.size() + 1U ) );
-        for ( auto const & current : runs ) {
-            if ( current.end < begin || end < current.begin ) {
-                updated.push_back( current );
-                continue;
-            }
-
-            if ( current.begin < begin ) {
-                updated.push_back( run_type{ current.begin, static_cast<low_type>( begin - 1U ) } );
-            }
-            if ( end < current.end && end != std::numeric_limits<low_type>::max() ) {
-                updated.push_back( run_type{ static_cast<low_type>( end + 1U ), current.end } );
-            }
-        }
-
-        runs.swap( updated );
-        recalculate_cardinality();
+        if ( begin <= end ) { cardinality -= static_cast<cardinality_type>( detail::remove_range_from_runs( runs, begin, end ) ); }
     }
 
     [[nodiscard]] std::size_t size() const noexcept { return static_cast<std::size_t>( cardinality ); }

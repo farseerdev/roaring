@@ -1819,28 +1819,6 @@ public:
     // One value: the run it joins is changed where it is, or the runs above it move by one place.
     [[ nodiscard, gnu::always_inline ]] bool add( low_type const value ) { return add_to( *handle_, value ); }
 
-    // std::partition_point for a position expected near the front: probes at doubling distances from `first`
-    // and bisects only the span the last probe bracketed, so the cost follows the distance moved rather than
-    // the length of the range (a forward walk over a monotone sequence of queries then costs O(1) per step
-    // when the steps are short and O(log n) when they are long).
-    template <typename It, typename Pred>
-    [[nodiscard]] static It gallop_partition_point( It first, It const last, Pred const pred ) noexcept {
-        auto step{ std::ptrdiff_t{ 1 } };
-        while ( first != last && pred( *first ) ) {
-            ++first;
-            auto const remaining{ last - first };
-            if ( remaining <= step ) {
-                return std::partition_point( first, last, pred );
-            }
-            if ( !pred( first[ step - 1 ] ) ) {
-                return std::partition_point( first, first + step - 1, pred );
-            }
-            first += step;
-            step  *= 2;
-        }
-        return first;
-    }
-
     // The group form of add(): one forward merge of the sorted, duplicate-free batch into the run list.
     // Runs before the batch's first value stay where they are; the rest of the list is moved up by the
     // number of runs the batch can open, and the merge then writes from the front of that gap while it
@@ -1860,9 +1838,10 @@ public:
     // One value, in place as add() is.
     [[ nodiscard, gnu::always_inline ]] bool remove( low_type const value ) { return remove_from( *handle_, value ); }
 
-    void add_closed_range( low_type const begin, low_type const end );
-
-    void remove_closed_range( low_type const begin, low_type const end );
+    // The values [ begin, end ] (none when end < begin), in place as add() is.
+    [[ gnu::always_inline ]] void add_closed_range( low_type const begin, low_type const end ) { add_range_to( *handle_, begin, end ); }
+    // How many values a removal took out.
+    [[ gnu::always_inline ]] std::size_t remove_closed_range( low_type const begin, low_type const end ) { return remove_range_from( *handle_, begin, end ); }
 
     [[nodiscard]] std::size_t size() const noexcept { return handle_->cardinality(); }
 
@@ -1905,6 +1884,8 @@ private:
     // is written to memory, and all that the function does with the runs waits for that to be read back.
     [[nodiscard]] static bool add_to     ( container_handle<Layout, CowPolicy> & handle, low_type value );
     [[nodiscard]] static bool remove_from( container_handle<Layout, CowPolicy> & handle, low_type value );
+    static void        add_range_to     ( container_handle<Layout, CowPolicy> & handle, low_type begin, low_type end );
+    static std::size_t remove_range_from( container_handle<Layout, CowPolicy> & handle, low_type begin, low_type end );
 
     container_handle<Layout, CowPolicy> * handle_;
 };
