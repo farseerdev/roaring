@@ -383,12 +383,12 @@ auto interop_engine<Bitmap>::is_superset_of_interval( Bitmap const & self, key_r
 
 template <typename Bitmap>
 auto interop_engine<Bitmap>::drop_empty_chunks( Bitmap & self ) -> void {
-    typename store_type::rewriter rewrite{ self.chunks_ };
+    typename store_type::template rewriter<false> rewrite{ self.chunks_ };
     keep_nonempty_chunks( self, rewrite );
 }
 
 template <typename Bitmap>
-auto interop_engine<Bitmap>::keep_nonempty_chunks( Bitmap & self, typename store_type::rewriter & rewrite ) noexcept -> void {
+auto interop_engine<Bitmap>::keep_nonempty_chunks( Bitmap & self, typename store_type::template rewriter<false> & rewrite ) noexcept -> void {
     for ( auto at{ self.chunks_.begin() }; at != self.chunks_.end(); ++at ) {
         if ( self.chunks_.slot( at ).cardinality() != 0 ) { rewrite.keep( at ); }
     }

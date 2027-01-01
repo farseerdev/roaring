@@ -347,6 +347,31 @@ TYPED_TEST( RefcountedCow, ArraysADifferenceEmptiesShareOnePayload ) {
     FRSR_EXPECT_ALLOC_EQ( allocations_of( 200 ), allocations_of( 20 ) );
 }
 
+// What is taken out of a bitmap in place is freed, not parked: a receiver that loses its last chunk allocates nothing,
+// whichever kind of container it lost.
+TYPED_TEST( RefcountedCow, ChunksEmptiedInPlaceAreFreedAndAllocateNothing ) {
+    using bitmap_type = bitmap<std::uint32_t, default_container_set<std::uint32_t>, TypeParam>;
+    for ( std::uint32_t const count : { 1U, 3U, 64U, 5'000U } ) {
+        bitmap_type left, right;
+        for ( std::uint32_t i{ 0 }; i < count; ++i ) {
+            std::ignore = left .add( i * 5 );
+            std::ignore = right.add( i * 5 );
+        }
+        std::ignore = right.add( 65'536U );
+        auto const allocations_before{ g_total_allocations.load() };
+        auto const live_before{ g_live_allocations.load() };
+        left -= right;
+        EXPECT_TRUE( left.empty() );
+#if !FRSR_ROARING_TEST_SHARE_EVERY_TABLE   // a table counted as shared is copied before it is changed
+        FRSR_EXPECT_ALLOC_EQ( g_total_allocations.load(), allocations_before );
+        EXPECT_LE( g_live_allocations.load(), live_before );
+#else
+        std::ignore = allocations_before;
+        std::ignore = live_before;
+#endif
+    }
+}
+
 // The small array after an array of 4000 values that is emptied does not get the payload of the large one: it has no room
 // for 1000 more values.
 TYPED_TEST( RefcountedCow, ASmallDifferenceDoesNotKeepThePayloadOfALargeEmptiedArray ) {

@@ -362,7 +362,7 @@ struct interop_engine {
     template <typename Source>
     static void and_stream( Bitmap & self, Source & source ) {
         size_type new_size{ 0 };
-        typename store_type::rewriter rewrite{ self.chunks_ };
+        typename store_type::template rewriter<true> rewrite{ self.chunks_ };
         // A walk that an allocation failure stops keeps the result of the chunks it has reached and the chunks it has
         // not as they are.
         auto current{ self.chunks_.begin() };
@@ -446,7 +446,7 @@ struct interop_engine {
         bool any_empty{ false };
         // The rewrite that drops the chunks the walk empties begins first, so a walk that an allocation failure stops
         // drops them too; the count is then taken anew.
-        typename store_type::rewriter drop{ self.chunks_ };
+        typename store_type::template rewriter<false> drop{ self.chunks_ };
         failure_guard drop_emptied{ [ & ]() noexcept {
             keep_nonempty_chunks( self, drop );
             self.repair_cardinality();
@@ -509,7 +509,7 @@ struct interop_engine {
         bool any_empty{ false };
         // The rewrite that drops the chunks the walk empties begins first, so a walk that an allocation failure stops
         // drops them too; the count is then taken anew.
-        typename store_type::rewriter drop{ self.chunks_ };
+        typename store_type::template rewriter<false> drop{ self.chunks_ };
         failure_guard drop_emptied{ [ & ]() noexcept {
             keep_nonempty_chunks( self, drop );
             self.repair_cardinality();
@@ -667,7 +667,7 @@ struct interop_engine {
     static void drop_empty_chunks( Bitmap & self );
 
     // drop_empty_chunks() with a rewrite of the table that has begun and written nothing yet: it cannot fail.
-    static void keep_nonempty_chunks( Bitmap & self, typename store_type::rewriter & rewrite ) noexcept;
+    static void keep_nonempty_chunks( Bitmap & self, typename store_type::template rewriter<false> & rewrite ) noexcept;
 
     // Puts the chunks an or_stream collected (ascending, none present) into the table.
     static void insert_added( Bitmap & self, std::vector<std::pair<chunk_type, handle_type>> & added );

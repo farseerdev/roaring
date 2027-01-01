@@ -916,7 +916,7 @@ public:
     combine_walk( combine_walk const & ) = delete;
 
     // The in-place rewrite of the walked bitmap's own table (see chunk_store::rewriter).
-    typename chunk_store_type::rewriter rewrite;
+    typename chunk_store_type::template rewriter<op == detail::set_operation::bit_and> rewrite;
 
     // Combines the pair of containers that hold the key `left_key`: `left_container` is the walked bitmap's, at `left`.
     // One arm for each pair of container kinds, chosen by a switch on the pair as the reference does; each arm is a function
@@ -1033,9 +1033,9 @@ private:
         detail::combine_stats().record_result( container );
 #endif
         if ( in_place ) {
-            // Retire (not free) the consumed slot being overwritten: its
-            // payload becomes the next pair's / next call's result buffer
-            // via take_retired (scratch-reuse path).
+            // An intersection retires (rather than frees) the consumed slot
+            // being overwritten: its payload becomes the next pair's / next
+            // call's result buffer via take_retired (scratch-reuse path).
             rewrite.put( key, std::move( container ) );
         } else {
             result_->chunks_.push_back( key, std::move( container ) );
